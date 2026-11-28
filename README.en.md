@@ -73,7 +73,7 @@ Windows, macOS, and Linux share the desktop UI; these captures show the native m
 | m3u8 / HLS | On-demand segments and remuxing; no DRM, live recording, or multiple `EXT-X-MAP` transitions |
 | ed2k | Handoff to an installed external client; no built-in eD2k network engine |
 
-HTTP resources without reliable ETag/Last-Modified validators may restart from the beginning to avoid combining different file versions. Unlimited mode does not guarantee full bandwidth for every source. See the [protocol matrix](docs/protocols.md).
+HTTP resources without a strong ETag use a single connection and may restart from the beginning to avoid combining different file versions; Last-Modified alone is not trusted for resuming. Unlimited mode does not guarantee full bandwidth for every source. See the [protocol matrix](docs/protocols.md).
 
 ## Usage
 

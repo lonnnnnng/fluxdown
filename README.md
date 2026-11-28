@@ -75,7 +75,7 @@ Windows、macOS 和 Linux 使用同一套桌面界面；上图来自 macOS 原�
 | m3u8 / HLS | 点播分片下载与转封装；不支持 DRM、直播录制或多 `EXT-X-MAP` 切换合并 |
 | ed2k | 移交已安装的外部客户端，FluxDown 不内建 eD2k 下载引擎 |
 
-HTTP 来源缺少可靠的 ETag/Last-Modified 时，为避免拼接不同版本文件，可能重新完整下载。下载不主动限速不等于任意来源都能跑满带宽。详见[协议矩阵](docs/protocols.md)。
+HTTP 来源缺少强 ETag 时，为避免拼接不同版本文件，使用单连接并可能重新完整下载；仅有 Last-Modified 不作为可信续传身份。下载不主动限速不等于任意来源都能跑满带宽。详见[协议矩阵](docs/protocols.md)。
 
 ## 开始使用
 

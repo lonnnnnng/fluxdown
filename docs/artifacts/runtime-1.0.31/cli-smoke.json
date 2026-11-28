@@ -1,0 +1,90 @@
+{
+  "version": "1.0.31",
+  "platform": "darwin",
+  "arch": "arm64",
+  "binary": "/Users/long/Documents/CodexProjects/downloader/fluxdown/target/release/fluxdown",
+  "workDir": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua",
+  "commands": [
+    {
+      "args": [
+        "--version"
+      ],
+      "stdout": "fluxdown 1.0.31\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "detect",
+        "http://127.0.0.1:58199/sample.bin"
+      ],
+      "stdout": "http\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "add",
+        "http://127.0.0.1:58199/sample.bin",
+        "--output",
+        "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued",
+        "--sha256",
+        "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be"
+      ],
+      "stdout": "{\n  \"id\": \"task-37d0ffc3-bec6-45d9-b2ee-123a174983d7\",\n  \"source\": \"http://127.0.0.1:58199/sample.bin\",\n  \"protocol\": \"http\",\n  \"support\": {\n    \"protocol\": \"http\",\n    \"backend\": \"built-in\",\n    \"executable\": true\n  },\n  \"state\": \"queued\",\n  \"output_dir\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued\",\n  \"file_name\": \"sample.bin\",\n  \"expected_sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\",\n  \"total_bytes\": null,\n  \"downloaded_bytes\": 0,\n  \"current_speed_bytes_per_second\": 0,\n  \"hls_keep_transport_stream\": false,\n  \"hls_pending_finalize\": false,\n  \"restart_pending\": false,\n  \"error\": null,\n  \"created_at_ms\": 1795899581515,\n  \"updated_at_ms\": 1795899581515,\n  \"revision\": 0,\n  \"started_at_ms\": null,\n  \"finished_at_ms\": null\n}\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "pause",
+        "task-37d0ffc3-bec6-45d9-b2ee-123a174983d7"
+      ],
+      "stdout": "{\n  \"id\": \"task-37d0ffc3-bec6-45d9-b2ee-123a174983d7\",\n  \"source\": \"http://127.0.0.1:58199/sample.bin\",\n  \"protocol\": \"http\",\n  \"support\": {\n    \"protocol\": \"http\",\n    \"backend\": \"built-in\",\n    \"executable\": true\n  },\n  \"state\": \"paused\",\n  \"output_dir\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued\",\n  \"file_name\": \"sample.bin\",\n  \"expected_sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\",\n  \"total_bytes\": null,\n  \"downloaded_bytes\": 0,\n  \"current_speed_bytes_per_second\": 0,\n  \"hls_keep_transport_stream\": false,\n  \"hls_pending_finalize\": false,\n  \"restart_pending\": false,\n  \"error\": null,\n  \"created_at_ms\": 1795899581515,\n  \"updated_at_ms\": 1795899581535,\n  \"revision\": 1,\n  \"started_at_ms\": null,\n  \"finished_at_ms\": null\n}\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "resume",
+        "task-37d0ffc3-bec6-45d9-b2ee-123a174983d7"
+      ],
+      "stdout": "{\n  \"id\": \"task-37d0ffc3-bec6-45d9-b2ee-123a174983d7\",\n  \"source\": \"http://127.0.0.1:58199/sample.bin\",\n  \"protocol\": \"http\",\n  \"support\": {\n    \"protocol\": \"http\",\n    \"backend\": \"built-in\",\n    \"executable\": true\n  },\n  \"state\": \"queued\",\n  \"output_dir\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued\",\n  \"file_name\": \"sample.bin\",\n  \"expected_sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\",\n  \"total_bytes\": null,\n  \"downloaded_bytes\": 0,\n  \"current_speed_bytes_per_second\": 0,\n  \"hls_keep_transport_stream\": false,\n  \"hls_pending_finalize\": false,\n  \"restart_pending\": false,\n  \"error\": null,\n  \"created_at_ms\": 1795899581515,\n  \"updated_at_ms\": 1795899581549,\n  \"revision\": 2,\n  \"started_at_ms\": null,\n  \"finished_at_ms\": null\n}\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "run",
+        "--concurrency",
+        "1",
+        "--threads",
+        "4",
+        "--retry-attempts",
+        "1"
+      ],
+      "stdout": "{\n  \"total_queued\": 1,\n  \"started\": 1,\n  \"finished\": 1,\n  \"handed_off\": 0,\n  \"failed\": 0,\n  \"tasks\": [\n    {\n      \"id\": \"task-37d0ffc3-bec6-45d9-b2ee-123a174983d7\",\n      \"source\": \"http://127.0.0.1:58199/sample.bin\",\n      \"protocol\": \"http\",\n      \"support\": {\n        \"protocol\": \"http\",\n        \"backend\": \"built-in\",\n        \"executable\": true\n      },\n      \"state\": \"finished\",\n      \"output_dir\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued\",\n      \"file_name\": \"sample.bin\",\n      \"completed_output_path\": \"sample.bin\",\n      \"expected_sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\",\n      \"total_bytes\": 262144,\n      \"downloaded_bytes\": 262144,\n      \"current_speed_bytes_per_second\": 0,\n      \"hls_keep_transport_stream\": false,\n      \"hls_pending_finalize\": false,\n      \"restart_pending\": false,\n      \"error\": null,\n      \"created_at_ms\": 1795899581515,\n      \"updated_at_ms\": 1795899581845,\n      \"revision\": 6,\n      \"started_at_ms\": 1795899581563,\n      \"finished_at_ms\": 1795899581587\n    }\n  ]\n}\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "list"
+      ],
+      "stdout": "[\n  {\n    \"id\": \"task-37d0ffc3-bec6-45d9-b2ee-123a174983d7\",\n    \"source\": \"http://127.0.0.1:58199/sample.bin\",\n    \"protocol\": \"http\",\n    \"support\": {\n      \"protocol\": \"http\",\n      \"backend\": \"built-in\",\n      \"executable\": true\n    },\n    \"state\": \"finished\",\n    \"output_dir\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/queued\",\n    \"file_name\": \"sample.bin\",\n    \"completed_output_path\": \"sample.bin\",\n    \"expected_sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\",\n    \"total_bytes\": 262144,\n    \"downloaded_bytes\": 262144,\n    \"current_speed_bytes_per_second\": 0,\n    \"hls_keep_transport_stream\": false,\n    \"hls_pending_finalize\": false,\n    \"restart_pending\": false,\n    \"error\": null,\n    \"created_at_ms\": 1795899581515,\n    \"updated_at_ms\": 1795899581845,\n    \"revision\": 6,\n    \"started_at_ms\": 1795899581563,\n    \"finished_at_ms\": 1795899581587\n  }\n]\n",
+      "stderr": ""
+    },
+    {
+      "args": [
+        "download",
+        "http://127.0.0.1:58199/sample.bin",
+        "--output",
+        "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/direct",
+        "--threads",
+        "4",
+        "--sha256",
+        "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be"
+      ],
+      "stdout": "{\n  \"protocol\": \"http\",\n  \"backend\": \"built-in\",\n  \"output_path\": \"/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/cli-smoke-KOdMua/direct/sample.bin\",\n  \"display_name\": \"sample.bin\",\n  \"bytes_written\": 262144,\n  \"resumed_from\": 0,\n  \"total_bytes\": 262144,\n  \"segments_written\": null,\n  \"sha256\": \"31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be\"\n}\n",
+      "stderr": ""
+    }
+  ],
+  "status": "passed",
+  "bytes": 262144,
+  "sha256": "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+  "rangeRequests": 8
+}

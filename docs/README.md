@@ -4,7 +4,8 @@
 
 ## 文档目录
 
-- [1.0.30 后续可靠性修复](reliability-hardening-1.0.30-20261129.md)：本地路径/续传/异常恢复、桌面设置与更新、TS 媒体保护的修复清单、验证边界和后续优化；尚未发布。
+- [1.0.30 后续可靠性修复](reliability-hardening-1.0.30-20261129.md)：路径/续传/异常恢复、桌面设置与更新、TS 媒体保护的修复清单，已纳入 1.0.31 发行范围。
+- [1.0.31 两端运行报告](runtime-release-1.0.31.md)：Android 真机与 macOS Release GUI 的本次定向验收及产物回验记录。
 
 - [需求文档](requirements.md)：产品目标、平台范围、用户流程、验收标准和非目标。
 - [业务文档](business.md)：产品定位、用户场景、价值主张、发布渠道、合规与运营边界。
@@ -57,7 +58,7 @@ FluxDown 是一个跨平台下载器工作区：
 - 共享核心：Rust core crate 提供协议检测、任务模型、任务存储、队列运行器和桌面下载执行能力。
 - 移动 FFI：协议识别和 Torrent/Magnet metadata 预览统一复用 Rust；native metadata 不可用或失败时直接阻止新建 Torrent/Magnet 任务。native 库可用时 HTTP/HTTPS/WebDAV(S)/HLS 和完成 metadata 选择的 Torrent/Magnet 优先由 Rust 队列执行，SFTP 私钥和 ed2k 仍由 Dart/移动原生适配器执行。
 
-当前版本为 `1.0.30`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
+当前源码版本为 `1.0.31`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
 
 ## 当前版本重点
 

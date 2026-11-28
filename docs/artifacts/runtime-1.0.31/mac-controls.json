@@ -1,0 +1,12 @@
+{
+  "status": "passed",
+  "pausedBytes": 573440,
+  "bytes": 4194304,
+  "sha256": "a117210941a0b00dcb2d8577e680d84b6fa0eaf760d2afc654c953b9859d54fa",
+  "resumeRangeStarts": [
+    688128
+  ],
+  "redownloadFullRequest": true,
+  "taskId": "task-5b725d33-ffd0-4444-8ed1-e9dc0c4d98a7",
+  "source": "http://127.0.0.1:59515/pause.bin"
+}

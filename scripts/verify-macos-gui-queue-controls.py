@@ -73,6 +73,14 @@ def main():
             if self.headers.get('Range'):
                 start = int(self.headers['Range'].split('=')[1].split('-')[0])
                 ranges.append(start)
+            if start >= len(payload):
+                # 作者: long。完成字节已经落盘但 UI 尚未更新时暂停，完整断点应收到合法 416。
+                self.send_response(416)
+                self.send_header('Content-Length', '0')
+                self.send_header('Content-Range', f'bytes */{len(payload)}')
+                self.send_header('ETag', f'"{digest}"')
+                self.end_headers()
+                return
             self.send_response(206 if start else 200)
             self.send_header('Content-Length', str(len(payload) - start))
             # 作者: long。暂停后的 Range 必须绑定相同实体，不能再用无身份的旧测试服务证明续传。
@@ -123,6 +131,12 @@ def main():
         assert actual == digest and any(start > 0 for start in ranges)
         # 作者: long。已完成任务再次点击必须清理旧产物后完整下载，不能把前一轮完整长度误认成新一轮成功。
         previous_finished = finished['finished_at_ms']
+        # 作者: long。磁盘终态先于 WebView 的下一轮刷新，先刷新真实界面再执行重下，避免点到旧运行态。
+        driver._osascript(['tell application "System Events"', driver.process_tell,
+            'repeat with element in (entire contents of window 1)', 'try',
+            'if role of element is "AXButton" and name of element is "刷新列表" then',
+            'click element', 'exit repeat', 'end if', 'end try', 'end repeat', 'end tell', 'end tell'])
+        time.sleep(1)
         click_task(driver, '点击重新下载：pause.bin')
         restarted = gui.wait_for_task(ctx.store_path, output, {'running'}, timeout=10)
         assert restarted['started_at_ms'] > previous_finished

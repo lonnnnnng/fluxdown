@@ -1,0 +1,40 @@
+{
+  "generated_at": "2026-11-28T21:02:06.239624+00:00",
+  "platform": "macos",
+  "desktop_app": "/Users/long/Documents/CodexProjects/downloader/fluxdown/target/release/bundle/macos/FluxDown.app/Contents/MacOS/fluxdown-desktop",
+  "work_dir": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/mac-p2p",
+  "queue_store": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/mac-p2p/xdg/fluxdown/queue.json",
+  "queue_screenshot": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/mac-p2p/queue.png",
+  "results": [
+    {
+      "id": "mac-torrent-selection",
+      "protocol": "torrent",
+      "source": "http://192.168.1.11:55483/bundle.torrent",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/mac-p2p/downloads/mac-torrent-selection/alignment-bundle/a-selected.bin",
+      "bytes_written": 2097152,
+      "sha256": "91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938",
+      "started_at_ms": 1795899669782,
+      "finished_at_ms": 1795899690999,
+      "duration_ms": 0,
+      "expectation": "真实桌面二次确认、部分文件下载及哈希校验",
+      "detail": ""
+    },
+    {
+      "id": "mac-magnet-selection",
+      "protocol": "magnet",
+      "source": "magnet:?xt=urn:btih:e1716e47e9dd7b962f5717ab7a5059a0f9967277&tr=http%3A%2F%2F192.168.1.11%3A55483%2Fannounce",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.31/mac-p2p/downloads/mac-magnet-selection/alignment-bundle/a-selected.bin",
+      "bytes_written": 2097152,
+      "sha256": "91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938",
+      "started_at_ms": 1795899699146,
+      "finished_at_ms": 1795899725509,
+      "duration_ms": 0,
+      "expectation": "真实桌面二次确认、部分文件下载及哈希校验",
+      "detail": ""
+    }
+  ]
+}
