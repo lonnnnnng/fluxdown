@@ -216,6 +216,7 @@ impl TaskStore {
     pub(crate) async fn finish_attempt(
         &self,
         mut task: DownloadTask,
+        paused_snapshot_time: Option<u128>,
     ) -> Result<DownloadTask, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
@@ -224,8 +225,18 @@ impl TaskStore {
             return Err(TaskStoreError::NotFound(task.id));
         };
         // 作者: long
-        // 暂停、继续或重置可能晚于下载结束却早于结果写回；收尾只更新仍在运行的任务，
-        // 不能把用户的新 queued/paused 状态覆盖成旧执行的完成或失败。
+        // 暂停、继续或重置可能晚于下载结束却早于结果写回，不能把用户的新状态覆盖成完成或失败。
+        // 仅允许未被后续操作修改的同一暂停快照补齐落盘字节，保留暂停状态和其他用户设置。
+        if current.state == DownloadState::Paused
+            && task.state == DownloadState::Paused
+            && !current.restart_pending
+            && paused_snapshot_time == Some(current.updated_at_ms)
+        {
+            current.set_progress(task.downloaded_bytes, task.total_bytes);
+            let paused = current.clone();
+            self.write_file(&file).await?;
+            return Ok(paused);
+        }
         if current.state != DownloadState::Running {
             return Ok(current.clone());
         }
@@ -735,7 +746,11 @@ mod tests {
         let mut finished = running;
         finished.set_state(DownloadState::Finished);
         assert_eq!(
-            store.finish_attempt(finished.clone()).await.unwrap().state,
+            store
+                .finish_attempt(finished.clone(), None)
+                .await
+                .unwrap()
+                .state,
             DownloadState::Paused
         );
         store
@@ -743,9 +758,52 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            store.finish_attempt(finished).await.unwrap().state,
+            store.finish_attempt(finished, None).await.unwrap().state,
             DownloadState::Queued
         );
+    }
+
+    #[tokio::test]
+    async fn paused_completion_updates_bytes_only_for_the_same_pause() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new("https://example.test/a", temp.path()))
+            .await
+            .unwrap();
+        let paused = store
+            .set_state(&task.id, DownloadState::Paused)
+            .await
+            .unwrap();
+        let mut settled = paused.clone();
+        settled.set_progress(64, Some(128));
+        let saved = store
+            .finish_attempt(settled.clone(), Some(paused.updated_at_ms))
+            .await
+            .unwrap();
+        assert_eq!(saved.state, DownloadState::Paused);
+        assert_eq!(saved.downloaded_bytes, 64);
+        assert_eq!(saved.current_speed_bytes_per_second, 0);
+
+        let mut newer = saved.clone();
+        newer.updated_at_ms += 10;
+        store.upsert(newer.clone()).await.unwrap();
+        settled.set_progress(100, Some(128));
+        let unchanged = store
+            .finish_attempt(settled.clone(), Some(saved.updated_at_ms))
+            .await
+            .unwrap();
+        assert_eq!(unchanged.downloaded_bytes, 64);
+        assert_eq!(unchanged.updated_at_ms, newer.updated_at_ms);
+
+        store.request_restart(&task.id).await.unwrap();
+        let restarted = store
+            .finish_attempt(settled, Some(newer.updated_at_ms))
+            .await
+            .unwrap();
+        assert_eq!(restarted.state, DownloadState::Queued);
+        assert!(restarted.restart_pending);
+        assert_eq!(restarted.downloaded_bytes, 0);
     }
 
     #[tokio::test]

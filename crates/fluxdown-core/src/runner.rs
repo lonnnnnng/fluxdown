@@ -498,6 +498,7 @@ async fn run_one(
     let request = request_with_hls_overrides(task.request(), download_options.clone());
 
     let mut retryable = false;
+    let mut paused_snapshot_time = None;
     let defer_hls = download_options.hls_native_finalize
         && task.protocol == Protocol::M3u8
         && !task.hls_keep_transport_stream;
@@ -537,6 +538,9 @@ async fn run_one(
         }
         Err(DownloadError::Paused) => {
             if let Ok(current) = store.get(&task.id).await {
+                if current.state == DownloadState::Paused && !current.restart_pending {
+                    paused_snapshot_time = Some(current.updated_at_ms);
+                }
                 task = current;
             }
             task.set_state(DownloadState::Paused);
@@ -566,7 +570,10 @@ async fn run_one(
     let _guard = write_lock.lock().await;
     // 作者: long
     // 用户删除运行中任务时，删除动作本身就是取消并移出队列；下载协程收尾不能把任务重新写回，也不能让队列运行因为 NotFound 失败。
-    let task = match store.finish_attempt(task.clone()).await {
+    let task = match store
+        .finish_attempt(task.clone(), paused_snapshot_time)
+        .await
+    {
         Ok(task) => task,
         Err(TaskStoreError::NotFound(_)) => {
             // 作者: long
@@ -1057,6 +1064,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn active_execution_lock_rejects_another_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new(
+                "http://127.0.0.1:1/locked.bin",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        let _execution = store.try_lock_task(&task.id).await.unwrap().unwrap();
+        let duplicate = QueueRunner::new(store.clone())
+            .run_task(&task.id)
+            .await
+            .unwrap();
+        assert!(duplicate.summary.is_none());
+        assert_eq!(duplicate.task.state, DownloadState::Queued);
+        assert!(!temp.path().join("locked.bin").exists());
+    }
+
+    #[tokio::test]
     async fn rapid_pause_and_resume_keeps_task_queued_until_old_transfer_exits() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let source = format!("http://{}/resume.bin", listener.local_addr().unwrap());
@@ -1113,19 +1141,21 @@ mod tests {
             .await
             .unwrap();
         // 作者: long
-        // 第二个入口必须尊重旧传输执行锁，不能在暂停收尾期间重新打开输出文件。
+        // 第二个入口可能在旧执行释放锁前或之后到达；两种调度都只能完成一次恢复，
+        // 锁持有期间拒绝启动由独立用例确定性验证，不能假设取消一定耗时 500ms。
         let duplicate = QueueRunner::new(store.clone())
             .run_task(&task.id)
             .await
             .unwrap();
-        assert!(duplicate.summary.is_none());
-        assert_eq!(duplicate.task.state, DownloadState::Queued);
         let report = tokio::time::timeout(Duration::from_secs(5), run)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-        assert_eq!(report.finished, 1);
+        assert_eq!(
+            report.finished + usize::from(duplicate.summary.is_some()),
+            1
+        );
         assert_eq!(hits.load(Ordering::SeqCst), 2);
         assert_eq!(
             store.get(&task.id).await.unwrap().state,
