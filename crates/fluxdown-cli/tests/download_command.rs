@@ -1840,32 +1840,35 @@ fn queue_run_defaults_to_five_concurrent_tasks() {
     let server_active = Arc::clone(&active);
     let server_max_active = Arc::clone(&max_active);
     let server = thread::spawn(move || {
+        let mut workers = Vec::new();
         for _ in 0..5 {
             let (mut stream, _) = listener.accept().unwrap();
             let active = Arc::clone(&server_active);
             let max_active = Arc::clone(&server_max_active);
             let payload = payload.clone();
-            thread::spawn(move || {
+            workers.push(thread::spawn(move || {
                 let current = active.fetch_add(1, Ordering::SeqCst) + 1;
                 max_active.fetch_max(current, Ordering::SeqCst);
                 let mut buffer = [0; 2048];
                 let _ = stream.read(&mut buffer).unwrap();
+                // 作者: long。等待全部并发连接到齐再发送，避免依赖短暂重叠窗口而受 CI 调度影响；
+                // 超时后仍响应让队列退出，最终峰值断言继续识别真实并发不足。
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while max_active.load(Ordering::SeqCst) < 5 && Instant::now() < deadline {
+                    thread::sleep(Duration::from_millis(5));
+                }
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     payload.len()
                 );
                 stream.write_all(response.as_bytes()).unwrap();
-                for (index, chunk) in payload.chunks(16 * 1024).enumerate() {
-                    if index + 1 == payload.len().div_ceil(16 * 1024) {
-                        active.fetch_sub(1, Ordering::SeqCst);
-                    }
-                    if stream.write_all(chunk).is_err() {
-                        break;
-                    }
-                    let _ = stream.flush();
-                    thread::sleep(Duration::from_millis(20));
-                }
-            });
+                stream.write_all(&payload).unwrap();
+                stream.flush().unwrap();
+                active.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for worker in workers {
+            worker.join().unwrap();
         }
     });
 
