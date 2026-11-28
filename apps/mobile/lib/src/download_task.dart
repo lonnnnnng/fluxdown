@@ -69,6 +69,7 @@ class DownloadTask {
     this.hlsVariantIndex,
     this.hlsKeepTransportStream = false,
     this.hlsPendingFinalize = false,
+    this.restartPending = false,
   });
 
   factory DownloadTask.create({
@@ -161,6 +162,7 @@ class DownloadTask {
       hlsVariantIndex: _intFromJson(json['hlsVariantIndex']),
       hlsKeepTransportStream: json['hlsKeepTransportStream'] as bool? ?? false,
       hlsPendingFinalize: json['hlsPendingFinalize'] as bool? ?? false,
+      restartPending: json['restartPending'] as bool? ?? false,
     );
   }
 
@@ -194,6 +196,7 @@ class DownloadTask {
   final int? hlsVariantIndex;
   final bool hlsKeepTransportStream;
   final bool hlsPendingFinalize;
+  final bool restartPending;
 
   double? get progress {
     final total = totalBytes;
@@ -315,6 +318,7 @@ class DownloadTask {
     int? hlsVariantIndex,
     bool? hlsKeepTransportStream,
     bool? hlsPendingFinalize,
+    bool? restartPending,
   }) {
     return DownloadTask(
       id: id,
@@ -354,6 +358,7 @@ class DownloadTask {
       hlsKeepTransportStream:
           hlsKeepTransportStream ?? this.hlsKeepTransportStream,
       hlsPendingFinalize: hlsPendingFinalize ?? this.hlsPendingFinalize,
+      restartPending: restartPending ?? this.restartPending,
     );
   }
 
@@ -385,6 +390,7 @@ class DownloadTask {
       'hlsVariantIndex': hlsVariantIndex,
       'hlsKeepTransportStream': hlsKeepTransportStream,
       'hlsPendingFinalize': hlsPendingFinalize,
+      'restartPending': restartPending,
     };
   }
 }

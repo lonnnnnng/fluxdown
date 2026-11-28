@@ -18,6 +18,7 @@
 - Rust stable toolchain。
 - Node.js 22 和 npm。
 - Flutter 3.41.9 / Dart 3.11.5（2026-11-28 与当前锁文件、AGP 8.11.1 实测匹配）；不要直接用更新的 stable 替代项目工具链。
+- 移动端 libtorrent 使用仓库内 `vendor/libtorrent_flutter` path 依赖，原 Git 仓库已不可用；完整移动插件、许可证和 iOS 切片随源码保留，Android 仍使用 `vendor/libtorrent_flutter_android` 内的 16 KB 原生库。不依赖开发机 Pub Git 缓存，CI 已固定 Flutter 3.41.9。
 - Android JDK 17 和 Android SDK。
 - Xcode 与 CocoaPods，用于 iOS/macOS 构建。
 - Docker，用于 Linux/Windows 交叉构建辅助脚本。

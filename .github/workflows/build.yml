@@ -215,6 +215,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.41.9'
           cache: true
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --locked
@@ -340,6 +341,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.41.9'
           cache: true
       - name: Build Rust FFI static library for iOS
         run: |

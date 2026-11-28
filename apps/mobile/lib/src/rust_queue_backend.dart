@@ -102,6 +102,7 @@ class RustQueueBackend {
   FluxDownCoreTask reset(String taskId) => core.queueReset(storePath, taskId);
 
   Future<RustQueueRunResult> runQueued({
+    List<String>? taskIds,
     int concurrency = 5,
     int threadCount = 16,
     int retryAttempts = 3,
@@ -114,6 +115,7 @@ class RustQueueBackend {
     var safeToClean = true;
     try {
       final handle = core.queueRunQueuedAsync(storePath, {
+        'taskIds': ?taskIds,
         'concurrency': concurrency,
         'threadCount': threadCount,
         'retryAttempts': retryAttempts,
@@ -142,6 +144,7 @@ class RustQueueBackend {
 
   Future<RustQueueRunResult> runTask(
     String taskId, {
+    int concurrency = 5,
     int threadCount = 16,
     int retryAttempts = 3,
     int speedLimitKbps = 0,
@@ -153,6 +156,7 @@ class RustQueueBackend {
     var safeToClean = true;
     try {
       final handle = core.queueRunWithOptionsAsync(storePath, taskId, {
+        'concurrency': concurrency,
         'threadCount': threadCount,
         'retryAttempts': retryAttempts,
         'speedLimitKbps': speedLimitKbps,
@@ -233,6 +237,7 @@ class RustQueueBackend {
       'hlsVariantIndex': task.hlsVariantIndex,
       'hlsKeepTransportStream': task.hlsKeepTransportStream,
       'hlsPendingFinalize': task.hlsPendingFinalize,
+      'restartPending': task.restartPending,
       'state': task.state.name,
       'downloadedBytes': task.downloadedBytes,
       'totalBytes': task.totalBytes,

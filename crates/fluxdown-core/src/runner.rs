@@ -73,6 +73,8 @@ pub struct QueueRunnerOptions {
     pub retry_attempts: usize,
     pub download: DownloadOptions,
     pub restart_existing: bool,
+    pub concurrency: Option<usize>,
+    pub task_ids: Option<HashSet<String>>,
 }
 
 impl Default for QueueRunnerOptions {
@@ -81,6 +83,8 @@ impl Default for QueueRunnerOptions {
             retry_attempts: DEFAULT_RETRY_ATTEMPTS,
             download: DownloadOptions::default(),
             restart_existing: false,
+            concurrency: None,
+            task_ids: None,
         }
     }
 }
@@ -140,7 +144,12 @@ impl QueueRunner {
             let queued = snapshot
                 .into_iter()
                 .filter(|task| {
-                    task.state == DownloadState::Queued && !active_ids.contains(&task.id)
+                    task.state == DownloadState::Queued
+                        && !active_ids.contains(&task.id)
+                        && options
+                            .task_ids
+                            .as_ref()
+                            .is_none_or(|ids| ids.contains(&task.id))
                 })
                 .collect::<Vec<_>>();
             let queued_count = queued.len();
@@ -235,7 +244,16 @@ impl QueueRunner {
         self.store
             .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
             .await?;
-        let task = self.store.get(id).await?;
+        let task = if options.restart_existing {
+            self.store.request_restart(id).await?
+        } else {
+            let task = self.store.get(id).await?;
+            if task.state == DownloadState::Failed {
+                self.store.set_state(id, DownloadState::Queued).await?
+            } else {
+                task
+            }
+        };
         if !options.restart_existing
             && matches!(
                 task.state,
@@ -247,13 +265,14 @@ impl QueueRunner {
                 summary: None,
             });
         }
+        let concurrency = options.concurrency;
         run_one_with_retry(
             self.store.clone(),
             self.engine.clone(),
             task,
             Arc::new(Mutex::new(())),
             options,
-            None,
+            concurrency,
         )
         .await
         .map(|(_, report)| report)
@@ -278,6 +297,7 @@ async fn run_one_with_retry(
         ));
     };
     let max_attempts = options.retry_attempts.saturating_add(1);
+    let restart = options.restart_existing || task.restart_pending;
     // 作者: long
     // 每任务限速优先于队列全局限速：任务自带配置是用户对单任务的显式意愿，
     // 没配置时保持全局策略不变。
@@ -297,7 +317,7 @@ async fn run_one_with_retry(
         let Some(claimed) = claim_attempt(
             &store,
             &task,
-            options.restart_existing && attempt == 0,
+            (restart && attempt == 0) || task.restart_pending,
             concurrency,
             claimed_any,
         )
@@ -317,7 +337,8 @@ async fn run_one_with_retry(
         // 作者: long
         // 取得执行锁后由下载引擎统一清理重下产物和 HLS 缓存；自动重试继续复用本次断点。
         let attempt_options = download_options.clone().with_restart_existing(
-            (options.restart_existing || download_options.restart_existing) && attempt == 0,
+            ((restart || download_options.restart_existing) && attempt == 0)
+                || task.restart_pending,
         );
         let attempt_report = run_one(
             store.clone(),

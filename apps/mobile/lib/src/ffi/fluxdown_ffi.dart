@@ -78,6 +78,7 @@ class FluxDownCoreTask {
     this.hlsVariantIndex,
     this.hlsKeepTransportStream = false,
     this.hlsPendingFinalize = false,
+    this.restartPending = false,
     this.totalBytes,
     this.downloadedBytes = 0,
     this.currentSpeedBytesPerSecond = 0,
@@ -117,6 +118,7 @@ class FluxDownCoreTask {
       hlsKeepTransportStream:
           json['hls_keep_transport_stream'] as bool? ?? false,
       hlsPendingFinalize: json['hls_pending_finalize'] as bool? ?? false,
+      restartPending: json['restart_pending'] as bool? ?? false,
       totalBytes: _intFromJson(json['total_bytes']),
       downloadedBytes: _intFromJson(json['downloaded_bytes']) ?? 0,
       currentSpeedBytesPerSecond:
@@ -147,6 +149,7 @@ class FluxDownCoreTask {
   final int? hlsVariantIndex;
   final bool hlsKeepTransportStream;
   final bool hlsPendingFinalize;
+  final bool restartPending;
   final int? totalBytes;
   final int downloadedBytes;
   final int currentSpeedBytesPerSecond;
@@ -218,6 +221,7 @@ class FluxDownCoreTask {
       hlsVariantIndex: hlsVariantIndex,
       hlsKeepTransportStream: hlsKeepTransportStream,
       hlsPendingFinalize: hlsPendingFinalize,
+      restartPending: restartPending,
     );
   }
 }

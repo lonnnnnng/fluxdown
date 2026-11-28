@@ -314,11 +314,9 @@ packages:
   libtorrent_flutter:
     dependency: "direct main"
     description:
-      path: "."
-      ref: "2.0.1"
-      resolved-ref: "9a666923fcac04583e9a0abdacaeef9dc6ab6423"
-      url: "https://github.com/ayman708-UX/libtorrent_flutter.git"
-    source: git
+      path: "../../vendor/libtorrent_flutter"
+      relative: true
+    source: path
     version: "2.0.1"
   lints:
     dependency: transitive

@@ -82,7 +82,13 @@ class MobileHlsFinalizer {
       checkActive();
       // 作者: long
       // 每轮只写独立临时产物，校验和用户状态都通过后才发布；迟到回调不会覆盖重新下载或已删除任务。
-      if (needsRemux) await temporary.rename(destination.path);
+      if (needsRemux) {
+        // 作者: long。跨端下载收尾仍要保护同名 MP4，不能把另一个已完成任务的产物替换掉。
+        if (await destination.exists()) {
+          throw const FormatException('同名 MP4 已存在，请修改文件名后重试；原始下载文件已保留。');
+        }
+        await temporary.rename(destination.path);
+      }
       return task.copyWith(
         fileName: p.basename(destination.path),
         downloadedBytes: size,

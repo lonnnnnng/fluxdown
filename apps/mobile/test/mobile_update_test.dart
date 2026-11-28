@@ -1,12 +1,35 @@
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:fluxdown_mobile/main.dart';
 import 'package:fluxdown_mobile/src/mobile_update.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  test(
+    'update checker reads the installed package version including prerelease',
+    () async {
+      const channel = MethodChannel('dev.fluxdown.mobile/app');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (_) async => '2.3.4-alpha.2');
+      try {
+        await loadInstalledMobileVersion();
+        expect(installedMobileAppVersion, '2.3.4-alpha.2');
+        final report = await MobileUpdateChecker(
+          client: _FakeClient(_releasePayload('v2.3.3')),
+        ).check();
+        expect(report.currentVersion, '2.3.4-alpha.2');
+        expect(report.hasUpdate, isFalse);
+      } finally {
+        messenger.setMockMethodCallHandler(channel, null);
+        installedMobileAppVersion = mobileAppVersion;
+      }
+    },
+  );
   test('compares release versions and removes tag prefixes', () {
     expect(normalizeMobileVersion('v1.2.3'), '1.2.3');
     expect(normalizeMobileVersion('1.2.3-beta+4'), '1.2.3');

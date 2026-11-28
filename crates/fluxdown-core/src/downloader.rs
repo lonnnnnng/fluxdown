@@ -12,7 +12,9 @@ use m3u8_rs::{Key, KeyMethod};
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use reqwest::StatusCode;
-use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, RANGE};
+use reqwest::header::{
+    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smb2::{ClientConfig, ErrorKind as SmbErrorKind, SmbClient};
@@ -87,6 +89,8 @@ pub enum DownloadError {
     Http(#[from] reqwest::Error),
     #[error("http range download failed: {0}")]
     HttpRange(String),
+    #[error("保存位置已被其他任务占用，请修改文件名或保存目录：{0}")]
+    OutputConflict(String),
     #[error(
         "incomplete {protocol:?} transfer: expected {expected_bytes} bytes, got {actual_bytes}"
     )]
@@ -109,6 +113,8 @@ pub enum DownloadError {
     HlsDecrypt(String),
     #[error("HLS MP4 remux failed: {0}")]
     HlsRemux(String),
+    #[error("暂不支持切换初始化段的 HLS，请选择其他清晰度或下载源。")]
+    UnsupportedHlsMap,
     #[error(
         "torrent made no download progress for {elapsed_secs}s ({downloaded_bytes}/{total_bytes} bytes); check tracker and peers"
     )]
@@ -188,12 +194,14 @@ impl DownloadError {
             | Self::MissingFileName(_)
             | Self::InvalidUrl(_)
             | Self::HttpRange(_)
+            | Self::OutputConflict(_)
             | Self::InvalidM3u8
             | Self::UnsupportedHlsKeyMethod(_)
             | Self::InvalidHlsKey(_)
             | Self::InvalidHlsByteRange(_)
             | Self::HlsDecrypt(_)
             | Self::HlsRemux(_)
+            | Self::UnsupportedHlsMap
             | Self::InvalidFtpUrl(_)
             | Self::HlsVariantOutOfRange { .. }
             | Self::TorrentSourceUnreadable(_)
@@ -280,6 +288,7 @@ impl DownloadError {
             Self::HttpRange(_) => {
                 "服务器的分段下载响应无效，请降低下载线程数或更换下载源。".to_string()
             }
+            Self::OutputConflict(_) | Self::UnsupportedHlsMap => self.to_string(),
             Self::InvalidM3u8 => "HLS 播放列表无效或没有可下载分片。".to_string(),
             Self::UnsupportedHlsKeyMethod(_) => {
                 "HLS 使用了暂不支持的加密方式，无法下载该资源。".to_string()
@@ -726,7 +735,12 @@ impl Default for DownloadEngine {
 impl DownloadEngine {
     pub fn new() -> Self {
         Self {
-            client: Client::new(),
+            // 作者: long。大文件不限制总时长，只限制连接和无数据等待，断网后才能重试或释放槽位。
+            client: Client::builder()
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(30))
+                .build()
+                .expect("valid HTTP client configuration"),
         }
     }
 
@@ -786,6 +800,7 @@ impl DownloadEngine {
         cancel: Option<CancelToken>,
         options: DownloadOptions,
     ) -> Result<DownloadSummary, DownloadError> {
+        let _output_guards = claim_output_paths(&request).await?;
         // 作者: long
         // 凭据引用只在本次运行期间解析并注入 URL，队列和任务对象仍只保留引用名，避免把密码写入磁盘。
         let mut request = request_with_credentials(request, options.runtime_credential.as_ref())?;
@@ -810,7 +825,9 @@ impl DownloadEngine {
             .as_deref()
             .map(normalized_expected_sha256)
             .transpose()?;
-        if options.restart_existing {
+        if options.restart_existing
+            && !matches!(request.protocol(), Protocol::Torrent | Protocol::Magnet)
+        {
             remove_existing_outputs_for_request(&request).await?;
         }
         let mut summary = match request.protocol() {
@@ -865,11 +882,35 @@ impl DownloadEngine {
             .map(|name| sanitize_download_file_name(&name, "download.bin"))
             .unwrap_or_else(|| infer_file_name(&url, "download.bin"));
         let output_path = request.output_dir.join(file_name);
-        let mut existing_bytes = existing_file_size(&output_path).await?;
+        let local_bytes = existing_file_size(&output_path).await?;
+        let source_hash = sha256_bytes(request.source.as_bytes());
+        let resume_path = http_resume_path(&output_path);
+        let checkpoint = fs::read(&resume_path)
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<HttpCheckpoint>(&bytes).ok());
+        // 作者: long。旧文件长度不能证明资源身份；来源、实体标识和本地摘要全部匹配才允许续传。
+        let mut hasher = Sha256::new();
+        let trusted = if let Some(saved) = checkpoint.as_ref().filter(|saved| {
+            saved.source_hash == source_hash
+                && saved.bytes <= local_bytes
+                && saved.bytes > 0
+                && saved.validator.is_some()
+        }) {
+            hasher = hash_http_partial(&output_path, saved.bytes, &cancel).await?;
+            format!("{:x}", hasher.clone().finalize()) == saved.sha256
+        } else {
+            false
+        };
+        let mut existing_bytes = if trusted {
+            checkpoint.as_ref().unwrap().bytes
+        } else {
+            0
+        };
         let credentials = url_credentials(&mut url)?;
         let limiter = DownloadSpeedLimiter::new(options.speed_limit_bps);
 
-        if existing_bytes == 0
+        if local_bytes == 0
             && options.thread_count > 1
             && let Some(summary) = self
                 .download_http_ranges(HttpRangeDownload {
@@ -893,31 +934,41 @@ impl DownloadEngine {
             builder = builder.basic_auth(username, password.as_ref());
         }
         if existing_bytes > 0 {
-            builder = builder.header(RANGE, format!("bytes={existing_bytes}-"));
+            builder = builder
+                .header(RANGE, format!("bytes={existing_bytes}-"))
+                .header(
+                    IF_RANGE,
+                    checkpoint
+                        .as_ref()
+                        .unwrap()
+                        .validator
+                        .as_ref()
+                        .unwrap()
+                        .value
+                        .as_str(),
+                );
         }
 
-        let mut response = builder.send().await?;
-        if existing_bytes > 0 && response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
+        let mut response = send_http(builder, &cancel).await?;
+        let final_url_matches = checkpoint.as_ref().is_some_and(|saved| {
+            saved.final_url_hash == sha256_bytes(response.url().as_str().as_bytes())
+        });
+        if existing_bytes > 0
+            && (response.status() == StatusCode::RANGE_NOT_SATISFIABLE || !final_url_matches)
+        {
             let range_total = unsatisfied_range_total(response.headers().get(CONTENT_RANGE));
-            // 作者: long
-            // 部分服务器对已完整下载文件只回 416，却省略 Content-Range。
-            // 只有响应头或额外 HEAD 明确证明远端长度等于本地长度，才能确认完成，避免把截断文件误判成功。
-            let remote_total = if range_total.is_some() {
-                range_total
-            } else {
-                let mut head = client.head(url.clone());
-                if let Some((username, password)) = credentials.as_ref() {
-                    head = head.basic_auth(username, password.as_ref());
-                }
-                head.send()
-                    .await
-                    .ok()
-                    .filter(|response| response.status().is_success())
-                    .and_then(|response| {
-                        infer_total_bytes(response.headers().get(CONTENT_LENGTH), 0)
-                    })
-            };
-            if remote_total == Some(existing_bytes) {
+            // 作者: long。416 只有在当前响应明确确认同一实体和完整长度时才代表已经下载完成。
+            if range_total == Some(existing_bytes)
+                && final_url_matches
+                && http_validator(response.headers()) == checkpoint.as_ref().unwrap().validator
+            {
+                // 作者: long。已登记的完整前缀可信，但崩溃留下的额外尾部不能保留到最终文件。
+                OpenOptions::new()
+                    .write(true)
+                    .open(&output_path)
+                    .await?
+                    .set_len(existing_bytes)
+                    .await?;
                 emit_progress(&progress, existing_bytes, Some(existing_bytes));
                 return Ok(DownloadSummary {
                     protocol,
@@ -940,40 +991,98 @@ impl DownloadEngine {
             if let Some((username, password)) = credentials.as_ref() {
                 restart = restart.basic_auth(username, password.as_ref());
             }
-            response = restart.send().await?;
+            response = send_http(restart, &cancel).await?;
         }
         let response = response.error_for_status()?;
+        let final_url_hash = sha256_bytes(response.url().as_str().as_bytes());
         let status = response.status();
         let append = existing_bytes > 0 && status == StatusCode::PARTIAL_CONTENT;
         let resumed_from = if append { existing_bytes } else { 0 };
-        let total_bytes = infer_total_bytes(response.headers().get(CONTENT_LENGTH), resumed_from);
+        let validator = http_validator(response.headers());
+        let total_bytes = if status == StatusCode::PARTIAL_CONTENT {
+            let (start, end, total) = http_content_range(response.headers())?;
+            if !append
+                || start != resumed_from
+                || end + 1 != total
+                || validator != checkpoint.as_ref().unwrap().validator
+                || checkpoint
+                    .as_ref()
+                    .unwrap()
+                    .total
+                    .is_some_and(|old| old != total)
+                || infer_total_bytes(response.headers().get(CONTENT_LENGTH), 0)
+                    .is_some_and(|length| length != end - start + 1)
+            {
+                return Err(DownloadError::HttpRange(
+                    "续传实体或 Content-Range 与断点不一致".into(),
+                ));
+            }
+            Some(total)
+        } else {
+            infer_total_bytes(response.headers().get(CONTENT_LENGTH), 0)
+        };
+        if !append {
+            hasher = Sha256::new();
+        }
         let mut stream = response.bytes_stream();
         let mut file = if append {
             let mut file = OpenOptions::new().append(true).open(&output_path).await?;
+            file.set_len(existing_bytes).await?;
             file.seek(std::io::SeekFrom::End(0)).await?;
             file
         } else {
             File::create(&output_path).await?
         };
         let mut bytes_written = resumed_from;
+        let mut last_checkpoint = Instant::now() - Duration::from_secs(1);
         emit_progress(&progress, bytes_written, total_bytes);
 
-        while let Some(chunk) = stream.next().await {
-            if is_cancelled(&cancel) {
-                file.flush().await?;
-                return Err(DownloadError::Paused);
+        let transfer: Result<(), DownloadError> = async {
+            loop {
+                let chunk = tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&cancel) => return Err(DownloadError::Paused),
+                    chunk = stream.next() => chunk,
+                };
+                let Some(chunk) = chunk else { break };
+                let chunk = chunk?;
+                limiter
+                    .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
+                    .await?;
+                file.write_all(&chunk).await?;
+                hasher.update(&chunk);
+                bytes_written += chunk.len() as u64;
+                emit_progress(&progress, bytes_written, total_bytes);
+                if last_checkpoint.elapsed() >= Duration::from_secs(1) {
+                    // 作者: long。系统杀进程后从已登记且验过摘要的前缀恢复，最多丢弃最后一秒未登记数据。
+                    file.flush().await?;
+                    save_http_checkpoint(
+                        &resume_path,
+                        &source_hash,
+                        &final_url_hash,
+                        validator.clone(),
+                        total_bytes,
+                        bytes_written,
+                        &hasher,
+                    )?;
+                    last_checkpoint = Instant::now();
+                }
             }
-            let chunk = chunk?;
-            limiter
-                .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
-                .await?;
-            file.write_all(&chunk).await?;
-            bytes_written += chunk.len() as u64;
-            emit_progress(&progress, bytes_written, total_bytes);
+            ensure_transfer_complete(protocol, bytes_written, total_bytes)
         }
-
+        .await;
         file.flush().await?;
-        ensure_transfer_complete(protocol, bytes_written, total_bytes)?;
+        // 作者: long。暂停与网络错误也保存已落盘字节的摘要；进程异常中止留下的未登记尾部不会被盲目复用。
+        save_http_checkpoint(
+            &resume_path,
+            &source_hash,
+            &final_url_hash,
+            validator,
+            total_bytes,
+            bytes_written,
+            &hasher,
+        )?;
+        transfer?;
 
         Ok(DownloadSummary {
             protocol,
@@ -1008,8 +1117,9 @@ impl DownloadEngine {
             head = head.basic_auth(username, password.clone());
         }
 
-        let response = match head.send().await {
+        let response = match send_http(head, &cancel).await {
             Ok(response) if response.status().is_success() => response,
+            Err(DownloadError::Paused) => return Err(DownloadError::Paused),
             _ => return Ok(None),
         };
         let accepts_ranges = response
@@ -1023,6 +1133,11 @@ impl DownloadEngine {
         if !accepts_ranges || total_bytes == 0 {
             return Ok(None);
         }
+        // 作者: long。并发 Range 必须锁定同一实体，缺少校验标识的服务端改用单连接，避免跨版本拼接。
+        let Some(validator) = http_validator(response.headers()) else {
+            return Ok(None);
+        };
+        let final_url = response.url().clone();
 
         let thread_count = thread_count.min(total_bytes as usize).max(1);
         let chunk_size = total_bytes.div_ceil(thread_count as u64);
@@ -1058,6 +1173,8 @@ impl DownloadEngine {
                 let cancel = cancel.clone();
                 let limiter = limiter.clone();
                 let downloaded = Arc::clone(&downloaded);
+                let validator = validator.clone();
+                let final_url = final_url.clone();
                 async move {
                     if is_cancelled(&cancel) {
                         return Err(DownloadError::Paused);
@@ -1065,11 +1182,12 @@ impl DownloadEngine {
 
                     let mut request = client
                         .get(url)
-                        .header(RANGE, format!("bytes={start}-{end}"));
+                        .header(RANGE, format!("bytes={start}-{end}"))
+                        .header(IF_RANGE, &validator.value);
                     if let Some((username, password)) = credentials {
                         request = request.basic_auth(username, password);
                     }
-                    let response = request.send().await?;
+                    let response = send_http(request, &cancel).await?;
                     if response.status() == StatusCode::RANGE_NOT_SATISFIABLE {
                         // 作者: long
                         // 部分 CDN/网关虽然 HEAD 声明支持 Range，但实际分片请求可能返回 416；
@@ -1085,17 +1203,30 @@ impl DownloadEngine {
                             response.status()
                         )));
                     }
+                    if http_content_range(response.headers())? != (start, end, total_bytes)
+                        || response.url() != &final_url
+                        || http_validator(response.headers()).as_ref() != Some(&validator)
+                    {
+                        return Err(DownloadError::HttpRange(
+                            "分段实体或 Content-Range 不一致".into(),
+                        ));
+                    }
 
                     let mut file = OpenOptions::new().write(true).open(&output_path).await?;
                     file.seek(std::io::SeekFrom::Start(start)).await?;
                     let mut stream = response.bytes_stream();
                     let mut range_written = 0_u64;
-                    while let Some(chunk) = stream.next().await {
-                        if is_cancelled(&cancel) {
-                            file.flush().await?;
-                            return Err(DownloadError::Paused);
-                        }
+                    loop {
+                        let chunk = tokio::select! {
+                            biased;
+                            _ = wait_for_cancellation(&cancel) => return Err(DownloadError::Paused),
+                            chunk = stream.next() => chunk,
+                        };
+                        let Some(chunk) = chunk else { break };
                         let chunk = chunk?;
+                        if range_written + chunk.len() as u64 > end - start + 1 {
+                            return Err(DownloadError::HttpRange("响应超过请求范围".into()));
+                        }
                         limiter
                             .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
                             .await?;
@@ -1120,15 +1251,12 @@ impl DownloadEngine {
             .collect::<Vec<_>>()
             .await;
 
-        let range_rejected = results.iter().any(|item| {
-            matches!(
-                item,
-                Err(DownloadError::HttpRange(message)) if message.contains("HTTP 416")
-            )
-        });
+        let range_rejected = results
+            .iter()
+            .any(|item| matches!(item, Err(DownloadError::HttpRange(_))));
         let only_range_rejections = results.iter().all(|item| match item {
             Ok(()) => true,
-            Err(DownloadError::HttpRange(message)) => message.contains("HTTP 416"),
+            Err(DownloadError::HttpRange(_)) => true,
             Err(_) => false,
         });
         if range_rejected && only_range_rejections {
@@ -1328,13 +1456,88 @@ impl DownloadEngine {
             torrent_session_options(options.speed_limit_bps),
         )
         .await?;
+        // 作者: long。metadata 未确认前只在临时目录解析；按引擎算出的实际根目录锁住所有会创建的文件后，才允许触碰用户产物。
+        let prepared = async {
+            let preview_dir = tempfile::tempdir()?;
+            let preview = session
+                .add_torrent(
+                    add_torrent,
+                    Some(AddTorrentOptions {
+                        only_files: Some(Vec::new()),
+                        output_folder: Some(preview_dir.path().to_string_lossy().into_owned()),
+                        force_tracker_interval: Some(TORRENT_TRACKER_REFRESH_INTERVAL),
+                        ..Default::default()
+                    }),
+                )
+                .await?
+                .into_handle()
+                .ok_or_else(|| anyhow::anyhow!("metadata preview returned no handle"))?;
+            let (bytes, relative_paths) = preview.with_metadata(|metadata| {
+                (
+                    metadata.torrent_bytes.clone(),
+                    metadata
+                        .file_infos
+                        .iter()
+                        .map(|file| file.relative_filename.clone())
+                        .collect::<Vec<_>>(),
+                )
+            })?;
+            let listed = session
+                .add_torrent(
+                    AddTorrent::from_bytes(bytes.clone()),
+                    Some(AddTorrentOptions {
+                        list_only: true,
+                        only_files: torrent_only_files(&request),
+                        ..Default::default()
+                    }),
+                )
+                .await?;
+            let librqbit::AddTorrentResponse::ListOnly(listed) = listed else {
+                return Err(DownloadError::Torrent(anyhow::anyhow!(
+                    "metadata listing returned no file paths"
+                )));
+            };
+            session.delete(preview.id().into(), false).await?;
+            let paths = relative_paths
+                .into_iter()
+                .map(|path| listed.output_folder.join(path))
+                .collect::<Vec<_>>();
+            let guards = claim_paths(&request, paths.clone()).await?;
+            if options.restart_existing {
+                for (index, path) in paths.iter().enumerate() {
+                    if (request.torrent_file_indices.is_empty()
+                        || request.torrent_file_indices.contains(&index))
+                        && path.is_file()
+                    {
+                        fs::remove_file(path).await?;
+                    }
+                }
+            }
+            Ok::<_, DownloadError>((bytes, guards, listed.output_folder))
+        };
+        let prepared = tokio::select! {
+            biased;
+            _ = wait_for_cancellation(&cancel) => Err(DownloadError::Paused),
+            result = tokio::time::timeout_at(metadata_deadline, prepared) => match result {
+                Ok(value) => value,
+                Err(_) => Err(DownloadError::Torrent(anyhow::anyhow!("torrent metadata timed out"))),
+            },
+        };
+        let (torrent_bytes, _torrent_guards, output_folder) = match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                session.stop().await;
+                return Err(error);
+            }
+        };
         let add_result = tokio::select! {
             biased;
             _ = wait_for_cancellation(&cancel) => Err(DownloadError::Paused),
             result = tokio::time::timeout_at(metadata_deadline, session.add_torrent(
-                add_torrent,
+                AddTorrent::from_bytes(torrent_bytes),
                 Some(AddTorrentOptions {
                     overwrite: true,
+                    output_folder: Some(output_folder.to_string_lossy().into_owned()),
                     only_files: torrent_only_files(&request),
                     // 作者: long
                     // 缩短成功 announce 后的刷新间隔，加快节点补充；Tracker 失败退避仍由 librqbit 管理。
@@ -1602,14 +1805,20 @@ impl DownloadEngine {
         fs::create_dir_all(&request.output_dir).await?;
         let playlist_url = Url::parse(&request.source)
             .map_err(|_| DownloadError::InvalidUrl(request.source.clone()))?;
-        let playlist_text = self
+        let output_name = request
+            .file_name
+            .clone()
+            .map(|name| sanitize_download_file_name(&name, "stream.mp4"))
+            .unwrap_or_else(|| infer_file_name(&playlist_url, "stream.mp4"));
+        let response = self
             .client
             .get(playlist_url.clone())
             .send()
             .await?
-            .error_for_status()?
-            .text()
-            .await?;
+            .error_for_status()?;
+        // 作者: long。重定向后的播放列表才是相对 URI 的基准，分片、密钥和 MAP 都沿用该地址。
+        let playlist_url = response.url().clone();
+        let playlist_text = response.text().await?;
         let playlist = m3u8_rs::parse_playlist_res(playlist_text.as_bytes())
             .map_err(|_| DownloadError::InvalidM3u8)?;
 
@@ -1633,14 +1842,14 @@ impl DownloadEngine {
                 let variant_url = playlist_url
                     .join(&variant.uri)
                     .map_err(|_| DownloadError::InvalidM3u8)?;
-                let variant_text = self
+                let response = self
                     .client
                     .get(variant_url.clone())
                     .send()
                     .await?
-                    .error_for_status()?
-                    .text()
-                    .await?;
+                    .error_for_status()?;
+                let variant_url = response.url().clone();
+                let variant_text = response.text().await?;
                 let nested = m3u8_rs::parse_playlist_res(variant_text.as_bytes())
                     .map_err(|_| DownloadError::InvalidM3u8)?;
                 match nested {
@@ -1651,11 +1860,7 @@ impl DownloadEngine {
         };
         ensure_hls_media_has_segments(&media_playlist)?;
 
-        let file_name = request
-            .file_name
-            .map(|name| sanitize_download_file_name(&name, "stream.mp4"))
-            .unwrap_or_else(|| infer_file_name(&playlist_url, "stream.mp4"));
-        let requested_output_path = request.output_dir.join(file_name);
+        let requested_output_path = request.output_dir.join(output_name);
         let output_path = hls_mp4_output_name(&requested_output_path);
         let temp_ts_path = hls_temp_transport_path(&output_path);
         let fallback_ts_path = hls_transport_output_name(&requested_output_path);
@@ -1666,6 +1871,22 @@ impl DownloadEngine {
             .segments
             .iter()
             .find_map(|segment| segment.map.clone());
+        // 作者: long。当前合并器只支持单一初始化段；切换容器参数时明确拒绝，不能生成缺段却显示完成的视频。
+        if let Some(initial) = &init_section {
+            if media_playlist
+                .segments
+                .first()
+                .and_then(|segment| segment.map.as_ref())
+                .is_none()
+                || media_playlist
+                    .segments
+                    .iter()
+                    .filter_map(|segment| segment.map.as_ref())
+                    .any(|map| map.uri != initial.uri || map.byte_range != initial.byte_range)
+            {
+                return Err(DownloadError::UnsupportedHlsMap);
+            }
+        }
         let is_fmp4 = init_section.is_some();
         // 作者: long
         // 分片落盘到旁挂缓存目录：暂停/失败后任务重新入队时，已完成的分片直接复用，
@@ -2660,6 +2881,187 @@ fn is_cancelled(cancel: &Option<CancelToken>) -> bool {
     cancel.as_ref().is_some_and(CancelToken::is_cancelled)
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct HttpValidator {
+    kind: String,
+    value: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct HttpCheckpoint {
+    source_hash: String,
+    #[serde(default)]
+    final_url_hash: String,
+    validator: Option<HttpValidator>,
+    total: Option<u64>,
+    bytes: u64,
+    sha256: String,
+}
+
+fn http_validator(headers: &reqwest::header::HeaderMap) -> Option<HttpValidator> {
+    if let Some(value) = headers
+        .get(ETAG)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| value.starts_with('"') && value.ends_with('"'))
+    {
+        return Some(HttpValidator {
+            kind: "etag".into(),
+            value: value.into(),
+        });
+    }
+    headers
+        .get(LAST_MODIFIED)
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| HttpValidator {
+            kind: "last-modified".into(),
+            value: value.into(),
+        })
+}
+
+fn http_content_range(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<(u64, u64, u64), DownloadError> {
+    let parsed = (|| {
+        let value = headers
+            .get(CONTENT_RANGE)?
+            .to_str()
+            .ok()?
+            .strip_prefix("bytes ")?;
+        let (span, total) = value.split_once('/')?;
+        let (start, end) = span.split_once('-')?;
+        let (start, end, total) = (
+            start.parse::<u64>().ok()?,
+            end.parse::<u64>().ok()?,
+            total.parse::<u64>().ok()?,
+        );
+        (start <= end && end < total).then_some((start, end, total))
+    })();
+    parsed.ok_or_else(|| DownloadError::HttpRange("缺少有效的 Content-Range".into()))
+}
+
+fn http_resume_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        ".{}.http-resume.json",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+async fn hash_http_partial(
+    path: &Path,
+    length: u64,
+    cancel: &Option<CancelToken>,
+) -> Result<Sha256, DownloadError> {
+    let mut file = File::open(path).await?.take(length);
+    let mut hasher = Sha256::new();
+    let mut bytes = vec![0; 64 * 1024];
+    loop {
+        if is_cancelled(cancel) {
+            return Err(DownloadError::Paused);
+        }
+        let size = file.read(&mut bytes).await?;
+        if size == 0 {
+            return Ok(hasher);
+        }
+        hasher.update(&bytes[..size]);
+    }
+}
+
+async fn send_http(
+    builder: reqwest::RequestBuilder,
+    cancel: &Option<CancelToken>,
+) -> Result<reqwest::Response, DownloadError> {
+    tokio::select! {
+        biased;
+        _ = wait_for_cancellation(cancel) => Err(DownloadError::Paused),
+        response = builder.send() => response.map_err(DownloadError::Http),
+    }
+}
+
+fn save_http_checkpoint(
+    path: &Path,
+    source_hash: &str,
+    final_url_hash: &str,
+    validator: Option<HttpValidator>,
+    total: Option<u64>,
+    bytes: u64,
+    hasher: &Sha256,
+) -> Result<(), std::io::Error> {
+    let checkpoint = HttpCheckpoint {
+        source_hash: source_hash.into(),
+        final_url_hash: final_url_hash.into(),
+        validator,
+        total,
+        bytes,
+        sha256: format!("{:x}", hasher.clone().finalize()),
+    };
+    crate::store::persist_atomically(path, &serde_json::to_vec(&checkpoint)?)
+}
+
+async fn claim_output_paths(
+    request: &DownloadRequest,
+) -> Result<Vec<std::fs::File>, DownloadError> {
+    if matches!(
+        request.protocol(),
+        Protocol::Ed2k | Protocol::Unknown | Protocol::Torrent | Protocol::Magnet
+    ) {
+        return Ok(Vec::new());
+    }
+    claim_paths(request, output_file_candidates_for_request(request)).await
+}
+
+async fn claim_paths(
+    request: &DownloadRequest,
+    mut paths: Vec<PathBuf>,
+) -> Result<Vec<std::fs::File>, DownloadError> {
+    let owner = sha256_bytes(
+        format!(
+            "{}\n{}",
+            request.task_id.as_deref().unwrap_or("direct"),
+            request.source
+        )
+        .as_bytes(),
+    );
+    tokio::task::spawn_blocking(move || {
+        let mut guards = Vec::new();
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            let parent = path.parent().unwrap_or_else(|| Path::new("."));
+            std::fs::create_dir_all(parent)?;
+            let parent = std::fs::canonicalize(parent)?;
+            let path = parent.join(path.file_name().unwrap_or_default());
+            // 作者: long。锁随输出路径而非队列存放，跨队列、CLI 与 GUI 也不能同时覆盖同一个文件；保留所有者防止串行覆盖。
+            let lock_path = parent.join(format!(
+                ".{}.fluxdown-owner",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let mut guard = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(lock_path)?;
+            if !crate::store::try_lock_store_file(&guard)? {
+                return Err(DownloadError::OutputConflict(path.display().to_string()));
+            }
+            let mut previous = String::new();
+            guard.read_to_string(&mut previous)?;
+            if !previous.is_empty() && previous != owner && path.exists() {
+                return Err(DownloadError::OutputConflict(path.display().to_string()));
+            }
+            guard.rewind()?;
+            guard.set_len(0)?;
+            guard.write_all(owner.as_bytes())?;
+            guard.sync_all()?;
+            guards.push(guard);
+        }
+        Ok(guards)
+    })
+    .await
+    .map_err(|error| std::io::Error::other(error.to_string()))?
+}
+
 async fn wait_for_cancellation(cancel: &Option<CancelToken>) {
     let Some(cancel) = cancel else {
         return std::future::pending().await;
@@ -3130,6 +3532,8 @@ fn http_client_for_url(default_client: &Client, url: &Url) -> Result<Client, Dow
     // 本地实验室 HTTPS/WebDAVS fixture 会使用临时自签证书；只有 URL 显式 opt-in 时才放宽校验，避免影响普通公网下载的 TLS 安全边界。
     Ok(Client::builder()
         .danger_accept_invalid_certs(true)
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
         .build()?)
 }
 
@@ -3910,6 +4314,10 @@ fn range_temp_output_path(output_path: &Path) -> PathBuf {
 }
 
 #[cfg(test)]
+#[path = "download_regression_tests.rs"]
+mod regression_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::TorrentFileMetadata;
@@ -4610,7 +5018,7 @@ fn main() {{
 
                     if method == "HEAD" {
                         let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                             payload.len()
                         );
                         let _ = stream.write_all(header.as_bytes()).await;
@@ -4631,7 +5039,7 @@ fn main() {{
                             ("200 OK", String::new(), payload.to_vec())
                         };
                     let header = format!(
-                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra_header}Connection: close\r\n\r\n",
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra_header}ETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                         body.len()
                     );
                     let _ = stream.write_all(header.as_bytes()).await;
@@ -4692,7 +5100,7 @@ fn main() {{
 
                     if method == "HEAD" {
                         let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                             payload.len()
                         );
                         let _ = stream.write_all(header.as_bytes()).await;
@@ -4701,7 +5109,7 @@ fn main() {{
                     }
 
                     let Some((start, end)) = requested_range(&request) else {
-                        let header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                        let header = "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n";
                         let _ = stream.write_all(header.as_bytes()).await;
                         let _ = stream.shutdown().await;
                         return;
@@ -4711,7 +5119,7 @@ fn main() {{
                         body.truncate(body.len().saturating_sub(8));
                     }
                     let header = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                         body.len(),
                         payload.len()
                     );
@@ -5371,7 +5779,7 @@ fn main() {{
                         .unwrap_or("GET");
                     if method == "HEAD" {
                         let header = format!(
-                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                             payload.len()
                         );
                         let _ = stream.write_all(header.as_bytes()).await;
@@ -5382,14 +5790,14 @@ fn main() {{
                         if rejected.fetch_add(1, AtomicOrdering::SeqCst) == 0 {
                             let _ = stream
                                 .write_all(
-                                    b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                                    b"HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                                 )
                                 .await;
                             return;
                         }
                         let body = payload[start..=end].to_vec();
                         let header = format!(
-                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                             body.len(),
                             payload.len()
                         );
@@ -5399,7 +5807,7 @@ fn main() {{
                     }
 
                     let header = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                         payload.len()
                     );
                     let _ = stream.write_all(header.as_bytes()).await;
@@ -5492,6 +5900,24 @@ fn main() {{
         .unwrap();
         let mut request = DownloadRequest::new(source, temp_dir.path());
         request.file_name = Some("payload.bin".to_string());
+        let old_bytes = [payload.as_slice(), b"stale tail"].concat();
+        let checkpoint = HttpCheckpoint {
+            source_hash: sha256_bytes(request.source.as_bytes()),
+            final_url_hash: sha256_bytes(request.source.as_bytes()),
+            validator: Some(HttpValidator {
+                kind: "etag".into(),
+                value: "\"old\"".into(),
+            }),
+            total: Some(old_bytes.len() as u64),
+            bytes: old_bytes.len() as u64,
+            sha256: sha256_bytes(&old_bytes),
+        };
+        fs::write(
+            http_resume_path(&temp_dir.path().join("payload.bin")),
+            serde_json::to_vec(&checkpoint).unwrap(),
+        )
+        .await
+        .unwrap();
         let summary = DownloadEngine::new()
             .download_with_options(request, DownloadOptions::new(1, None))
             .await
@@ -5752,44 +6178,33 @@ fn main() {{
     }
 
     #[tokio::test]
-    async fn http_resume_416_uses_head_header_to_confirm_complete_file() {
-        let payload = b"already complete";
+    async fn http_resume_without_checkpoint_restarts_same_length_old_file() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let source = format!("http://{}/file.bin", listener.local_addr().unwrap());
         let server = tokio::spawn(async move {
-            for expected_method in ["GET", "HEAD"] {
-                let (mut stream, _) = listener.accept().await.unwrap();
-                let mut buffer = [0; 2048];
-                let size = stream.read(&mut buffer).await.unwrap();
-                let request = String::from_utf8_lossy(&buffer[..size]);
-                assert!(request.starts_with(expected_method));
-                let reply = if expected_method == "GET" {
-                    "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
-                } else {
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        payload.len()
-                    )
-                };
-                stream.write_all(reply.as_bytes()).await.unwrap();
-            }
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut buffer = [0; 2048];
+            let size = stream.read(&mut buffer).await.unwrap();
+            let request = String::from_utf8_lossy(&buffer[..size]).to_ascii_lowercase();
+            assert!(!request.contains("range:"));
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nNEW!")
+                .await
+                .unwrap();
         });
         let temp = tempfile::tempdir().unwrap();
-        fs::write(temp.path().join("file.bin"), payload)
+        fs::write(temp.path().join("file.bin"), b"OLD!")
             .await
             .unwrap();
-        let summary = tokio::time::timeout(
-            Duration::from_secs(3),
-            DownloadEngine::new().download_with_options(
+        let summary = DownloadEngine::new()
+            .download_with_options(
                 DownloadRequest::new(source, temp.path()),
                 DownloadOptions::new(1, None),
-            ),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert_eq!(summary.resumed_from, payload.len() as u64);
-        assert_eq!(fs::read(summary.output_path).await.unwrap(), payload);
+            )
+            .await
+            .unwrap();
+        assert_eq!(summary.resumed_from, 0);
+        assert_eq!(fs::read(summary.output_path).await.unwrap(), b"NEW!");
         server.await.unwrap();
     }
 

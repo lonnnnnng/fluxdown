@@ -82,7 +82,7 @@ impl TaskStore {
         Ok(task)
     }
 
-    pub async fn upsert(&self, task: DownloadTask) -> Result<DownloadTask, TaskStoreError> {
+    pub async fn upsert(&self, mut task: DownloadTask) -> Result<DownloadTask, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
         let mut file = self.read_file().await?;
@@ -104,6 +104,9 @@ impl TaskStore {
             // 否则 queued/paused 会覆盖刚落盘的 running/finished，进度线程会误判为取消。
             if task.updated_at_ms < existing.updated_at_ms {
                 return Ok(existing.clone());
+            }
+            if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
+                task.restart_pending |= existing.restart_pending;
             }
             *existing = task.clone();
         } else {
@@ -179,6 +182,16 @@ impl TaskStore {
                 .count()
                 >= limit
         }) {
+            if let Some(task) = file.tasks.iter_mut().find(|task| {
+                task.id == expected.id
+                    && task.state == expected.state
+                    && task.updated_at_ms == expected.updated_at_ms
+                    && task.state == DownloadState::Paused
+            }) {
+                // 作者: long。并发点击可能在界面检查后占满槽位，此时仍将手动继续留在队列等待。
+                task.set_state(DownloadState::Queued);
+                self.write_file(&file).await?;
+            }
             return Ok(None);
         }
         let Some(task) = file.tasks.iter_mut().find(|task| task.id == expected.id) else {
@@ -192,6 +205,7 @@ impl TaskStore {
         }
         if restart {
             task.reset_for_restart();
+            task.restart_pending = true;
         }
         task.set_state(DownloadState::Running);
         let claimed = task.clone();
@@ -201,7 +215,7 @@ impl TaskStore {
 
     pub(crate) async fn finish_attempt(
         &self,
-        task: DownloadTask,
+        mut task: DownloadTask,
     ) -> Result<DownloadTask, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
@@ -215,6 +229,7 @@ impl TaskStore {
         if current.state != DownloadState::Running {
             return Ok(current.clone());
         }
+        task.restart_pending &= current.restart_pending;
         *current = task.clone();
         self.write_file(&file).await?;
         Ok(task)
@@ -237,6 +252,24 @@ impl TaskStore {
         Ok(updated)
     }
 
+    pub async fn request_restart(&self, id: &str) -> Result<DownloadTask, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        let task = file
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))?;
+        // 作者: long。重下是入队意图而非立即删除，旧执行退出前和容量不足时都保留原文件。
+        task.reset_for_restart();
+        task.restart_pending = true;
+        task.set_state(DownloadState::Queued);
+        let task = task.clone();
+        self.write_file(&file).await?;
+        Ok(task)
+    }
+
     pub async fn set_progress_if_running(
         &self,
         id: &str,
@@ -253,6 +286,9 @@ impl TaskStore {
         if task.state != DownloadState::Running {
             return Ok(None);
         }
+
+        // 作者: long。引擎发送首个进度时已完成旧产物清理；此前失败或被杀进程仍保留重下意图。
+        task.restart_pending = false;
 
         task.set_progress_with_speed(
             downloaded_bytes,
@@ -415,7 +451,7 @@ fn lock_store_file(file: &std::fs::File) -> std::io::Result<()> {
 }
 
 #[cfg(not(target_os = "android"))]
-fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
+pub(crate) fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
     match file.try_lock() {
         Ok(()) => Ok(true),
         Err(std::fs::TryLockError::WouldBlock) => Ok(false),
@@ -424,7 +460,7 @@ fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
 }
 
 #[cfg(target_os = "android")]
-fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
+pub(crate) fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
     // 作者: long
     // 与队列写锁使用同一种 Android flock，实现进程退出后自动释放的非阻塞执行锁。
     if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {

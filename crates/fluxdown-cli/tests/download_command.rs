@@ -711,7 +711,7 @@ fn download_command_uses_threads_for_http_ranges() {
                     .unwrap_or("GET");
                 if method == "HEAD" {
                     let response = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nAccept-Ranges: bytes\r\nETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                         handler_payload.len()
                     );
                     let _ = stream.write_all(response.as_bytes());
@@ -739,7 +739,7 @@ fn download_command_uses_threads_for_http_ranges() {
                         )
                     };
                 let response = format!(
-                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra_header}Connection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{extra_header}ETag: \"fixture-v1\"\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(response.as_bytes());
@@ -1316,31 +1316,56 @@ fn download_command_treats_416_as_already_complete() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut buffer = [0; 2048];
-        let read = stream.read(&mut buffer).unwrap();
-        let request = String::from_utf8_lossy(&buffer[..read]);
-        assert!(request.to_ascii_lowercase().contains("range:"));
-        let response = format!(
-            "HTTP/1.1 416 Range Not Satisfiable\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-            payload.len()
-        );
-        stream.write_all(response.as_bytes()).unwrap();
+        for attempt in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0; 2048];
+            let read = stream.read(&mut buffer).unwrap();
+            let request = String::from_utf8_lossy(&buffer[..read]);
+            assert_eq!(
+                request.to_ascii_lowercase().contains("range:"),
+                attempt == 1
+            );
+            let response = if attempt == 0 {
+                format!(
+                    "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    payload.len(),
+                    String::from_utf8_lossy(payload)
+                )
+            } else {
+                assert!(request.to_ascii_lowercase().contains("if-range: \"v1\""));
+                format!(
+                    "HTTP/1.1 416 Range Not Satisfiable\r\nETag: \"v1\"\r\nContent-Range: bytes */{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    payload.len()
+                )
+            };
+            stream.write_all(response.as_bytes()).unwrap();
+        }
     });
 
     let temp_dir = tempfile::tempdir().unwrap();
-    std::fs::write(temp_dir.path().join("payload.bin"), payload).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
-        .args([
-            "download",
-            &format!("http://{address}/payload.bin"),
-            "--output",
-            temp_dir.path().to_str().unwrap(),
-            "--name",
-            "payload.bin",
-        ])
-        .output()
-        .unwrap();
+    let download = || {
+        Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+            .args([
+                "download",
+                &format!("http://{address}/payload.bin"),
+                "--output",
+                temp_dir.path().to_str().unwrap(),
+                "--name",
+                "payload.bin",
+                "--threads",
+                "1",
+            ])
+            .output()
+            .unwrap()
+    };
+
+    let first = download();
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let output = download();
 
     server.join().unwrap();
     assert!(

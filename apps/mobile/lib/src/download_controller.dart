@@ -40,11 +40,13 @@ class DownloadController {
     String? sftpKnownHosts,
     String? rustQueuePath,
     MobileHlsFinalizer? hlsFinalizer,
+    Future<String?> Function(DownloadTask)? checksumVerifier,
     void Function()? onChanged,
   }) : _store = store ?? TaskStore(),
        _runner = runner ?? MobileDownloadRunner(),
        _rustBackend = rustBackend,
        _hlsFinalizer = hlsFinalizer ?? MobileHlsFinalizer(),
+       _checksumVerifier = checksumVerifier,
        _credentialVault = credentialVault ?? MobileCredentialStore(),
        _sftpKnownHosts = sftpKnownHosts,
        _rustQueuePath = rustQueuePath ?? rustBackend?.storePath,
@@ -56,6 +58,7 @@ class DownloadController {
   final TaskStore _store;
   final MobileDownloadRunner _runner;
   final MobileHlsFinalizer _hlsFinalizer;
+  final Future<String?> Function(DownloadTask)? _checksumVerifier;
   final Map<String, Future<void>> _hlsFinalizations = {};
   final Set<String> _heldHlsFinalizations = {};
   final RustQueueBackend? _rustBackend;
@@ -66,6 +69,7 @@ class DownloadController {
   final List<DownloadTask> _tasks = [];
   final Map<String, int> _deletedTaskIds = {};
   final Set<String> _activeTaskIds = {};
+  final Map<String, int> _executionGenerations = {};
   final Map<String, _StartRequest> _pendingStarts = {};
   Future<void> _saveQueue = Future.value();
   bool _canonicalPersistenceReady = false;
@@ -241,8 +245,9 @@ class DownloadController {
               (task.state == DownloadState.finished &&
                   p.extension(task.fileName).toLowerCase() == '.ts'))) {
         _heldHlsFinalizations.add(task.id);
-        if (task.hlsPendingFinalize && task.state == DownloadState.failed)
+        if (task.hlsPendingFinalize && task.state == DownloadState.failed) {
           continue;
+        }
         _tasks[index] = task.copyWith(
           hlsPendingFinalize: true,
           state: DownloadState.paused,
@@ -281,13 +286,30 @@ class DownloadController {
       hlsVariantIndex: hlsVariantIndex,
       hlsKeepTransportStream: hlsKeepTransportStream,
     );
-    _tasks.insert(0, task);
-    await _save();
+    // 作者: long。先持久化再发布到可执行列表，保存失败不能留下可被后续快照复活的新任务。
+    _saveQueue = _saveQueue.catchError((_) {}).then((_) async {
+      try {
+        await _persistTasks([task, ..._tasks]);
+        _tasks.insert(0, task);
+      } catch (_) {
+        _deletedTaskIds[task.id] = DateTime.now()
+            .toUtc()
+            .millisecondsSinceEpoch;
+        try {
+          _rustBackend?.remove(task.id);
+        } on Object {
+          /* 删除标记会在下次保存时补写。 */
+        }
+        rethrow;
+      }
+    });
+    await _saveQueue;
     _emit();
     return task;
   }
 
   Future<void> remove(String id) async {
+    _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
     _heldHlsFinalizations.add(id);
     _hlsFinalizer.cancel(id);
     _runner.cancel(id);
@@ -310,6 +332,7 @@ class DownloadController {
   }
 
   Future<void> pause(String id) async {
+    _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
     _heldHlsFinalizations.add(id);
     _hlsFinalizer.cancel(id);
     _runner.cancel(id);
@@ -333,6 +356,7 @@ class DownloadController {
   }
 
   Future<void> resetForRedownload(String id) async {
+    _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
     _heldHlsFinalizations.add(id);
     _hlsFinalizer.cancel(id);
     _runner.cancel(id);
@@ -357,6 +381,7 @@ class DownloadController {
         clearHandedOffAt: true,
         currentSpeedBytesPerSecond: 0,
         hlsPendingFinalize: false,
+        restartPending: true,
       ),
     );
     await _save();
@@ -365,6 +390,7 @@ class DownloadController {
 
   Future<void> start(
     String id, {
+    int concurrency = defaultQueueConcurrency,
     int maxRetries = defaultRetryAttempts,
     int speedLimitKbps = 0,
     int threadCount = defaultDownloadThreadCount,
@@ -374,6 +400,7 @@ class DownloadController {
       final task = _maybeTaskById(id);
       if (task != null && task.canRun) {
         _pendingStarts[id] = _StartRequest(
+          concurrency: concurrency,
           maxRetries: maxRetries,
           speedLimitKbps: speedLimitKbps,
           threadCount: threadCount,
@@ -390,6 +417,7 @@ class DownloadController {
     try {
       await _startActiveTask(
         id,
+        concurrency: concurrency,
         maxRetries: maxRetries,
         speedLimitKbps: speedLimitKbps,
         threadCount: threadCount,
@@ -405,6 +433,7 @@ class DownloadController {
         unawaited(
           start(
             id,
+            concurrency: pending.concurrency,
             maxRetries: pending.maxRetries,
             speedLimitKbps: pending.speedLimitKbps,
             threadCount: pending.threadCount,
@@ -417,19 +446,24 @@ class DownloadController {
 
   Future<void> _startActiveTask(
     String id, {
+    required int concurrency,
     required int maxRetries,
     required int speedLimitKbps,
     required int threadCount,
     TorrentMetadataSelector? onTorrentMetadata,
   }) async {
+    final generation = (_executionGenerations[id] ?? 0) + 1;
+    _executionGenerations[id] = generation;
+    bool stillActive() =>
+        _executionGenerations[id] == generation && _maybeTaskById(id) != null;
     final task = _taskById(id);
     _heldHlsFinalizations.remove(id);
     if (task.hlsPendingFinalize) {
       await _finalizeHls(id);
       return;
     }
-    final runtime = await _resolveRuntimeTask(task);
-    if (runtime == null) return;
+    final runtime = await _resolveRuntimeTask(task, stillActive);
+    if (runtime == null || !stillActive()) return;
     final runtimeTask = runtime.task;
     final support = supportStatus(task.protocol);
     if (!support.executable || !task.isBuiltInMobile) {
@@ -447,23 +481,69 @@ class DownloadController {
     // 密码凭据只在本次 FFI 运行参数中注入 Rust；SFTP 私钥没有 Rust 内存协议，继续走
     // Dart 适配器。两条路径都只把 credentialRef 写入任务 JSON，不把秘密落盘。
     final rustCredential = await _loadPasswordCredentialForRust(task);
+    if (!stillActive()) return;
     if (_rustBackend?.supportsTask(task) == true &&
         (task.credentialRef?.trim().isNotEmpty != true ||
             rustCredential != null)) {
       await _startActiveTaskWithRust(
         task,
+        concurrency: concurrency,
         maxRetries: maxRetries,
         speedLimitKbps: speedLimitKbps,
         threadCount: threadCount,
         runtimeCredential: rustCredential,
+        stillActive: stillActive,
       );
       return;
+    }
+
+    // 作者: long。Dart 回退也必须等上一轮下载释放后再删除旧文件，不能由 UI 在发布 queued 后异步删除正在重下的产物。
+    if (task.restartPending) {
+      try {
+        final paths = {p.join(task.outputFolder, task.fileName)};
+        if (task.protocol == 'm3u8') {
+          paths.add(p.setExtension(paths.first, '.mp4'));
+          paths.add(p.setExtension(paths.first, '.ts'));
+          final temporary = p.join(
+            task.outputFolder,
+            '.${p.basenameWithoutExtension(task.fileName)}-${task.id}.ts',
+          );
+          paths.add(temporary);
+          final cache = Directory('$temporary.segments');
+          if (await cache.exists()) await cache.delete(recursive: true);
+        }
+        for (final path in paths) {
+          final file = File(path);
+          if (await file.exists()) await file.delete();
+        }
+        if (!stillActive()) return;
+        _replace(id, (current) => current.copyWith(restartPending: false));
+        await _save();
+      } on Object {
+        if (!stillActive()) return;
+        _replace(
+          id,
+          (current) => current.copyWith(
+            state: DownloadState.failed,
+            restartPending: true,
+            error: '无法清理旧下载文件，请检查保存目录权限后重试。',
+            currentSpeedBytesPerSecond: 0,
+          ),
+        );
+        try {
+          await _save();
+        } on Object {
+          /* 作者: long。磁盘仍不可写时保留内存失败状态，其他队列任务继续运行。 */
+        }
+        _emit();
+        return;
+      }
     }
 
     final totalAttempts = maxRetries.clamp(0, 10).toInt() + 1;
     final effectiveThreadCount = threadCount.clamp(1, 32).toInt();
     for (var attempt = 0; attempt < totalAttempts; attempt += 1) {
-      if (_maybeTaskById(id) == null) {
+      if (!stillActive()) {
         return;
       }
 
@@ -493,6 +573,7 @@ class DownloadController {
           sftpCredential: runtime.sftpCredential,
           onTorrentMetadata: onTorrentMetadata,
           onProgress: (progress) async {
+            if (!stillActive()) return;
             _replace(progress.id, (current) {
               // 作者: long
               // 暂停已先写入队列，旧下载 Future 可能仍送达最后一次进度；保留用户的暂停状态，避免它被迟到回调改回 downloading。
@@ -509,7 +590,8 @@ class DownloadController {
           },
         );
         final latestAfterDownload = _maybeTaskById(id);
-        if (latestAfterDownload == null ||
+        if (!stillActive() ||
+            latestAfterDownload == null ||
             latestAfterDownload.state == DownloadState.paused) {
           // 作者: long
           // 某些协议在取消信号与最终落盘同时发生时仍可能返回完成；用户已经选择暂停时不允许旧 Future 覆盖该状态。
@@ -533,7 +615,10 @@ class DownloadController {
             completed.state == DownloadState.finished &&
             normalizeSha256Text(completed.expectedSha256) != null;
         if (needsSha256Verification) {
-          final mismatch = await _verifyExpectedSha256(completed);
+          final mismatch = await _verifyExpectedSha256(
+            completed,
+            stillActive: stillActive,
+          );
           if (mismatch != null) {
             completed = completed.copyWith(
               state: DownloadState.failed,
@@ -542,11 +627,14 @@ class DownloadController {
             );
           }
         }
+        // 作者: long。校验跨越异步读取，暂停/重置后的旧结果必须按执行代次丢弃，不能覆盖用户的新状态。
+        if (!stillActive()) return;
         _replace(id, (_) => completed);
         await _save();
         _emit();
         return;
       } on DownloadCancelled {
+        if (!stillActive()) return;
         final latest = _maybeTaskById(id);
         if (latest == null) {
           return;
@@ -564,6 +652,7 @@ class DownloadController {
         _emit();
         return;
       } on Object catch (error) {
+        if (!stillActive()) return;
         final latest = _maybeTaskById(id);
         if (latest == null) {
           return;
@@ -609,7 +698,10 @@ class DownloadController {
     _emit();
   }
 
-  Future<_ResolvedRuntimeTask?> _resolveRuntimeTask(DownloadTask task) async {
+  Future<_ResolvedRuntimeTask?> _resolveRuntimeTask(
+    DownloadTask task,
+    bool Function() stillActive,
+  ) async {
     final reference = task.credentialRef?.trim();
     if (reference == null || reference.isEmpty) {
       return _ResolvedRuntimeTask(task: task);
@@ -633,6 +725,7 @@ class DownloadController {
         sftpCredential: credential.usesPrivateKey ? credential : null,
       );
     } on Object {
+      if (!stillActive()) return null;
       _replace(
         task.id,
         (current) => current.copyWith(
@@ -653,13 +746,20 @@ class DownloadController {
   ) async {
     final reference = task.credentialRef?.trim();
     if (reference == null || reference.isEmpty) return null;
-    final credential = await _credentialVault.getCredential(reference);
+    final MobileCredential? credential;
+    try {
+      credential = await _credentialVault.getCredential(reference);
+    } on Object {
+      return null;
+    }
     if (credential == null || credential.usesPrivateKey) return null;
     return credential;
   }
 
   Future<void> _startActiveTaskWithRust(
     DownloadTask task, {
+    required int concurrency,
+    required bool Function() stillActive,
     required int maxRetries,
     required int speedLimitKbps,
     required int threadCount,
@@ -676,6 +776,7 @@ class DownloadController {
       }
       final result = await backend.runTask(
         task.id,
+        concurrency: concurrency,
         threadCount: threadCount,
         retryAttempts: maxRetries,
         speedLimitKbps: speedLimitKbps,
@@ -686,12 +787,14 @@ class DownloadController {
                 'password': runtimeCredential.password,
               },
         onProgress: (nativeTasks) async {
+          if (!stillActive()) return;
           _applyRustTasks(nativeTasks);
           await _finalizePendingHls(nativeTasks, waitForCompletion: false);
           await _save();
           _emit();
         },
       );
+      if (!stillActive()) return;
       _applyRustTasks(backend.list());
       await _finalizePendingHls(backend.list());
       if (result.failed) {
@@ -711,6 +814,7 @@ class DownloadController {
       _emit();
     } on Object catch (error) {
       // 这是显式注入 Rust 后端的路径；句柄启动失败时将错误写回任务，避免静默停在 queued。
+      if (!stillActive()) return;
       _replace(
         task.id,
         (current) => current.copyWith(
@@ -802,6 +906,7 @@ class DownloadController {
         started += 1;
         await start(
           id,
+          concurrency: concurrency,
           maxRetries: maxRetries,
           speedLimitKbps: speedLimitKbps,
           threadCount: threadCount,
@@ -876,6 +981,7 @@ class DownloadController {
     late final RustQueueRunResult result;
     try {
       result = await backend.runQueued(
+        taskIds: queued.map((task) => task.id).toList(),
         concurrency: concurrency,
         threadCount: threadCount,
         retryAttempts: maxRetries,
@@ -1004,6 +1110,7 @@ class DownloadController {
           unawaited(
             start(
               id,
+              concurrency: pending.concurrency,
               maxRetries: pending.maxRetries,
               speedLimitKbps: pending.speedLimitKbps,
               threadCount: pending.threadCount,
@@ -1175,7 +1282,11 @@ class DownloadController {
   }
 
   /// 下载完成后的 SHA-256 校验。返回 null 表示通过（或无需校验），否则返回失败原因。
-  Future<String?> _verifyExpectedSha256(DownloadTask task) async {
+  Future<String?> _verifyExpectedSha256(
+    DownloadTask task, {
+    bool Function()? stillActive,
+  }) async {
+    if (_checksumVerifier != null) return _checksumVerifier(task);
     final expected = normalizeSha256Text(task.expectedSha256);
     if (expected == null) return null;
     if (expected.length != 64 || !isValidSha256(expected)) {
@@ -1189,6 +1300,9 @@ class DownloadController {
     try {
       final digest = SHA256Digest();
       await for (final chunk in file.openRead()) {
+        if (stillActive != null && !stillActive()) {
+          throw const DownloadCancelled();
+        }
         final bytes = chunk is Uint8List ? chunk : Uint8List.fromList(chunk);
         digest.update(bytes, 0, bytes.length);
       }
@@ -1201,6 +1315,8 @@ class DownloadController {
         return 'SHA-256 校验失败：期望 $expected，实际 $actual';
       }
       return null;
+    } on DownloadCancelled {
+      rethrow;
     } catch (error) {
       return 'SHA-256 校验失败：读取文件出错（$error）';
     }
@@ -1227,36 +1343,44 @@ class DownloadController {
   }
 
   Future<void> _save({bool forceCanonical = false}) {
-    final snapshot = List<DownloadTask>.of(_tasks);
+    _saveQueue = _saveQueue
+        .catchError((_) {})
+        .then(
+          (_) => _persistTasks(List.of(_tasks), forceCanonical: forceCanonical),
+        );
+    return _saveQueue;
+  }
+
+  Future<void> _persistTasks(
+    List<DownloadTask> snapshot, {
+    bool forceCanonical = false,
+  }) async {
     final backend = _rustBackend;
     final useCanonical =
         backend != null && (forceCanonical || _canonicalPersistenceReady);
-    _saveQueue = _saveQueue.catchError((_) {}).then((_) async {
-      if (!useCanonical) {
-        await _store.save(
-          snapshot,
-          deletedTaskIds: Map<String, int>.of(_deletedTaskIds),
-        );
-        return;
-      }
-      // 作者: long
-      // Rust queue.json 是 native 任务的 canonical 存储；每次投影只 upsert 当前支持的
-      // 任务，并将删除 tombstone 写入 Rust，防止迟到进度回调重新生成已删除任务。
-      backend.upsertTasks(snapshot.where(backend.supportsTask));
-      for (final id in _deletedTaskIds.keys) {
-        try {
-          backend.remove(id);
-        } on Object {
-          // native 任务可能正处于终态写回；tombstone 会在下一次投影继续尝试。
-        }
-      }
-      await _store.saveMobileProjection(
+    if (!useCanonical) {
+      await _store.save(
         snapshot,
-        keepTask: (task) => !backend.supportsTask(task),
         deletedTaskIds: Map<String, int>.of(_deletedTaskIds),
       );
-    });
-    return _saveQueue;
+      return;
+    }
+    // 作者: long
+    // Rust queue.json 是 native 任务的 canonical 存储；每次投影只 upsert 当前支持的
+    // 任务，并将删除 tombstone 写入 Rust，防止迟到进度回调重新生成已删除任务。
+    backend.upsertTasks(snapshot.where(backend.supportsTask));
+    for (final id in _deletedTaskIds.keys) {
+      try {
+        backend.remove(id);
+      } on Object {
+        // native 任务可能正处于终态写回；tombstone 会在下一次投影继续尝试。
+      }
+    }
+    await _store.saveMobileProjection(
+      snapshot,
+      keepTask: (task) => !backend.supportsTask(task),
+      deletedTaskIds: Map<String, int>.of(_deletedTaskIds),
+    );
   }
 
   void _purgeRustTombstones(RustQueueBackend backend) {
@@ -1315,6 +1439,7 @@ class _QueueRunRequest {
 
 class _StartRequest {
   const _StartRequest({
+    required this.concurrency,
     required this.maxRetries,
     required this.speedLimitKbps,
     required this.threadCount,
@@ -1322,6 +1447,7 @@ class _StartRequest {
   });
 
   final int maxRetries;
+  final int concurrency;
   final int speedLimitKbps;
   final int threadCount;
   final TorrentMetadataSelector? onTorrentMetadata;

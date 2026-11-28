@@ -30,7 +30,9 @@ import 'src/rust_queue_backend.dart';
 
 const _protocolE2eAutoRun = bool.fromEnvironment('FLUXDOWN_E2E_AUTO_RUN');
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await loadInstalledMobileVersion();
   // 作者: long
   // simulator 下载自检只在构建时显式打开，普通用户启动仍进入完整移动端界面。
   if (_protocolE2eAutoRun) {
@@ -1329,6 +1331,7 @@ class _DownloadHomeState extends State<DownloadHome>
   Future<void> startTask(String id) async {
     await controller.start(
       id,
+      concurrency: queueConcurrency,
       maxRetries: retryAttempts,
       speedLimitKbps: speedLimitKbps,
       threadCount: downloadThreadCount,
@@ -1427,12 +1430,7 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> redownloadTask(String id) async {
-    final task = controller.tasks.firstWhere((task) => task.id == id);
     await controller.resetForRedownload(id);
-    final file = await _existingOutputFile(task);
-    if (file != null) {
-      await file.delete();
-    }
     _scheduleQueue();
   }
 
@@ -1525,7 +1523,7 @@ class _DownloadHomeState extends State<DownloadHome>
       retryAttempts: retryAttempts,
       speedLimitKbps: speedLimitKbps,
       outputFolderListenable: outputController,
-      currentVersion: mobileAppVersion,
+      currentVersion: installedMobileAppVersion,
       updateChecking: updateChecking,
       onLanguageChanged: widget.onLanguageChanged,
       onConcurrencyChanged: setQueueConcurrency,
@@ -2163,38 +2161,42 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     }
     // 作者: long。准备阶段可退出且迟到结果不入队；真正提交队列时暂时锁定关闭，避免用户误以为已取消。
     setState(() => preparingMetadata = false);
-    final created = widget.onCreateWithCredential == null
-        ? await widget.onCreate(
-            source: normalized,
-            outputFolder: outputFolderController.text,
-            fileName: effectiveFileName,
-            torrentName: torrentName,
-            torrentFiles: torrentFiles,
-            selectedTorrentFileIndexes: selectedTorrentFileIndexes,
-            expectedSha256: expectedSha256,
-            hlsVariantIndex: hlsVariantIndex,
-            hlsKeepTransportStream: hlsKeepTransportStream,
-          )
-        : await widget.onCreateWithCredential!(
-            source: normalized,
-            outputFolder: outputFolderController.text,
-            fileName: effectiveFileName,
-            torrentName: torrentName,
-            torrentFiles: torrentFiles,
-            selectedTorrentFileIndexes: selectedTorrentFileIndexes,
-            expectedSha256: expectedSha256,
-            credentialRef: selectedCredentialReference,
-            hlsVariantIndex: hlsVariantIndex,
-            hlsKeepTransportStream: hlsKeepTransportStream,
-          );
-    if (!mounted) return;
-    if (created) {
-      Navigator.of(context).pop();
-      return;
+    try {
+      final created = widget.onCreateWithCredential == null
+          ? await widget.onCreate(
+              source: normalized,
+              outputFolder: outputFolderController.text,
+              fileName: effectiveFileName,
+              torrentName: torrentName,
+              torrentFiles: torrentFiles,
+              selectedTorrentFileIndexes: selectedTorrentFileIndexes,
+              expectedSha256: expectedSha256,
+              hlsVariantIndex: hlsVariantIndex,
+              hlsKeepTransportStream: hlsKeepTransportStream,
+            )
+          : await widget.onCreateWithCredential!(
+              source: normalized,
+              outputFolder: outputFolderController.text,
+              fileName: effectiveFileName,
+              torrentName: torrentName,
+              torrentFiles: torrentFiles,
+              selectedTorrentFileIndexes: selectedTorrentFileIndexes,
+              expectedSha256: expectedSha256,
+              credentialRef: selectedCredentialReference,
+              hlsVariantIndex: hlsVariantIndex,
+              hlsKeepTransportStream: hlsKeepTransportStream,
+            );
+      if (!mounted) return;
+      if (created) {
+        Navigator.of(context).pop();
+        return;
+      }
+    } catch (_) {
+      // 作者: long。凭据或磁盘异常只留在当前弹框，释放操作锁后允许修改、重试或关闭，不泄露底层凭据错误。
+      if (mounted) setState(() => errorText = '无法保存下载任务，请检查存储空间和凭据后重试。');
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
-    setState(() {
-      busy = false;
-    });
   }
 
   Future<TorrentFileSelection?> selectTorrentFilesForMetadata(
@@ -4484,7 +4486,15 @@ class EmptyQueueCard extends StatelessWidget {
   }
 }
 
-enum _TaskMenuAction { primary, openFile, copySource, redownload, remove }
+enum _TaskMenuAction {
+  primary,
+  openFile,
+  shareFile,
+  properties,
+  copySource,
+  redownload,
+  remove,
+}
 
 class DownloadTaskCard extends StatelessWidget {
   const DownloadTaskCard({
@@ -4714,6 +4724,16 @@ class DownloadTaskCard extends StatelessWidget {
           label: strings.copyDownloadLink,
         ),
         item(
+          value: _TaskMenuAction.shareFile,
+          icon: Icons.share_outlined,
+          label: strings.shareFile,
+        ),
+        item(
+          value: _TaskMenuAction.properties,
+          icon: Icons.info_outline,
+          label: strings.properties,
+        ),
+        item(
           value: _TaskMenuAction.redownload,
           icon: Icons.restart_alt,
           label: strings.redownload,
@@ -4742,6 +4762,12 @@ class DownloadTaskCard extends StatelessWidget {
         break;
       case _TaskMenuAction.copySource:
         onCopySource();
+        break;
+      case _TaskMenuAction.shareFile:
+        onShareFile();
+        break;
+      case _TaskMenuAction.properties:
+        onShowProperties();
         break;
       case _TaskMenuAction.redownload:
         onRedownload();

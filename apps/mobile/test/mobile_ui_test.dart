@@ -9,6 +9,68 @@ import 'package:fluxdown_mobile/src/mobile_torrent.dart';
 import 'package:fluxdown_mobile/src/transfer_metrics.dart';
 
 void main() {
+  testWidgets('failed task submission stays editable and can close', (
+    tester,
+  ) async {
+    var attempts = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => showDialog<void>(
+                context: context,
+                builder: (_) => NewTaskDialog(
+                  strings: AppStrings.zh,
+                  defaultOutputFolder: '/downloads',
+                  onPickOutputFolder: () async => null,
+                  onReadClipboard: () async => null,
+                  onScanQr: () async => null,
+                  onLoadStorageStats: (_) async => null,
+                  onInspectTorrentMetadata: (_) async => null,
+                  onCreate:
+                      ({
+                        required source,
+                        required outputFolder,
+                        fileName,
+                        torrentName,
+                        torrentFiles = const [],
+                        selectedTorrentFileIndexes,
+                        expectedSha256,
+                        hlsVariantIndex,
+                        hlsKeepTransportStream = false,
+                      }) async {
+                        attempts++;
+                        throw StateError(
+                          'private vault internals must not appear',
+                        );
+                      },
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const ValueKey('new-task-source')),
+      'https://example.test/a.zip',
+    );
+    await tester.tap(find.byKey(const ValueKey('new-task-submit')));
+    await tester.pumpAndSettle();
+    expect(find.text('无法保存下载任务，请检查存储空间和凭据后重试。'), findsOneWidget);
+    expect(find.textContaining('private vault'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('new-task-submit')));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
+    await tester.tap(find.byKey(const ValueKey('new-task-close')));
+    await tester.pumpAndSettle();
+    expect(find.byType(NewTaskDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
   testWidgets('long handoff status wraps inside a narrow task card', (
     tester,
   ) async {
@@ -731,6 +793,8 @@ void main() {
     tester,
   ) async {
     var toggles = 0;
+    var shares = 0;
+    var properties = 0;
     final task = DownloadTask.create(
       source: 'https://example.com/file.bin',
       outputFolder: '/downloads',
@@ -747,10 +811,10 @@ void main() {
             onPause: () {},
             onRemove: () {},
             onCopySource: () {},
-            onShowProperties: () {},
+            onShowProperties: () => properties++,
             onOpenDetails: () {},
             onOpenFile: () {},
-            onShareFile: () {},
+            onShareFile: () => shares++,
             onRedownload: () {},
           ),
         ),
@@ -762,6 +826,14 @@ void main() {
     await tester.longPress(find.byType(DownloadTaskCard));
     await tester.pumpAndSettle();
     expect(find.text(AppStrings.zh.copyDownloadLink), findsOneWidget);
+    await tester.tap(find.text(AppStrings.zh.shareFile));
+    await tester.pumpAndSettle();
+    expect(shares, 1);
+    await tester.longPress(find.byType(DownloadTaskCard));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(AppStrings.zh.properties));
+    await tester.pumpAndSettle();
+    expect(properties, 1);
   });
 
   testWidgets('queue tabs group unfinished and ended task states', (

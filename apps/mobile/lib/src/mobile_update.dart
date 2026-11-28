@@ -1,10 +1,26 @@
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:flutter/services.dart';
 
 // 作者: long
-// 移动端版本号与 pubspec.yaml 保持同步，避免为版本展示引入额外运行时依赖。
-const mobileAppVersion = '1.0.27';
+// 版本从安装包读取，避免发布脚本、设置展示与更新判断维护三份独立常量。
+const mobileAppVersion = '未知';
+String installedMobileAppVersion = mobileAppVersion;
+
+Future<void> loadInstalledMobileVersion() async {
+  try {
+    final value = await const MethodChannel(
+      'dev.fluxdown.mobile/app',
+    ).invokeMethod<String>('getVersion').timeout(const Duration(seconds: 3));
+    if (value != null && value.trim().isNotEmpty) {
+      installedMobileAppVersion = value.trim();
+    }
+  } on Object {
+    installedMobileAppVersion = mobileAppVersion;
+  }
+}
+
 const mobileUpdateApiUrl =
     'https://api.github.com/repos/lonnnnnng/fluxdown/releases/latest';
 const mobileReleasePageUrl =
@@ -46,9 +62,10 @@ class MobileUpdateReport {
 class MobileUpdateChecker {
   MobileUpdateChecker({
     http.Client? client,
-    this.currentVersion = mobileAppVersion,
+    String? currentVersion,
     Uri? apiUri,
-  }) : _client = client,
+  }) : currentVersion = currentVersion ?? installedMobileAppVersion,
+       _client = client,
        apiUri = apiUri ?? Uri.parse(mobileUpdateApiUrl);
 
   final http.Client? _client;
@@ -56,6 +73,9 @@ class MobileUpdateChecker {
   final Uri apiUri;
 
   Future<MobileUpdateReport> check() async {
+    if (!RegExp(r'\d+\.\d+').hasMatch(currentVersion)) {
+      throw const MobileUpdateException('无法读取当前安装版本，请打开下载页查看最新版本。');
+    }
     final client = _client ?? http.Client();
     try {
       final response = await client
@@ -88,7 +108,7 @@ class MobileUpdateChecker {
           _nonEmptyString(release['html_url']) ?? mobileReleasePageUrl;
       final current = normalizeMobileVersion(currentVersion);
       return MobileUpdateReport(
-        currentVersion: current.isEmpty ? currentVersion : current,
+        currentVersion: currentVersion,
         latestVersion: latestVersion,
         hasUpdate: compareMobileVersions(latestVersion, current) > 0,
         releaseUrl: releaseUrl,

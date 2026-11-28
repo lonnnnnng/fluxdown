@@ -1801,6 +1801,7 @@ function App() {
     setSource(value);
     setSourceSupport(normalizedSource ? fallbackSupport(normalizedSource) : null);
     setHlsVariants([]);
+    setHlsVariantIndex("");
     setTorrentName(null);
     setTorrentFiles([]);
     setSelectedTorrentFileIndices([]);

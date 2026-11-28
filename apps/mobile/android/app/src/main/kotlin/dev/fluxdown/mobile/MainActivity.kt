@@ -25,6 +25,14 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // 作者: long。读取安装包的真实版本，支持 CI 覆盖 build-name 后仍与更新检查保持一致。
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/app")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "getVersion") {
+                    result.success(packageManager.getPackageInfo(packageName, 0).versionName)
+                } else result.notImplemented()
+            }
+
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.fluxdown.mobile/storage"

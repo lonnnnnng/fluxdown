@@ -4,7 +4,7 @@
 
 FluxDown 是一款面向桌面端和移动端的多协议下载器。当前源码版本为 [1.0.28-alpha.1](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.28-alpha.1)，这是仅移动端的 Alpha 发布；桌面稳定版仍为 [1.0.27](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.27)。以下功能说明以当前源码为准，历史验证单独标注。
 
-开发说明（2026-11-28）：Kotlin 重写版已独立为 [KDown](https://github.com/lonnnnnng/KDown)。本仓库继续维护 Rust、桌面 GUI、CLI 和 Flutter 移动端。主线源码已回迁 HTTP 416、HLS 缓存与内存、Torrent 进度和队列竞态修复，尚未发布新版本；范围及验证见 [共享 Rust 修复回迁记录](docs/rust-backport-20261128.md)。
+开发说明（2026-11-28）：Kotlin 重写版已独立为 [KDown](https://github.com/lonnnnnng/KDown)。本仓库继续维护 Rust、桌面 GUI、CLI 和 Flutter 移动端。主线源码已回迁 HTTP 416、HLS 缓存与内存、Torrent 进度和队列竞态修复，尚未发布新版本；范围及验证见 [共享 Rust 修复回迁记录](docs/rust-backport-20261128.md)。本次审查进一步补齐续传身份校验、同名任务输出保护、停滞暂停、重下并发和移动端异常恢复，并将失效的插件依赖本地化，见 [审查修复与验证](docs/code-review-fixes-20261128.md)。
 
 ### 主线收尾（2026-11-28，未发布）
 

@@ -1635,6 +1635,7 @@ dependencies = [
  "fluxdown-core",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

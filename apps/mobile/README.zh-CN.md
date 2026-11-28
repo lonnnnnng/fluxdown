@@ -14,6 +14,8 @@ App 保存本地 JSON 队列，按设置的并发数自动调度排队任务。�
 
 以下命令在 `apps/mobile` 执行。Android Rust `.so` 必须先通过 cargo-ndk 单独编译；iOS 需安装 `aarch64-apple-ios`、`aarch64-apple-ios-sim` 和 `x86_64-apple-ios` 三个 Rust targets，Runner 会自动编译/链接 FFI，最低 iOS 15.0。
 
+使用 Flutter 3.41.9（CI 已固定）。`libtorrent_flutter` 通过 `../../vendor/libtorrent_flutter` 本地依赖提供完整 Dart API、许可证和 iOS 切片，Android 使用相邻目录内已验证的 16 KB 库；构建不再访问失效的上游 Git 仓库。
+
 ```sh
 flutter analyze
 flutter test
@@ -34,7 +36,7 @@ npm run mobile:ios:simulator:verify
 npm run mobile:ios:verify
 ```
 
-直接运行 `flutter test` 会跳过 4 项原生库测试。按构建文档传入 `FLUXDOWN_FFI_TEST_LIBRARY` 才会调用真实 host Rust 库；host 测试不能替代 Android/iOS 原生设备验证。
+直接运行 `flutter test` 会跳过需要原生库的测试。按构建文档传入 `FLUXDOWN_FFI_TEST_LIBRARY` 才会调用真实 host Rust 库；SFTP/HLS 环境用例还需要 `FLUXDOWN_FIXTURE_BASE`。host 测试不能替代 Android/iOS 原生设备验证。
 
 Android debug APK 会写入 `build/app/outputs/flutter-apk/app-debug.apk`。
 Android Release APK 只构建 `arm64-v8a`，写入 `build/app/outputs/flutter-apk/app-release.apk`。Android App Bundle 同样通过 Gradle ABI 过滤限制为 `arm64-v8a`，写入 `build/app/outputs/bundle/release/app-release.aab`。

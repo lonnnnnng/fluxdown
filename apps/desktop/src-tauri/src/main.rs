@@ -392,7 +392,7 @@ async fn start_download_impl(
         .await
         .map_err(|error| error.to_string())?;
     let task = store.get(&id).await.map_err(|error| error.to_string())?;
-    let options = runner_options_with_known_hosts(
+    let mut options = runner_options_with_known_hosts(
         retry_attempts,
         thread_count,
         speed_limit_mbps,
@@ -412,6 +412,10 @@ async fn start_download_impl(
         });
     }
 
+    // 作者: long。界面的容量检查仅用于提示，真正领取任务时仍在核心队列锁内检查，避免并发点击越限。
+    options.concurrency = Some(clamp_concurrency(
+        concurrency.unwrap_or(DEFAULT_QUEUE_CONCURRENCY),
+    ));
     QueueRunner::new(store)
         .run_task_with_options(&id, options)
         .await
@@ -538,6 +542,7 @@ fn runner_options_with_known_hosts(
         .with_sftp_known_hosts(normalize_sftp_known_hosts(sftp_known_hosts))
         .with_sftp_jump(sftp_jump),
         restart_existing: restart_existing.unwrap_or(false),
+        ..QueueRunnerOptions::default()
     })
 }
 
@@ -598,7 +603,7 @@ async fn defer_direct_start_when_capacity_full(
     concurrency: Option<usize>,
     restart_existing: bool,
 ) -> Result<Option<DownloadTask>, fluxdown_core::TaskStoreError> {
-    if restart_existing || !matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
+    if !restart_existing && !matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
         return Ok(None);
     }
 
@@ -611,6 +616,9 @@ async fn defer_direct_start_when_capacity_full(
         .count();
     if running < concurrency {
         return Ok(None);
+    }
+    if restart_existing {
+        return store.request_restart(&task.id).await.map(Some);
     }
 
     // 作者: long

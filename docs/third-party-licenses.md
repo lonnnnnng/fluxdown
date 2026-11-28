@@ -81,6 +81,7 @@
 ## 当前验证边界
 
 - 2026-11-28：Android 的 libtorrent 桥接以相同源码重新构建为 16 KB 对齐，来源、固定依赖、GPL 桥接及静态依赖的原始许可证收录于 [vendor/libtorrent_flutter_android](../vendor/libtorrent_flutter_android/README.md)。这不代表已完成全部 Flutter 传递依赖审计。
+- 同日将失效 Git 依赖对应的完整移动插件保存在 [vendor/libtorrent_flutter](../vendor/libtorrent_flutter/README.md)，保留 GPL-3.0 原文、桥接源码和原 iOS 二进制切片；构建来源变更不改变该依赖的许可证。
 - 已补齐项目自有 MIT License 文本。
 - 已列出当前主要直接依赖和移动端 GPL 风险点。
 - 2026-09-08 补齐 `librqbit-bencode`、四个 Tauri 插件和 Dart `ffi`；许可证分别核对当前锁定版本随包提供的 Cargo `license` 字段及 Dart `LICENSE` 正文，不表示完整传递依赖审计已完成。

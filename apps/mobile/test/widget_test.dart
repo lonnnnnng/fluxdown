@@ -25,6 +25,110 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   HttpOverrides.global = null;
 
+  test(
+    'failed add is not retained in memory or a later successful save',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'fluxdown-failed-add-',
+      );
+      final store = _FailingAddStore(directory);
+      final controller = DownloadController(store: store);
+      try {
+        await expectLater(
+          controller.add(
+            source: 'https://example.test/failed.bin',
+            outputFolder: directory.path,
+          ),
+          throwsA(isA<FileSystemException>()),
+        );
+        expect(controller.tasks, isEmpty);
+        store.fail = false;
+        await controller.add(
+          source: 'https://example.test/ok.bin',
+          outputFolder: directory.path,
+        );
+        expect(controller.tasks.single.fileName, 'ok.bin');
+        expect((await store.load()).single.fileName, 'ok.bin');
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+
+  for (final operation in ['pause', 'reset', 'remove']) {
+    test('late SHA result cannot overwrite $operation', () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'fluxdown-checksum-race-',
+      );
+      final verifying = Completer<void>();
+      final verified = Completer<String?>();
+      final controller = DownloadController(
+        store: TaskStore(baseDirectory: directory),
+        runner: _FakeMobileDownloadRunner(),
+        checksumVerifier: (_) {
+          verifying.complete();
+          return verified.future;
+        },
+      );
+      try {
+        final task = await controller.add(
+          source: 'https://example.test/file.bin',
+          outputFolder: directory.path,
+          expectedSha256: 'a' * 64,
+        );
+        final run = controller.start(task.id);
+        await verifying.future.timeout(const Duration(seconds: 2));
+        switch (operation) {
+          case 'pause':
+            await controller.pause(task.id);
+          case 'reset':
+            await controller.resetForRedownload(task.id);
+          case 'remove':
+            await controller.remove(task.id);
+        }
+        verified.complete(null);
+        await run;
+        if (operation == 'remove') {
+          expect(controller.tasks, isEmpty);
+        } else {
+          expect(
+            controller.tasks.single.state,
+            operation == 'pause' ? DownloadState.paused : DownloadState.queued,
+          );
+        }
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    });
+  }
+
+  test('late credential failure preserves a user pause', () async {
+    final directory = await Directory.systemTemp.createTemp(
+      'fluxdown-vault-race-',
+    );
+    final vault = _DelayedCredentialVault();
+    final controller = DownloadController(
+      store: TaskStore(baseDirectory: directory),
+      credentialVault: vault,
+    );
+    try {
+      final task = await controller.add(
+        source: 'sftp://example.test/file.bin',
+        outputFolder: directory.path,
+        credentialRef: 'test',
+      );
+      final run = controller.start(task.id);
+      await vault.started.future;
+      await controller.pause(task.id);
+      vault.result.completeError(StateError('vault unavailable'));
+      await run;
+      expect(controller.tasks.single.state, DownloadState.paused);
+      expect(controller.tasks.single.error, isNull);
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
   setUp(() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_mediaChannel, (call) async {
@@ -2418,6 +2522,37 @@ seg-2.ts
       await tempDir.delete(recursive: true);
     }
   });
+}
+
+class _FailingAddStore extends TaskStore {
+  _FailingAddStore(Directory directory) : super(baseDirectory: directory);
+  bool fail = true;
+  @override
+  Future<void> save(
+    List<DownloadTask> tasks, {
+    Map<String, int> deletedTaskIds = const {},
+  }) async {
+    if (fail) throw const FileSystemException('disk full');
+    await super.save(tasks, deletedTaskIds: deletedTaskIds);
+  }
+}
+
+class _DelayedCredentialVault implements MobileCredentialVault {
+  final started = Completer<void>();
+  final result = Completer<MobileCredential?>();
+  @override
+  Future<MobileCredential?> getCredential(String reference) {
+    started.complete();
+    return result.future;
+  }
+
+  @override
+  Future<void> setCredential(
+    String reference,
+    MobileCredential credential,
+  ) async {}
+  @override
+  Future<void> deleteCredential(String reference) async {}
 }
 
 class _FakeMobileCredentialVault implements MobileCredentialVault {

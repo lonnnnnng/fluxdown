@@ -741,6 +741,7 @@ class _FailedRustQueueBackend extends RustQueueBackend {
 
   @override
   Future<RustQueueRunResult> runQueued({
+    List<String>? taskIds,
     int concurrency = 5,
     int threadCount = 16,
     int retryAttempts = 3,
@@ -763,6 +764,7 @@ class _ThrowingRustQueueBackend extends RustQueueBackend {
 
   @override
   Future<RustQueueRunResult> runQueued({
+    List<String>? taskIds,
     int concurrency = 5,
     int threadCount = 16,
     int retryAttempts = 3,

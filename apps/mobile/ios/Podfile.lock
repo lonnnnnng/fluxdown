@@ -41,7 +41,7 @@ PODS:
     - FlutterMacOS
   - integration_test (0.0.1):
     - Flutter
-  - libtorrent_flutter (1.7.0):
+  - libtorrent_flutter (2.0.1):
     - Flutter
   - mobile_scanner (7.0.0):
     - Flutter
@@ -112,7 +112,7 @@ SPEC CHECKSUMS:
   Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
   flutter_secure_storage_darwin: acdb3f316ed05a3e68f856e0353b133eec373a23
   integration_test: 4a889634ef21a45d28d50d622cf412dc6d9f586e
-  libtorrent_flutter: 74ac0b3c3bd647942214cf2ba7897cfd24dc3ab8
+  libtorrent_flutter: b0c7cf184fab600765bc5dfdae06264d506b4ab6
   mobile_scanner: 9157936403f5a0644ca3779a38ff8404c5434a93
   open_filex: 432f3cd11432da3e39f47fcc0df2b1603854eff1
   SDWebImage: e9fc87c1aab89a8ab1bbd74eba378c6f53be8abf

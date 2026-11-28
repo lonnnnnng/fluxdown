@@ -490,14 +490,8 @@ pub extern "C" fn fluxdown_queue_reset(
     let task_id = cstr_to_string(task_id);
     let output = runtime().block_on(async {
         let store = open_store(&store_path);
-        let mut task = store
-            .get(&task_id)
-            .await
-            .map_err(|error| error.to_string())?;
-        task.reset_for_restart();
-        task.set_state(DownloadState::Queued);
         store
-            .update(task)
+            .request_restart(&task_id)
             .await
             .map_err(|error| error.to_string())
             .and_then(|task| serde_json::to_value(task).map_err(|error| error.to_string()))
@@ -526,9 +520,23 @@ fn request_from_payload(payload: &serde_json::Value) -> Result<DownloadRequest, 
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_store_path_dir);
     let mut request = DownloadRequest::new(source, output_dir);
+    let ids = ["taskId", "task_id", "id"]
+        .iter()
+        .filter_map(|key| payload.get(*key))
+        .map(|value| {
+            value
+                .as_str()
+                .filter(|id| !id.trim().is_empty())
+                .ok_or_else(|| "任务 ID 必须是非空字符串".to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if ids.windows(2).any(|pair| pair[0] != pair[1]) {
+        return Err("taskId/task_id/id 指向不同任务，拒绝导入".into());
+    }
     if let Some(task_id) = payload
         .get("taskId")
         .or_else(|| payload.get("task_id"))
+        .or_else(|| payload.get("id"))
         .and_then(serde_json::Value::as_str)
     {
         request.task_id = Some(task_id.to_string());
@@ -666,6 +674,11 @@ fn task_from_import_payload(
     if let Some(value) = payload.get("error").and_then(serde_json::Value::as_str) {
         task.error = Some(value.to_string());
     }
+    task.restart_pending = payload
+        .get("restartPending")
+        .or_else(|| payload.get("restart_pending"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     task.hls_pending_finalize = payload
         .get("hlsPendingFinalize")
         .or_else(|| payload.get("hls_pending_finalize"))
@@ -773,6 +786,24 @@ fn queue_options_from_json(raw: &str) -> Result<(usize, QueueRunnerOptions), Str
     Ok((
         concurrency,
         QueueRunnerOptions {
+            concurrency: Some(concurrency),
+            // 作者: long。Flutter 的凭据快照仅覆盖本次允许的任务，私钥和后来加入的任务必须留给下一轮调度。
+            task_ids: object
+                .get("taskIds")
+                .map(|value| {
+                    value
+                        .as_array()
+                        .ok_or_else(|| "taskIds 必须是字符串数组".to_string())?
+                        .iter()
+                        .map(|id| {
+                            id.as_str()
+                                .filter(|id| !id.trim().is_empty())
+                                .map(str::to_string)
+                                .ok_or_else(|| "taskIds 含无效任务 ID".to_string())
+                        })
+                        .collect::<Result<std::collections::HashSet<_>, _>>()
+                })
+                .transpose()?,
             retry_attempts,
             download: DownloadOptions::new(thread_count, speed_limit_bps)
                 .with_hls_native_finalize(
@@ -896,6 +927,51 @@ mod tests {
         );
         fluxdown_string_free(listed);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn canonical_queue_json_round_trip_preserves_id_and_rejects_conflicting_aliases() {
+        let root = tempfile::tempdir().unwrap();
+        let store = CString::new(root.path().join("queue.json").to_str().unwrap()).unwrap();
+        let payload = CString::new(r#"{"id":"canonical-42","source":"https://example.test/file.bin","output_dir":"/tmp","state":"paused"}"#).unwrap();
+        for _ in 0..2 {
+            let output = fluxdown_queue_upsert(store.as_ptr(), payload.as_ptr());
+            let value: serde_json::Value =
+                serde_json::from_str(unsafe { CStr::from_ptr(output) }.to_str().unwrap()).unwrap();
+            assert_eq!(value["ok"], true);
+            assert_eq!(value["data"]["id"], "canonical-42");
+            fluxdown_string_free(output);
+        }
+        let output = fluxdown_queue_list(store.as_ptr());
+        let value: serde_json::Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(output) }.to_str().unwrap()).unwrap();
+        assert_eq!(value["data"].as_array().unwrap().len(), 1);
+        fluxdown_string_free(output);
+        assert!(
+            request_from_payload(&json!({"id":"a","taskId":"b","source":"https://example.test/a"}))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn native_queue_allowlist_distinguishes_empty_from_unrestricted() {
+        let (_, options) =
+            queue_options_from_json(r#"{"taskIds":["http-1"],"concurrency":1}"#).unwrap();
+        assert_eq!(
+            options.task_ids.unwrap(),
+            ["http-1".to_string()].into_iter().collect()
+        );
+        assert_eq!(options.concurrency, Some(1));
+        assert!(
+            queue_options_from_json(r#"{"taskIds":[]}"#)
+                .unwrap()
+                .1
+                .task_ids
+                .unwrap()
+                .is_empty()
+        );
+        assert!(queue_options_from_json("{}").unwrap().1.task_ids.is_none());
+        assert!(queue_options_from_json(r#"{"taskIds":[1]}"#).is_err());
     }
 
     #[test]

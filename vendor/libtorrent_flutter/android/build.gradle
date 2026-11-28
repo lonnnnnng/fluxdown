@@ -1,0 +1,15 @@
+group = "com.libtorrentflutter.libtorrent_flutter"
+version = "2.0.1"
+apply plugin: "com.android.library"
+
+android {
+    namespace = "com.libtorrentflutter.libtorrent_flutter"
+    compileSdk = 36
+    defaultConfig { minSdk = 24 }
+    // 作者: long。仅使用仓库内重建的 16 KB 对齐库，禁止配置期访问失效上游或回退到另一套 CMake。
+    sourceSets.main.jniLibs.srcDirs = [file('../../libtorrent_flutter_android')]
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}

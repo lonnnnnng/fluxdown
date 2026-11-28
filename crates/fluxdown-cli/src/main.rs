@@ -453,6 +453,7 @@ fn runner_options(
             sftp_jump,
         ),
         restart_existing,
+        ..QueueRunnerOptions::default()
     }
 }
 

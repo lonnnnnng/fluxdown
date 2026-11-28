@@ -122,6 +122,9 @@ pub struct DownloadTask {
     /// 作者: long。移动平台封装/最终哈希尚未完成，重启后继续收尾，不能重新下载或提前显示完成。
     #[serde(default)]
     pub hls_pending_finalize: bool,
+    /// 作者: long。重下排队时保留清理意图，真正取得执行锁和并发槽位后才删除旧产物。
+    #[serde(default)]
+    pub restart_pending: bool,
     pub error: Option<String>,
     pub created_at_ms: u128,
     pub updated_at_ms: u128,
@@ -173,6 +176,7 @@ impl DownloadTask {
             hls_variant_index: request.hls_variant_index,
             hls_keep_transport_stream: request.hls_keep_transport_stream.unwrap_or(false),
             hls_pending_finalize: false,
+            restart_pending: false,
             total_bytes: None,
             downloaded_bytes: 0,
             current_speed_bytes_per_second: 0,

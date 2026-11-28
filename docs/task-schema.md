@@ -83,9 +83,12 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 - `fluxdown_queue_run(store_path, task_id)` 保留为同步兼容接口；`fluxdown_queue_run_async` 使用默认设置返回单任务运行句柄，`fluxdown_queue_run_with_options_async(store_path, task_id, options_json)` 按移动端设置启动单任务，`fluxdown_queue_run_queued_async(store_path, options_json)` 按队列设置异步调度全部 queued 任务。`fluxdown_queue_run_status` 查询完成/失败结果，任务实时进度继续从 `fluxdown_queue_list` 读取。
 - `fluxdown_queue_upsert(store_path, task_json)` 按任务 ID 幂等导入移动端任务；只用于迁移，不改变普通 `queue_add` 的新建语义。
 - `options_json` 支持 `concurrency`（1-30）、`threadCount`（1-32）、`retryAttempts`（0-10）和 `speedLimitKbps`（KiB/s 字节限速，0/缺省不限速），边界由 Rust 核心统一收敛。
+- `taskIds` 为本次队列允许执行的任务 ID 数组；省略时扫描全部 queued，空数组表示不领取任务。Flutter 每轮只传已解析凭据的允许集合，私钥 SFTP 和后来加入的任务留给端侧/下一轮处理；单任务入口也传当前并发设置。
+- `restart_pending` / Flutter `restartPending` 默认为 false；重下先持久化该标记，取得输出锁并完成清理后才由执行进度清除。容量不足、清理失败或启动前中断不会丢失重下意图。旧 schema 缺失按 false，C ABI 仍为 1。
+- `queue_upsert` 同时接受 `taskId`、`task_id`、`id`；多个别名必须一致且非空，不再为 canonical `id` 生成新任务。
 - `sftpKnownHosts` 是 OpenSSH 文件路径，不是正文。Flutter 导入的正文在每次运行前写入独立策略快照，单任务/队列入口都透传，清空配置后不再传旧路径；任务 JSON 不保存策略路径或正文。
 - `hlsNativeFinalize` 是本次执行选项，默认 false。Flutter 设置 true 时，未选保留 TS 的 HLS 先由 Rust 落盘 TS/fMP4，并跳过中间产物哈希；runner 保存 `hls_pending_finalize=true` 和 paused。Flutter 独立执行平台封装/最终哈希，再 upsert 正确文件名、大小、完成时间并清除标记。`hlsPendingFinalize`/`hls_pending_finalize` 都可由 upsert 导入；C ABI 仍为 1，schema 仍为 2，旧数据缺字段按 false。
-- `fluxdown_queue_pause` / `fluxdown_queue_resume` 通过任务状态控制运行器，`fluxdown_queue_reset` 清理断点并重新进入 `queued`，`fluxdown_queue_remove` 删除 native 任务，`fluxdown_queue_run_forget` 回收完成句柄。异步运行不持有 FFI 全局锁，暂停请求可以在下载期间落盘。
+- `fluxdown_queue_pause` / `fluxdown_queue_resume` 通过任务状态控制运行器，`fluxdown_queue_reset` 保存待清理意图并重新进入 `queued`，真正执行前再清理旧断点；`fluxdown_queue_remove` 删除 native 任务，`fluxdown_queue_run_forget` 回收完成句柄。异步运行不持有 FFI 全局锁，暂停请求可以在下载期间落盘。
 - 同一个 Rust 队列文件同时只允许一个 `fluxdown_queue_run_queued_async` 调度句柄，避免两个调用方重复启动同一批 queued 任务；单任务句柄仍由核心状态机防止 running 任务重复执行。
 - `RustQueueBackend` 已接入移动正式入口的 HTTP/HTTPS/WebDAV(S)/HLS，以及已完成 metadata 选择的 Torrent/Magnet，按任务 ID、完整任务字段、进度、速度、错误和 Rust 毫秒时间戳回写 Flutter；已覆盖幂等 upsert、单任务 start/pause/resume/reset/remove、队列运行和初始化/入队失败回退 Dart。Torrent/Magnet 的 metadata 预览已由 Rust FFI 统一提供，失败时新建任务直接报错；ed2k 的 `handedOff` 由移动原生适配器维护。
 

@@ -36,6 +36,16 @@ import UIKit
     }
     nativeChannelsRegistered = true
 
+    // 作者: long。版本来自最终 Bundle，避免源码常量与实际安装包不一致。
+    FlutterMethodChannel(name: "dev.fluxdown.mobile/app", binaryMessenger: binaryMessenger)
+      .setMethodCallHandler { call, result in
+        if call.method == "getVersion" {
+          result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
+
     storageChannel = FlutterMethodChannel(
       name: "dev.fluxdown.mobile/storage",
       binaryMessenger: binaryMessenger

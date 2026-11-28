@@ -8,6 +8,9 @@ import 'package:fluxdown_mobile/src/download_controller.dart';
 import 'package:fluxdown_mobile/src/download_task.dart';
 import 'package:fluxdown_mobile/src/ffi/fluxdown_ffi.dart';
 import 'package:fluxdown_mobile/src/mobile_hls_finalizer.dart';
+import 'package:fluxdown_mobile/src/mobile_credential_store.dart';
+import 'package:fluxdown_mobile/src/mobile_downloader.dart';
+import 'package:fluxdown_mobile/src/mobile_torrent.dart';
 import 'package:fluxdown_mobile/src/rust_queue_backend.dart';
 import 'package:fluxdown_mobile/src/task_store.dart';
 import 'package:pointycastle/digests/sha256.dart';
@@ -154,6 +157,7 @@ void nativeQueueRegressions() {
               : int.parse(range.substring(6).split('-').first);
           if (range != null) ranges.add(range);
           request.response.contentLength = bytes.length - start;
+          request.response.headers.set(HttpHeaders.etagHeader, '"fixture-v1"');
           if (range != null) {
             request.response.statusCode = HttpStatus.partialContent;
             request.response.headers.set(
@@ -196,6 +200,55 @@ void nativeQueueRegressions() {
         expect(
           await File('${directory.path}/payload.bin').readAsBytes(),
           bytes,
+        );
+      } finally {
+        await server.close(force: true);
+        await subscription.cancel();
+      }
+    },
+  );
+
+  test(
+    'mixed queue runs HTTP in Rust and leaves private-key SFTP to Dart',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final subscription = server.listen((request) async {
+        request.response.contentLength = 4;
+        if (request.method != 'HEAD') request.response.write('real');
+        await request.response.close();
+      });
+      final dartRunner = _PrivateKeyRunner();
+      final mixed = DownloadController(
+        store: store,
+        rustBackend: backend,
+        runner: dartRunner,
+        credentialVault: _PrivateKeyVault(),
+      );
+      try {
+        await mixed.load();
+        final private = await mixed.add(
+          source: 'sftp://127.0.0.1:1/private.bin',
+          outputFolder: directory.path,
+          credentialRef: 'private',
+        );
+        final http = await mixed.add(
+          source: 'http://127.0.0.1:${server.port}/actual.bin',
+          outputFolder: directory.path,
+        );
+        final report = await mixed.runQueued(
+          concurrency: 2,
+          threadCount: 1,
+          maxRetries: 0,
+        );
+        expect(report.finished, 2);
+        expect(dartRunner.ids, [private.id]);
+        expect(
+          mixed.tasks.firstWhere((task) => task.id == http.id).state,
+          DownloadState.finished,
+        );
+        expect(
+          await File('${directory.path}/actual.bin').readAsString(),
+          'real',
         );
       } finally {
         await server.close(force: true);
@@ -385,6 +438,39 @@ void nativeQueueRegressions() {
     },
     skip: fixtureBase.isEmpty ? 'requires FLUXDOWN_FIXTURE_BASE' : false,
   );
+}
+
+class _PrivateKeyVault implements MobileCredentialVault {
+  @override
+  Future<MobileCredential?> getCredential(String reference) async =>
+      const MobileCredential.privateKey(
+        username: 'fixture',
+        privateKeyPem: 'test-only-key',
+      );
+  @override
+  Future<void> setCredential(
+    String reference,
+    MobileCredential credential,
+  ) async {}
+  @override
+  Future<void> deleteCredential(String reference) async {}
+}
+
+class _PrivateKeyRunner extends MobileDownloadRunner {
+  final ids = <String>[];
+  @override
+  Future<DownloadTask> download(
+    DownloadTask task, {
+    int speedLimitKbps = 0,
+    int threadCount = 16,
+    MobileCredential? sftpCredential,
+    TorrentMetadataSelector? onTorrentMetadata,
+    required FutureOr<void> Function(DownloadTask) onProgress,
+  }) async {
+    expect(sftpCredential?.usesPrivateKey, isTrue);
+    ids.add(task.id);
+    return task.copyWith(state: DownloadState.finished);
+  }
 }
 
 Future<void> waitUntil(bool Function() condition) async {
