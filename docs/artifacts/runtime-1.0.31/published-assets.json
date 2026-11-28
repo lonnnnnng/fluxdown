@@ -1,0 +1,71 @@
+{
+  "version": "1.0.31",
+  "release": "https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.31",
+  "sourceCommit": "ce3229796483892d734e7550af30af89e5b8b8da",
+  "workflowRun": "46190322435",
+  "workflowAttempt": 1,
+  "status": "passed",
+  "checksumTableAbsent": true,
+  "assets": [
+    {
+      "name": "FluxDown-1.0.31-android-release.apk",
+      "bytes": 51343611,
+      "sha256": "48844c25409809b0843495cd1f338c9a07eb05676015d7aa2993c73e56242071",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-LICENSE.txt",
+      "bytes": 1061,
+      "sha256": "19049784bd223b827c0aa28e40fcefb0048e8ec3978a7d2af12decd7bff6eec1",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-linux-amd64.deb",
+      "bytes": 9555126,
+      "sha256": "439a9b9b7c00ae2121ae18b324a0e2db3fad9951a2ea16b3f6af6529722d3b20",
+      "passed": true
+    },
+    {
+      "name": "fluxdown-1.0.31-linux-amd64.tar.gz",
+      "bytes": 6686661,
+      "sha256": "d6baa8ec7da495fefeac713e54097aac9b00ecd49aa4941163074f2566535289",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-linux-x86_64.rpm",
+      "bytes": 6347557,
+      "sha256": "18851ffccb6cc3f60479cc10d266dcc8ef6092d3726cafa6c7984a381accd40c",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-macos-aarch64.dmg",
+      "bytes": 6895245,
+      "sha256": "ae2787d6cb7b62e8a4e811e8ee18c39c5b164b0f20562b5a9d1a00927e410d75",
+      "passed": true
+    },
+    {
+      "name": "fluxdown-1.0.31-macos-aarch64.tar.gz",
+      "bytes": 4699954,
+      "sha256": "aaeda50e827d7ff3db496178bbf089ce05c07feb503e6d41d54dec5be65698f6",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-THIRD-PARTY-LICENSES.md",
+      "bytes": 6280,
+      "sha256": "8e416abf20a6075ed0136ce4c54cb4221b458e7f8309968c2e016b04885945e8",
+      "passed": true
+    },
+    {
+      "name": "FluxDown-1.0.31-windows-x86_64-setup.exe",
+      "bytes": 5743120,
+      "sha256": "8427b7da62e8e06b5615beb35dc82e2fb3da38311df93aefe87a8dc96a03b37a",
+      "passed": true
+    },
+    {
+      "name": "fluxdown-1.0.31-windows-x86_64.zip",
+      "bytes": 5330016,
+      "sha256": "cc715ec54ef32be19537fbf3b36543e5ce8e251d461780b1d9258533b8b41ba2",
+      "passed": true
+    }
+  ]
+}

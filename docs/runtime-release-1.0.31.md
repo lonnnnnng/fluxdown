@@ -35,7 +35,19 @@ Rust 工作区 270 通过、8 项既有外部环境测试未运行；桌面前�
 
 未新增 Windows/Linux GUI、iPhone、16 KB 内核设备、系统强杀/长期后台、隐式 FTPS 真 TLS 数据通道及真实安装器交接验收；这些不以主机测试替代。测试服务为本机生成媒体和局域网 Transmission，不能证明任意公开磁力资源都可完成。原始日志 `/tmp/fluxdown-131-*.log`，独立数据 `artifacts/runtime-1.0.31/`。
 
-正式产物回验将在 CI 发布后追加。
+## 正式产物回验
+
+发行源码 `ce3229796483892d734e7550af30af89e5b8b8da` 已推送并标记 `v1.0.31`；[构建 46190322435](https://github.com/lonnnnnng/fluxdown/actions/runs/46190322435) attempt 1 的 10 个必要作业全部成功。Android 专用预发布作业按正式发行模式跳过。[1.0.31 Release](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.31) 为非草稿、非预发布、latest。本轮未改写标签、未重复触发构建。
+
+10 个公开附件全部回下载，与内部 provenance 清单和 GitHub API digest 的名称/大小/SHA-256 一致；同时核对清单源码、run 与 attempt。发布页面没有文件校验表格。见 [附件回验结果](artifacts/runtime-1.0.31/published-assets.json)。
+
+Android 正式包 51,343,611 B，包名 `dev.fluxdown.mobile`、版本 1.0.31 (2033)、仅 arm64-v8a，证书 SHA-256 `4945a55f7683a1f8876a746f9942be9dd44afbfbe0defd6165acbfee53c96079` 与 1.0.30 一致。APK 内 10 个 ARM64 库 ELF/ZIP 16 KB 对齐全部通过。红米从恢复安装的 1.0.30 覆盖到 1.0.31，恢复后的 firstInstallTime 保持 `2026-11-29 05:14:34`；普通入口 HTTP 44 B、HLS 40.4 KB 均显示完成，日志无 FATAL EXCEPTION/Fatal signal/E/flutter。原私有数据丢失事件与恢复边界见下节，不能把本次覆盖安装写成保留最初旧队列。
+
+![正式 APK 下载完成](artifacts/runtime-1.0.31/android-ci-release.png)
+
+CI DMG 6,895,245 B，镜像与严格 ad-hoc bundle 签名通过，保留 Applications 安装入口；只读挂载后直接运行其中的应用完成 HTTP/HLS。HTTP 44 B 摘要与源一致，HLS 40,058 B 经 ffprobe 确认为 H.264/AAC；见 [CI DMG 结果](artifacts/runtime-1.0.31/mac-ci-smoke.json)。已验证的 CI APK/DMG 与公开附件逐字节相同。
+
+三平台 Release CLI 在各自 runner 的 detect/add/pause/resume/run/list/download 均通过：1.0.31、262,144 B、8 次 Range、SHA-256 `31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be`。iOS simulator 与 unsigned device app 构建通过，不代表 iPhone 运行验收。LAN HTTP/SFTP/P2P 服务、临时容器及 DMG 挂载均已停止。
 
 ## 测试隔离事件
 

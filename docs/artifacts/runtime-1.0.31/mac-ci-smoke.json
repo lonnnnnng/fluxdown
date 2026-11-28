@@ -1,0 +1,20 @@
+{
+  "version": "1.0.31",
+  "status": "passed",
+  "tasks": [
+    {
+      "protocol": "m3u8",
+      "state": "finished",
+      "file": "playlist.mp4",
+      "bytes": 40058,
+      "sha256": "6cc28e50d66a95757f15aa2228b8c88e705fe85c6e689e3c101ecf23761eaf07"
+    },
+    {
+      "protocol": "http",
+      "state": "finished",
+      "file": "sftp.bin",
+      "bytes": 44,
+      "sha256": "abfb9675f6a8c733cc032630fec0ecb2c721de9661a7b5002f902bbacc7587c9"
+    }
+  ]
+}
