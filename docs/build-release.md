@@ -208,6 +208,8 @@ AAB 的检查仅覆盖 ELF，其 ZIP 不直接用于安装；APK 未压缩 `.so`
 
 ### Android 原生库
 
+Android 真机集成测试应使用 `node scripts/verify-android-integration.mjs <serial> integration_test/<name>.dart [--dart-define=...]`。脚本先构建并核对独立包 `.validation`，再启动测试，并检查正式包版本与首次安装时间保持不变。Flutter 3.41.9 会在构建前缓存现有 APK 的包名，直接运行 `FLUXDOWN_ANDROID_VALIDATION=1 flutter test` 可能在结束时误卸载旧 APK 对应的正式包；不能仅依赖 Gradle 后缀隔离。详见 [1.0.31 隔离事件与修复](runtime-release-1.0.31.md#测试隔离事件)。
+
 需要已安装 Android NDK、`cargo-ndk` 和 `aarch64-linux-android` Rust target。从仓库根目录执行，与手动 CI 的 Android 步骤一致：
 
 ```sh

@@ -4,7 +4,7 @@
 
 ## Android
 
-目标为 Redmi Note 8 Pro、Android 16、serial `wsvwypiz7xwslvl7`。另一台 POCO 未操作。测试使用 `FLUXDOWN_ANDROID_VALIDATION=1` 独立 Debug 包 `dev.fluxdown.mobile.validation`，原正式应用及其旧任务保留。
+目标为 Redmi Note 8 Pro、Android 16、serial `wsvwypiz7xwslvl7`。另一台 POCO 未操作。测试构建使用 `FLUXDOWN_ANDROID_VALIDATION=1` 独立 Debug 包 `dev.fluxdown.mobile.validation`，但验收后发现 Flutter 清理阶段误卸载正式包，不能将本轮记为“保留旧任务升级成功”。详情见下方隔离事件记录。
 
 | 入口 | 结果 | 覆盖 |
 | --- | --- | --- |
@@ -36,3 +36,17 @@ Rust 工作区 270 通过、8 项既有外部环境测试未运行；桌面前�
 未新增 Windows/Linux GUI、iPhone、16 KB 内核设备、系统强杀/长期后台、隐式 FTPS 真 TLS 数据通道及真实安装器交接验收；这些不以主机测试替代。测试服务为本机生成媒体和局域网 Transmission，不能证明任意公开磁力资源都可完成。原始日志 `/tmp/fluxdown-131-*.log`，独立数据 `artifacts/runtime-1.0.31/`。
 
 正式产物回验将在 CI 发布后追加。
+
+## 测试隔离事件
+
+开始时正式包为 1.0.30 (2032)，firstInstallTime 为 2026-11-29 01:22:31；验收后 `pm list packages` 与 `dumpsys package` 确认正式包已不存在。此前报告中保留旧任务的表述已更正。
+
+根因由本机 Flutter 3.41.9 源码确认：`integration_test_device.dart` 在构建之前通过 `ApplicationPackageFactory` 缓存包身份；`AndroidApk.fromAndroidProject` 会读取现有 `build/app/outputs/flutter-apk/app-debug.apk` 的 manifest。当旧文件是普通包时，安装阶段虽重建为 `.validation`，结束的 `kill()` 仍用缓存的正式包名执行 `uninstallApp`。仅设置 Gradle applicationIdSuffix 不足以保证隔离。这是测试执行流程失误，不是 FluxDown 发行版主动卸载用户应用。
+
+已恢复已核验的 1.0.30 正式 APK，后续将覆盖为本次 CI 正式包。公共目录 `/sdcard/FluxDown-1.0.30-Validation` 的下载文件仍存在；正式应用私有队列/设置没有可用备份，不能声称已恢复，也不伪造任务记录。独立普通入口的 HTTP/HLS 下载完成截图仅证明本次真实下载，与旧数据恢复无关。
+
+新增 `scripts/verify-android-integration.mjs`：先构建指定测试入口，使用 apkanalyzer 确认实际 APK 为 `.validation`，再运行 flutter test；前后核对正式包版本和 firstInstallTime，发现变化立即失败。后续真机集成测试必须使用此入口，不能直接从未知旧 APK 执行 flutter test。该脚本是测试工具修正，不改变已标记的发行应用源码。
+
+脚本已在红米实际复跑 reliability 的 8 项测试并通过；结束后正式包仍为 1.0.30 (2032)，恢复安装后的 firstInstallTime `2026-11-29 05:14:34` 保持不变，独立验证包已被 Flutter 正常卸载。此复跑验证隔离修复，不代表原私有数据恢复。日志 `/tmp/fluxdown-131-android-isolation-guard.log`。
+
+![独立普通入口 HTTP/HLS 完成](artifacts/runtime-1.0.31/android-downloads.png)

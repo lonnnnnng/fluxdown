@@ -1,0 +1,41 @@
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+
+const root = resolve(import.meta.dirname, '..');
+const mobile = resolve(root, 'apps/mobile');
+const [serial, entrypoint, ...defines] = process.argv.slice(2);
+if (!serial || !/^integration_test\/[a-z0-9_]+\.dart$/.test(entrypoint ?? '') || defines.some((value) => !value.startsWith('--dart-define='))) {
+  throw new Error('用法：node scripts/verify-android-integration.mjs <serial> integration_test/<name>.dart [--dart-define=...]');
+}
+const flutter = process.env.FLUXDOWN_FLUTTER ?? resolve(root, '../fluxdown-flutter-sdk-3.41.9/bin/flutter');
+const analyzer = resolve(process.env.ANDROID_HOME ?? `${process.env.HOME}/Library/Android/sdk`, 'cmdline-tools/latest/bin/apkanalyzer');
+if (!existsSync(flutter) || !existsSync(analyzer)) throw new Error('需要项目 Flutter 与 Android apkanalyzer');
+const env = { ...process.env, FLUXDOWN_ANDROID_VALIDATION: '1' };
+
+function run(command, args, capture = false) {
+  const result = spawnSync(command, args, { cwd: mobile, env, encoding: 'utf8', stdio: capture ? 'pipe' : 'inherit' });
+  if (result.status !== 0) throw new Error(`${command} 失败 (${result.status}): ${capture ? result.stderr : ''}`);
+  return result.stdout?.trim() ?? '';
+}
+function officialIdentity() {
+  const dump = run('adb', ['-s', serial, 'shell', 'dumpsys', 'package', 'dev.fluxdown.mobile'], true);
+  const identity = dump.split('\n').filter((line) => /versionCode=|versionName=|firstInstallTime=/.test(line)).map((line) => line.trim());
+  if (!identity.length) throw new Error('正式包不存在，无法验证测试前后的隔离性；请先恢复正式应用');
+  return identity.join('\n');
+}
+
+const before = officialIdentity();
+// 作者: long。Flutter 3.41 的集成测试会在构建前缓存旧 APK 包名，并用它卸载收尾。
+// 必须先把同一路径构建成验证包，不能只给 flutter test 设置 applicationIdSuffix。
+run(flutter, ['build', 'apk', '--debug', '--target-platform', 'android-arm64', '--no-pub', '--target', entrypoint, ...defines]);
+const apk = resolve(mobile, 'build/app/outputs/flutter-apk/app-debug.apk');
+const actual = run(analyzer, ['manifest', 'application-id', apk], true);
+if (actual !== 'dev.fluxdown.mobile.validation') throw new Error(`拒绝测试：APK 包名不是独立验证包 (${actual})`);
+console.log(`已核对验证包 ${actual}，目标设备 ${serial}`);
+try {
+  run(flutter, ['test', '--no-pub', entrypoint, '-d', serial, ...defines]);
+} finally {
+  if (officialIdentity() !== before) throw new Error('正式包身份或安装时间发生变化，停止后续测试');
+  console.log('正式包版本与首次安装时间保持不变，隔离检查通过');
+}
