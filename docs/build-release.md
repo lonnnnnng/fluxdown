@@ -154,7 +154,7 @@ flutter build appbundle --release --split-debug-info=build/symbols/android
 本地正式签名：
 
 1. 复制 `apps/mobile/android/key.properties.example` 为 `apps/mobile/android/key.properties`。
-2. 设置 `storePassword`、`keyPassword`、`keyAlias`、`storeFile`。
+2. 设置 `storePassword`、`keyPassword`、`keyAlias`、`storeFile`。`storeFile` 推荐使用绝对路径；相对路径由 `android/app` 子项目解析。CI 使用解码后 keystore 的绝对路径。
 3. 确认真实 `key.properties` 和 keystore 不进入版本控制。
 
 如果 `key.properties` 不存在，release 构建会回退到 debug signing，适合安装测试和打包检查，不适合商店发布。

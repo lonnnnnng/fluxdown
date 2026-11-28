@@ -265,11 +265,12 @@ jobs:
             exit 0
           fi
           echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > upload-keystore.jks
+          # 作者: long。Gradle 在 app 子项目解析相对路径，写入绝对路径以指向刚解码的同一份签名文件。
           printf '%s\n' \
             "storePassword=$ANDROID_KEYSTORE_PASSWORD" \
             "keyPassword=$ANDROID_KEY_PASSWORD" \
             "keyAlias=$ANDROID_KEY_ALIAS" \
-            "storeFile=upload-keystore.jks" \
+            "storeFile=$PWD/upload-keystore.jks" \
             > key.properties
       - name: Build Android APK
         working-directory: apps/mobile
