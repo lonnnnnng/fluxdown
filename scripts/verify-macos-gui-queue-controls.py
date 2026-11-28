@@ -23,7 +23,7 @@ def click_task(driver, name):
     driver.activate()
     rect = driver._osascript([
         'tell application "System Events"',
-        'tell process "fluxdown-desktop"',
+        driver.process_tell,
         'repeat with element in (entire contents of window 1)',
         'try',
         f'if name of element is {json.dumps(name, ensure_ascii=False)} then return {{position of element, size of element}}',
@@ -38,10 +38,10 @@ def click_task(driver, name):
         # 当前 WebKit 的 article 不提供 AX 名称；已通过 downloading.png 核对单任务行
         # 在窗口中的位置，使用相对坐标点击，随后仍必须以队列 paused/running 状态证明交互成功。
         rect = driver._osascript(['tell application "System Events"',
-            'tell process "fluxdown-desktop" to return {position of window 1, size of window 1}', 'end tell'])
+            driver.process_tell + ' to return {position of window 1, size of window 1}', 'end tell'])
         x, y, width, height = [int(part.strip()) for part in rect.split(',')]
         driver._osascript(['tell application "System Events"',
-            f'click at {{{x + int(width * 0.28)}, {y + int(height * 0.32)}}}', 'end tell'])
+            f'click at {{{x + int(width * 0.28)}, {y + int(height * 0.42)}}}', 'end tell'])
         return
     x, y, width, height = [int(part.strip()) for part in rect.split(',')]
     driver._osascript(['tell application "System Events"', f'click at {{{x + width // 3}, {y + height // 2}}}', 'end tell'])
@@ -56,20 +56,25 @@ def main():
     payload = bytes(index % 251 for index in range(4 * 1024 * 1024))
     digest = hashlib.sha256(payload).hexdigest()
     ranges = []
+    requests = []
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_HEAD(self):
             self.send_response(200)
             self.send_header('Content-Length', str(len(payload)))
+            self.send_header('ETag', f'"{digest}"')
             self.end_headers()
 
         def do_GET(self):
+            requests.append(self.headers.get('Range'))
             start = 0
             if self.headers.get('Range'):
                 start = int(self.headers['Range'].split('=')[1].split('-')[0])
                 ranges.append(start)
             self.send_response(206 if start else 200)
             self.send_header('Content-Length', str(len(payload) - start))
+            # 作者: long。暂停后的 Range 必须绑定相同实体，不能再用无身份的旧测试服务证明续传。
+            self.send_header('ETag', f'"{digest}"')
             if start:
                 self.send_header('Content-Range', f'bytes {start}-{len(payload)-1}/{len(payload)}')
             self.end_headers()
@@ -114,9 +119,19 @@ def main():
         assert finished['state'] == 'finished', finished
         actual = hashlib.sha256((output/'pause.bin').read_bytes()).hexdigest()
         assert actual == digest and any(start > 0 for start in ranges)
+        # 作者: long。已完成任务再次点击必须清理旧产物后完整下载，不能把前一轮完整长度误认成新一轮成功。
+        previous_finished = finished['finished_at_ms']
+        click_task(driver, '点击重新下载：pause.bin')
+        restarted = gui.wait_for_task(ctx.store_path, output, {'running'}, timeout=10)
+        assert restarted['started_at_ms'] > previous_finished
+        finished = gui.wait_for_task(ctx.store_path, output, {'finished', 'failed'}, timeout=35)
+        assert finished['state'] == 'finished', finished
+        assert requests[-1] is None, requests
+        assert hashlib.sha256((output/'pause.bin').read_bytes()).hexdigest() == digest
         driver.screenshot_window(ctx.queue_screenshot)
         result = {'status':'passed', 'pausedBytes':paused['downloaded_bytes'], 'bytes':len(payload),
-            'sha256':actual, 'resumeRangeStarts':ranges, 'taskId':finished['id'], 'source':case.source}
+            'sha256':actual, 'resumeRangeStarts':ranges, 'redownloadFullRequest':requests[-1] is None,
+            'taskId':finished['id'], 'source':case.source}
         ctx.output_json.write_text(json.dumps(result, indent=2))
         print(json.dumps(result), flush=True)
     finally:

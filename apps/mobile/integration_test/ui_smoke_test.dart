@@ -6,10 +6,10 @@ import 'package:integration_test/integration_test.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('iOS simulator can navigate queue, settings, and new task form', (
+  testWidgets('mobile can navigate queue, settings, and new task form', (
     tester,
   ) async {
-    app.main();
+    await app.main();
 
     // 作者: long
     // App 启动时会异步读取本地队列、凭据和设置；分段等待避免把异步初始化误判成 UI 不可用，

@@ -47,7 +47,8 @@ def main():
                 # 作者: long
                 # 只返回本次测试做种器，排除公网 Tracker/DHT 的不确定性；数据仍经 BitTorrent TCP 传输。
                 peer = socket.inet_aton(args.host) + struct.pack('>H', peer_port)
-                body = b'd8:intervali5e12:min intervali1e5:peers6:' + peer + b'e'
+                # 作者: long。夹具同时供 Rust 与 libtorrent 使用，包含完整种子/下载者统计，避免严格解析器把简化响应当成失败。
+                body = b'd8:completei1e10:incompletei1e8:intervali5e12:min intervali1e5:peers6:' + peer + b'e'
             elif self.path == '/config':
                 body = json.dumps(config).encode()
             else:

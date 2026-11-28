@@ -102,12 +102,23 @@ class MacContext:
 
 
 class MacAccessibilityDriver:
-    def __init__(self, process_name: str = "fluxdown-desktop"):
+    def __init__(self, process_name: str = "fluxdown-desktop", pid: int | None = None):
         self.process_name = process_name
+        self.pid = pid
+
+    @property
+    def process_tell(self) -> str:
+        # 作者: long。以本次启动 PID 绑定辅助功能操作，用户同时打开同名程序时不误点其他实例。
+        return (f'tell (first application process whose unix id is {self.pid})'
+                if self.pid is not None else f'tell process "{self.process_name}"')
 
     def _osascript(self, lines: list[str], *, timeout: int = 20) -> str:
         command = ["osascript"]
         for line in lines:
+            if self.pid is not None:
+                line = line.replace(f'tell process "{self.process_name}"', self.process_tell)
+                line = line.replace(f'exists process "{self.process_name}"', f'exists (first application process whose unix id is {self.pid})')
+                line = line.replace(f'of process "{self.process_name}"', f'of (first application process whose unix id is {self.pid})')
             command.extend(["-e", line])
         result = subprocess.run(
             command,
@@ -914,7 +925,7 @@ def launch_app(ctx: MacContext) -> MacAccessibilityDriver:
         text=True,
         start_new_session=True,
     )
-    driver = MacAccessibilityDriver()
+    driver = MacAccessibilityDriver(pid=ctx.app_process.pid)
     driver.wait_for_window()
     driver.activate()
     time.sleep(1.0)
@@ -1008,7 +1019,8 @@ def run_case(driver: MacAccessibilityDriver, ctx: MacContext, case: Any) -> MacC
     if state != "finished":
         raise VerifyError(f"{case.id} failed: {detail}")
     if case.protocol == "m3u8":
-        media_outputs = [path for path in output_dir.rglob("*") if path.is_file()]
+        # 作者: long。输出旁挂锁与检查点不属于媒体，验收只检查最终容器。
+        media_outputs = [path for path in output_dir.rglob("*") if path.is_file() and not path.name.startswith('.') and path.suffix in {'.mp4', '.ts'}]
         if len(media_outputs) != 1:
             raise VerifyError(f"expected one HLS media output in {output_dir}, found {media_outputs}")
         output_path = media_outputs[0]
@@ -1143,9 +1155,12 @@ def main() -> int:
         fixtures = setup_macos_basic_fixtures(fixture_ctx, host)
         cases = macos_local_cases(fixtures)
         if not args.skip_docker:
-            cases.append(prepare_macos_sftp_case(ctx, fixture_ctx, host))
-            cases.append(prepare_macos_smb_case(ctx, fixture_ctx, host))
-            cases.extend(prepare_macos_p2p_cases(ctx, fixture_ctx, host))
+            if selected is None or 'sftp' in selected:
+                cases.append(prepare_macos_sftp_case(ctx, fixture_ctx, host))
+            if selected is None or 'smb' in selected:
+                cases.append(prepare_macos_smb_case(ctx, fixture_ctx, host))
+            if selected is None or selected & {'torrent', 'magnet'}:
+                cases.extend(prepare_macos_p2p_cases(ctx, fixture_ctx, host))
         cases.append(
             win.GuiCaseSpec(
                 "macos-gui-ed2k-system-handoff",
