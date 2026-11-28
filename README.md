@@ -4,6 +4,8 @@
 
 FluxDown 是一款面向桌面端和移动端的多协议下载器。当前源码版本为 [1.0.28-alpha.1](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.28-alpha.1)，这是仅移动端的 Alpha 发布；桌面稳定版仍为 [1.0.27](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.27)。以下功能说明以当前源码为准，历史验证单独标注。
 
+开发说明（2026-11-28）：Kotlin 重写版已独立为 [KDown](https://github.com/lonnnnnng/KDown)。本仓库继续维护 Rust、桌面 GUI、CLI 和 Flutter 移动端。主线源码已回迁 HTTP 416、HLS 缓存与内存、Torrent 进度和队列竞态修复，尚未发布新版本；范围及验证见 [共享 Rust 修复回迁记录](docs/rust-backport-20261128.md)。
+
 ### 1.0.28-alpha.1 移动端 Alpha（2026-09-28）
 
 将 Android/iOS 的 Torrent/Magnet metadata 获取和文件选择迁移到 Rust FFI；Rust 失败时直接显示错误，不再回退到 Dart metadata 解析。该版本只发布 Android arm64-v8a 移动包，桌面端不重新发布。详见 [发行说明](docs/releases/1.0.28-alpha.1.md)。

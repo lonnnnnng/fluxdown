@@ -4,6 +4,8 @@
 
 FluxDown is a multi-protocol downloader for desktop and mobile. The current source version is [1.0.28-alpha.1](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.28-alpha.1), a mobile-only alpha release; the stable desktop release remains [1.0.27](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.27). Features below describe the current source; historical verification is labeled separately.
 
+Development update (2026-11-28): the Kotlin rewrite is now the independent [KDown](https://github.com/lonnnnnng/KDown) project. This repository maintains Rust, the desktop GUI, CLI, and Flutter mobile app. Shared fixes for HTTP 416, HLS caching and memory usage, Torrent progress, and queue races have been backported to the mainline source; no new release has been published. See the [backport scope and verification](docs/rust-backport-20261128.md) (Chinese).
+
 ### 1.0.28-alpha.1 Mobile Alpha (2026-09-28)
 
 Moves Torrent/Magnet metadata retrieval and file selection on Android/iOS to Rust FFI. Rust failures now surface directly instead of falling back to Dart metadata parsing. This release publishes only the Android arm64-v8a mobile package; desktop artifacts are not republished. See the [release notes](docs/releases/1.0.28-alpha.1.md) (Chinese).

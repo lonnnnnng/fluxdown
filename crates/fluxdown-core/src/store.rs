@@ -129,6 +129,97 @@ impl TaskStore {
         Ok(task)
     }
 
+    pub(crate) async fn try_lock_task(
+        &self,
+        id: &str,
+    ) -> Result<Option<std::fs::File>, TaskStoreError> {
+        use sha2::{Digest, Sha256};
+        // 作者: long
+        // 执行锁贯穿下载、暂停收尾和自动重试；即使任务已被重新排队，也不能让另一个
+        // CLI/桌面/FFI 句柄在旧传输退出前同时写同一个输出文件。摘要避免任务 ID 形成路径。
+        let mut path = self.path.as_os_str().to_os_string();
+        path.push(format!(".task-{:x}.lock", Sha256::digest(id.as_bytes())));
+        Ok(tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+            let path = PathBuf::from(path);
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                std::fs::create_dir_all(parent)?;
+            }
+            let file = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)?;
+            if try_lock_store_file(&file)? {
+                Ok(Some(file))
+            } else {
+                Ok(None)
+            }
+        })
+        .await
+        .map_err(|error| std::io::Error::other(error.to_string()))??)
+    }
+
+    pub(crate) async fn claim_task(
+        &self,
+        expected: &DownloadTask,
+        restart: bool,
+        concurrency: Option<usize>,
+    ) -> Result<Option<DownloadTask>, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        // 作者: long
+        // 在同一次跨进程锁内核对状态、并发槽位并标记运行，避免多个调度器同时领取
+        // 同一任务或分别看到空闲槽位后突破并发上限；扫描后用户暂停的任务也不能被启动。
+        if concurrency.is_some_and(|limit| {
+            file.tasks
+                .iter()
+                .filter(|task| task.state == DownloadState::Running)
+                .count()
+                >= limit
+        }) {
+            return Ok(None);
+        }
+        let Some(task) = file.tasks.iter_mut().find(|task| task.id == expected.id) else {
+            return Ok(None);
+        };
+        if task.state == DownloadState::Running
+            || task.state != expected.state
+            || task.updated_at_ms != expected.updated_at_ms
+        {
+            return Ok(None);
+        }
+        if restart {
+            task.reset_for_restart();
+        }
+        task.set_state(DownloadState::Running);
+        let claimed = task.clone();
+        self.write_file(&file).await?;
+        Ok(Some(claimed))
+    }
+
+    pub(crate) async fn finish_attempt(
+        &self,
+        task: DownloadTask,
+    ) -> Result<DownloadTask, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        let Some(current) = file.tasks.iter_mut().find(|current| current.id == task.id) else {
+            return Err(TaskStoreError::NotFound(task.id));
+        };
+        // 作者: long
+        // 暂停、继续或重置可能晚于下载结束却早于结果写回；收尾只更新仍在运行的任务，
+        // 不能把用户的新 queued/paused 状态覆盖成旧执行的完成或失败。
+        if current.state != DownloadState::Running {
+            return Ok(current.clone());
+        }
+        *current = task.clone();
+        self.write_file(&file).await?;
+        Ok(task)
+    }
+
     pub async fn set_state(
         &self,
         id: &str,
@@ -230,6 +321,12 @@ impl TaskStore {
                 continue;
             }
 
+            // 作者: long
+            // 校验大种子等阶段可能暂时没有进度回调；仍持有执行锁的传输不是崩溃遗留任务。
+            let Some(_execution_guard) = self.try_lock_task(&task.id).await? else {
+                continue;
+            };
+
             task.pause_after_interruption();
             recovered.push(task.clone());
         }
@@ -317,7 +414,31 @@ fn lock_store_file(file: &std::fs::File) -> std::io::Result<()> {
     file.lock()
 }
 
-fn persist_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+#[cfg(not(target_os = "android"))]
+fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(false),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
+}
+
+#[cfg(target_os = "android")]
+fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
+    // 作者: long
+    // 与队列写锁使用同一种 Android flock，实现进程退出后自动释放的非阻塞执行锁。
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    if error.kind() == std::io::ErrorKind::WouldBlock {
+        Ok(false)
+    } else {
+        Err(error)
+    }
+}
+
+pub(crate) fn persist_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp_file = NamedTempFile::new_in(parent)?;
     temp_file.write_all(bytes)?;
@@ -534,6 +655,102 @@ mod tests {
         store.remove(&task.id).await.unwrap();
         assert!(store.list().await.unwrap().is_empty());
         let _ = fs::remove_file(path).await;
+    }
+
+    #[tokio::test]
+    async fn simultaneous_claims_share_capacity_and_preserve_user_pause() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let first = store
+            .enqueue(DownloadRequest::new("https://example.test/a", temp.path()))
+            .await
+            .unwrap();
+        let second = store
+            .enqueue(DownloadRequest::new("https://example.test/b", temp.path()))
+            .await
+            .unwrap();
+        let other = TaskStore::new(store.path());
+        let (a, b) = tokio::join!(
+            store.claim_task(&first, false, Some(1)),
+            other.claim_task(&second, false, Some(1))
+        );
+        assert_eq!(
+            usize::from(a.unwrap().is_some()) + usize::from(b.unwrap().is_some()),
+            1
+        );
+        let running = store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|task| task.state == DownloadState::Running)
+            .unwrap();
+        store
+            .set_state(&running.id, DownloadState::Paused)
+            .await
+            .unwrap();
+        assert!(
+            store
+                .claim_task(&running, false, Some(1))
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let mut finished = running;
+        finished.set_state(DownloadState::Finished);
+        assert_eq!(
+            store.finish_attempt(finished.clone()).await.unwrap().state,
+            DownloadState::Paused
+        );
+        store
+            .set_state(&finished.id, DownloadState::Queued)
+            .await
+            .unwrap();
+        assert_eq!(
+            store.finish_attempt(finished).await.unwrap().state,
+            DownloadState::Queued
+        );
+    }
+
+    #[tokio::test]
+    async fn active_execution_lock_prevents_stale_recovery_until_released() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let mut task = store
+            .enqueue(DownloadRequest::new("https://example.test/a", temp.path()))
+            .await
+            .unwrap();
+        task.set_state(DownloadState::Running);
+        task.updated_at_ms = 0;
+        store.update(task.clone()).await.unwrap();
+        let guard = store.try_lock_task(&task.id).await.unwrap().unwrap();
+        assert!(
+            TaskStore::new(store.path())
+                .try_lock_task(&task.id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            store
+                .recover_stale_running(Duration::from_secs(1))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        drop(guard);
+        assert_eq!(
+            store
+                .recover_stale_running(Duration::from_secs(1))
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store.get(&task.id).await.unwrap().state,
+            DownloadState::Paused
+        );
     }
 
     #[tokio::test]

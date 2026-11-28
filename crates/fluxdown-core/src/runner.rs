@@ -3,13 +3,14 @@ use crate::{
     DownloadProgress, DownloadState, DownloadTask, Protocol, TaskStore, TaskStoreError,
     sanitize_download_file_name,
 };
-use futures_util::stream::{self, StreamExt};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use tokio::sync::{Mutex, mpsc};
+use tokio::task::JoinSet;
 
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -112,67 +113,108 @@ impl QueueRunner {
         self.store
             .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
             .await?;
-        let tasks = self.store.list().await?;
-        // 作者: long
-        // 并发下载数约束的是全局正在执行的任务数量，已经运行的任务必须先占用槽位，新任务才会老实排队。
-        let running = tasks
-            .iter()
-            .filter(|task| task.state == DownloadState::Running)
-            .count();
-        let queued = tasks
-            .into_iter()
-            .filter(|task| task.state == DownloadState::Queued)
-            .collect::<Vec<_>>();
-        let total_queued = queued.len();
-        let available_slots = concurrency.saturating_sub(running);
-
-        if available_slots == 0 {
-            return Ok(QueueRunReport {
-                total_queued,
-                started: 0,
-                finished: 0,
-                handed_off: 0,
-                failed: 0,
-                tasks: Vec::new(),
-            });
-        }
-
         let write_lock = Arc::new(Mutex::new(()));
-        let results = stream::iter(queued)
-            .map(|task| {
-                let store = self.store.clone();
-                let engine = self.engine.clone();
-                let write_lock = Arc::clone(&write_lock);
-                let task_options = options.clone();
-                async move {
-                    run_one_with_retry(store, engine, task, write_lock, task_options)
-                        .await
-                        .map(|report| report.task)
-                }
-            })
-            .buffer_unordered(available_slots)
-            .collect::<Vec<_>>()
-            .await;
-
-        let mut tasks = Vec::with_capacity(results.len());
+        let mut join_set: JoinSet<(String, Result<(bool, TaskRunReport), QueueRunnerError>)> =
+            JoinSet::new();
+        let mut active_ids = HashSet::new();
+        let mut seen_queued_ids = HashSet::new();
+        let mut total_queued = 0;
+        let mut tasks = Vec::new();
+        let mut started = 0;
         let mut finished = 0;
         let mut handed_off = 0;
         let mut failed = 0;
 
-        for result in results {
-            let task = result?;
-            match task.state {
-                DownloadState::Finished => finished += 1,
-                DownloadState::HandedOff => handed_off += 1,
-                DownloadState::Failed => failed += 1,
-                _ => {}
+        // 作者: long
+        // 队列运行句柄持续观察 store，而不是只消费启动瞬间的 queued 快照。
+        // 这样任务 A 运行期间加入的任务 B 可以及时填充空闲槽位，不会无故停留在排队中。
+        let mut poll_interval = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            let snapshot = self.store.list().await?;
+            let external_running = snapshot
+                .iter()
+                .filter(|task| {
+                    task.state == DownloadState::Running && !active_ids.contains(&task.id)
+                })
+                .count();
+            let queued = snapshot
+                .into_iter()
+                .filter(|task| {
+                    task.state == DownloadState::Queued && !active_ids.contains(&task.id)
+                })
+                .collect::<Vec<_>>();
+            let queued_count = queued.len();
+
+            for task in &queued {
+                if seen_queued_ids.insert(task.id.clone()) {
+                    total_queued += 1;
+                }
             }
-            tasks.push(task);
+
+            let available_slots =
+                concurrency.saturating_sub(external_running.saturating_add(active_ids.len()));
+            for task in queued.into_iter().take(available_slots) {
+                let task_id = task.id.clone();
+                active_ids.insert(task_id.clone());
+                let store = self.store.clone();
+                let engine = self.engine.clone();
+                let write_lock = Arc::clone(&write_lock);
+                let task_options = options.clone();
+                join_set.spawn(async move {
+                    let result = run_one_with_retry(
+                        store,
+                        engine,
+                        task,
+                        write_lock,
+                        task_options,
+                        Some(concurrency),
+                    )
+                    .await;
+                    (task_id, result)
+                });
+            }
+
+            if join_set.is_empty() {
+                if queued_count == 0 || (available_slots == 0 && external_running > 0) {
+                    break;
+                }
+                // 作者: long
+                // 没有本地活动任务且外部占满槽位时交还控制权；本句柄有传输时持续扫描新任务。
+                poll_interval.tick().await;
+                continue;
+            }
+
+            tokio::select! {
+                result = join_set.join_next() => {
+                    let Some(result) = result else { continue };
+                    let (task_id, task_result) = result.map_err(|error| {
+                        QueueRunnerError::Store(TaskStoreError::Io(std::io::Error::other(
+                            format!("queue task join failed: {error}"),
+                        )))
+                    })?;
+                    active_ids.remove(&task_id);
+                    let (claimed, report) = task_result?;
+                    if !claimed {
+                        poll_interval.tick().await;
+                        continue;
+                    }
+                    started += 1;
+                    let task = report.task;
+                    match task.state {
+                        DownloadState::Finished => finished += 1,
+                        DownloadState::HandedOff => handed_off += 1,
+                        DownloadState::Failed => failed += 1,
+                        _ => {}
+                    }
+                    tasks.push(task);
+                }
+                _ = poll_interval.tick() => {}
+            }
         }
 
         Ok(QueueRunReport {
             total_queued,
-            started: tasks.len(),
+            started,
             finished,
             handed_off,
             failed,
@@ -211,8 +253,10 @@ impl QueueRunner {
             task,
             Arc::new(Mutex::new(())),
             options,
+            None,
         )
         .await
+        .map(|(_, report)| report)
     }
 }
 
@@ -222,7 +266,17 @@ async fn run_one_with_retry(
     mut task: DownloadTask,
     write_lock: Arc<Mutex<()>>,
     options: QueueRunnerOptions,
-) -> Result<TaskRunReport, QueueRunnerError> {
+    concurrency: Option<usize>,
+) -> Result<(bool, TaskRunReport), QueueRunnerError> {
+    let Some(_execution_guard) = store.try_lock_task(&task.id).await? else {
+        return Ok((
+            false,
+            TaskRunReport {
+                task,
+                summary: None,
+            },
+        ));
+    };
     let max_attempts = options.retry_attempts.saturating_add(1);
     // 作者: long
     // 每任务限速优先于队列全局限速：任务自带配置是用户对单任务的显式意愿，
@@ -238,17 +292,39 @@ async fn run_one_with_retry(
     {
         download_options.speed_limit_bps = Some((limit * 1024.0 * 1024.0).round().max(1.0) as u64);
     }
-    if options.restart_existing {
-        remove_existing_outputs(&task).await;
-        task.reset_for_restart();
-    }
+    let mut claimed_any = false;
     for attempt in 0..max_attempts {
+        let Some(claimed) = claim_attempt(
+            &store,
+            &task,
+            options.restart_existing && attempt == 0,
+            concurrency,
+            claimed_any,
+        )
+        .await?
+        else {
+            let task = store.get(&task.id).await.unwrap_or(task);
+            return Ok((
+                claimed_any,
+                TaskRunReport {
+                    task,
+                    summary: None,
+                },
+            ));
+        };
+        claimed_any = true;
+        task = claimed;
+        // 作者: long
+        // 取得执行锁后由下载引擎统一清理重下产物和 HLS 缓存；自动重试继续复用本次断点。
+        let attempt_options = download_options.clone().with_restart_existing(
+            (options.restart_existing || download_options.restart_existing) && attempt == 0,
+        );
         let attempt_report = run_one(
             store.clone(),
             engine.clone(),
             task,
             Arc::clone(&write_lock),
-            download_options.clone(),
+            attempt_options,
         )
         .await?;
         let report = attempt_report.report;
@@ -257,7 +333,7 @@ async fn run_one_with_retry(
             || !attempt_report.retryable
             || attempt + 1 >= max_attempts
         {
-            return Ok(report);
+            return Ok((true, report));
         }
 
         task = report.task;
@@ -267,6 +343,35 @@ async fn run_one_with_retry(
     unreachable!("retry loop always returns after the final attempt")
 }
 
+async fn claim_attempt(
+    store: &TaskStore,
+    expected: &DownloadTask,
+    restart: bool,
+    concurrency: Option<usize>,
+    retrying: bool,
+) -> Result<Option<DownloadTask>, TaskStoreError> {
+    loop {
+        if let Some(task) = store.claim_task(expected, restart, concurrency).await? {
+            return Ok(Some(task));
+        }
+        let current = match store.get(&expected.id).await {
+            Ok(task) => task,
+            Err(TaskStoreError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if !retrying
+            || current.state != expected.state
+            || current.updated_at_ms != expected.updated_at_ms
+        {
+            return Ok(None);
+        }
+        // 作者: long
+        // 失败到重试之间的槽位可能被另一调度器占用；等待容量而不消耗重试次数，
+        // 每次仍核对用户是否已暂停、继续或删除任务，避免丢掉剩余重试预算。
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 async fn run_one(
     store: TaskStore,
     engine: DownloadEngine,
@@ -274,12 +379,6 @@ async fn run_one(
     write_lock: Arc<Mutex<()>>,
     download_options: DownloadOptions,
 ) -> Result<RunAttemptReport, QueueRunnerError> {
-    task.set_state(DownloadState::Running);
-    {
-        let _guard = write_lock.lock().await;
-        store.update(task.clone()).await?;
-    }
-
     let cancel = CancelToken::default();
     let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<DownloadProgress>();
     let progress_task = {
@@ -293,9 +392,10 @@ async fn run_one(
             let mut last_speed_sample_bytes = 0_u64;
             while let Some(progress) = progress_rx.recv().await {
                 progress_task.set_progress(progress.downloaded_bytes, progress.total_bytes);
-                if progress.downloaded_bytes == 0 {
-                    continue;
-                }
+                // 作者: long
+                // Torrent/Magnet 在等待首个 Peer 时通常会先拿到总大小但仍是 0 字节；
+                // 这次快照也要落盘，否则移动端只能显示“0 B/未知”，用户无法区分
+                // 正在等待节点和元数据尚未解析完成。
                 if last_persist.elapsed() < Duration::from_millis(250) {
                     continue;
                 }
@@ -353,7 +453,7 @@ async fn run_one(
                     break;
                 }
                 match store.get(&task_id).await {
-                    Ok(current) if current.state == DownloadState::Paused => {
+                    Ok(current) if current.state != DownloadState::Running => {
                         cancel.cancel();
                         break;
                     }
@@ -409,7 +509,11 @@ async fn run_one(
                 task = current;
             }
             task.set_state(DownloadState::Paused);
-            if let Some(size) = partial_file_size(&task).await {
+            if !matches!(
+                task.protocol,
+                Protocol::Torrent | Protocol::Magnet | Protocol::M3u8
+            ) && let Some(size) = partial_file_size(&task).await
+            {
                 task.set_progress(size, task.total_bytes);
             }
             task.error = None;
@@ -431,7 +535,7 @@ async fn run_one(
     let _guard = write_lock.lock().await;
     // 作者: long
     // 用户删除运行中任务时，删除动作本身就是取消并移出队列；下载协程收尾不能把任务重新写回，也不能让队列运行因为 NotFound 失败。
-    let task = match store.update(task.clone()).await {
+    let task = match store.finish_attempt(task.clone()).await {
         Ok(task) => task,
         Err(TaskStoreError::NotFound(_)) => {
             // 作者: long
@@ -443,6 +547,9 @@ async fn run_one(
         }
         Err(error) => return Err(error.into()),
     };
+    if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
+        summary = None;
+    }
     Ok(RunAttemptReport {
         report: TaskRunReport { task, summary },
         retryable,
@@ -474,14 +581,6 @@ async fn partial_file_size(task: &DownloadTask) -> Option<u64> {
         }
     }
     None
-}
-
-async fn remove_existing_outputs(task: &DownloadTask) {
-    for path in output_file_candidates(task) {
-        if path.is_file() {
-            let _ = tokio::fs::remove_file(path).await;
-        }
-    }
 }
 
 fn output_file_candidates(task: &DownloadTask) -> Vec<PathBuf> {
@@ -716,6 +815,298 @@ mod tests {
                 .all(|task| task.state == DownloadState::Finished)
         );
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn run_queue_starts_task_added_while_another_task_is_running() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    let _ = stream.read(&mut request).await;
+                    let payload = vec![b'd'; 64 * 1024];
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    );
+                    stream.write_all(response.as_bytes()).await.unwrap();
+                    stream.write_all(&payload[..4096]).await.unwrap();
+                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    let _ = stream.write_all(&payload[4096..]).await;
+                });
+            }
+        });
+
+        let temp_dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp_dir.path().join("queue.json"));
+        let first = store
+            .enqueue(DownloadRequest::new(
+                format!("http://{address}/first.bin"),
+                temp_dir.path(),
+            ))
+            .await
+            .unwrap();
+        let runner = QueueRunner::new(store.clone());
+        let run = tokio::spawn(async move {
+            runner
+                .run_queued_with_options(
+                    2,
+                    QueueRunnerOptions {
+                        download: DownloadOptions::new(1, None),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap()
+        });
+        for _ in 0..50 {
+            if store.get(&first.id).await.unwrap().state == DownloadState::Running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let second = store
+            .enqueue(DownloadRequest::new(
+                format!("http://{address}/second.bin"),
+                temp_dir.path(),
+            ))
+            .await
+            .unwrap();
+
+        tokio::time::timeout(Duration::from_millis(700), async {
+            loop {
+                if store.get(&second.id).await.unwrap().state == DownloadState::Running {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("new task should fill the spare concurrency slot");
+        let report = run.await.unwrap();
+        assert_eq!(report.started, 2);
+        assert_eq!(report.finished, 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn competing_runners_download_a_task_only_once() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!("http://{}/single.bin", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = hits.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                server_hits.fetch_add(1, Ordering::SeqCst);
+                tokio::spawn(async move {
+                    let mut request = [0; 1024];
+                    let _ = stream.read(&mut request).await;
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\ndata").await;
+                });
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new(source, temp.path()))
+            .await
+            .unwrap();
+        let first = QueueRunner::new(store.clone());
+        let second = QueueRunner::new(TaskStore::new(store.path()));
+        let options = QueueRunnerOptions {
+            download: DownloadOptions::new(1, None),
+            ..Default::default()
+        };
+        let (a, b) = tokio::join!(
+            first.run_task_with_options(&task.id, options.clone()),
+            second.run_task_with_options(&task.id, options)
+        );
+        assert_eq!(
+            usize::from(a.unwrap().summary.is_some()) + usize::from(b.unwrap().summary.is_some()),
+            1
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            store.get(&task.id).await.unwrap().state,
+            DownloadState::Finished
+        );
+        assert_eq!(
+            tokio::fs::read(temp.path().join("single.bin"))
+                .await
+                .unwrap(),
+            b"data"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn retry_waits_for_capacity_and_stops_when_user_pauses() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let failed = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/retry",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        let failed = store
+            .set_state(&failed.id, DownloadState::Failed)
+            .await
+            .unwrap();
+        let busy = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/busy",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        store
+            .set_state(&busy.id, DownloadState::Running)
+            .await
+            .unwrap();
+        let wait_store = store.clone();
+        let expected = failed.clone();
+        let mut run = tokio::spawn(async move {
+            claim_attempt(&wait_store, &expected, false, Some(1), true).await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut run)
+                .await
+                .is_err()
+        );
+        store
+            .set_state(&busy.id, DownloadState::Finished)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), run)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .is_some()
+        );
+        let failed = store
+            .set_state(&failed.id, DownloadState::Failed)
+            .await
+            .unwrap();
+        store
+            .set_state(&busy.id, DownloadState::Running)
+            .await
+            .unwrap();
+        let wait_store = store.clone();
+        let expected = failed.clone();
+        let mut run = tokio::spawn(async move {
+            claim_attempt(&wait_store, &expected, false, Some(1), true).await
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(150), &mut run)
+                .await
+                .is_err()
+        );
+        store
+            .set_state(&failed.id, DownloadState::Paused)
+            .await
+            .unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), run)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn rapid_pause_and_resume_keeps_task_queued_until_old_transfer_exits() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!("http://{}/resume.bin", listener.local_addr().unwrap());
+        let hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = hits.clone();
+        let (sending, sent) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut sending = Some(sending);
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let index = server_hits.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0; 1024];
+                let _ = stream.read(&mut request).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\nConnection: close\r\n\r\n1234",
+                    )
+                    .await;
+                if index == 0 {
+                    sending.take().unwrap().send(()).unwrap();
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                }
+                let _ = stream.write_all(b"5678").await;
+            }
+        });
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new(source, temp.path()))
+            .await
+            .unwrap();
+        let runner = QueueRunner::new(store.clone());
+        let run = tokio::spawn(async move {
+            runner
+                .run_queued_with_options(
+                    1,
+                    QueueRunnerOptions {
+                        download: DownloadOptions::new(1, None),
+                        ..Default::default()
+                    },
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), sent)
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .set_state(&task.id, DownloadState::Paused)
+            .await
+            .unwrap();
+        store
+            .set_state(&task.id, DownloadState::Queued)
+            .await
+            .unwrap();
+        // 作者: long
+        // 第二个入口必须尊重旧传输执行锁，不能在暂停收尾期间重新打开输出文件。
+        let duplicate = QueueRunner::new(store.clone())
+            .run_task(&task.id)
+            .await
+            .unwrap();
+        assert!(duplicate.summary.is_none());
+        assert_eq!(duplicate.task.state, DownloadState::Queued);
+        let report = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.finished, 1);
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            store.get(&task.id).await.unwrap().state,
+            DownloadState::Finished
+        );
+        assert_eq!(
+            tokio::fs::read(temp.path().join("resume.bin"))
+                .await
+                .unwrap(),
+            b"12345678"
+        );
+        server.abort();
     }
 
     #[tokio::test]

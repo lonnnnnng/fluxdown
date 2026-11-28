@@ -1,5 +1,9 @@
 # 下载验证状态
 
+## 2026-11-28 FluxDown 主线 Rust 回迁
+
+Kotlin 重写版已独立为 KDown。本轮仅回迁共享引擎稳定性修复，验证覆盖 Rust/FFI/CLI、桌面命令层、Flutter 测试与本机下载 fixture；没有重新安装 Android，也没有进行 GUI、Windows/Linux/iPhone 验收。详情见 [回迁范围与验证记录](rust-backport-20261128.md)。下面的 2026-09 记录属于历史结果。
+
 ## 2026-09-27 P2 阶段收口说明
 
 P2-01 至 P2-05 已按当前产品边界完成代码收口，逐项说明见 [P2 阶段完成记录](p2-completion-20260927.md)。本轮明确区分：

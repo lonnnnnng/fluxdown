@@ -8,7 +8,6 @@
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
-    time::Duration,
 };
 
 use librqbit::{AddTorrent, AddTorrentOptions, ManagedTorrent, Session};
@@ -38,6 +37,10 @@ fn is_streamable_path(path: &str) -> bool {
             "mp4" | "mkv" | "avi" | "mov" | "m4v" | "webm" | "ts" | "mp3" | "m4a" | "aac" | "flac"
         )
     )
+}
+
+fn format_info_hash(digest: [u8; 20]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +106,14 @@ fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
         guard.get(task_id)?.clone()
     };
     let stats = handle.stats();
+    // 作者: long
+    // librqbit 初始化阶段的 progress_bytes 表示校验已有 piece 的扫描进度，不是已写入文件的字节数；
+    // 详情页必须等进入 Live/Paused 后再展示真实下载进度，避免 metadata 刚解析就显示满进度。
+    let progress_bytes = if matches!(stats.state, librqbit::TorrentStatsState::Initializing) {
+        0
+    } else {
+        stats.progress_bytes
+    };
     let mut trackers = handle
         .shared()
         .trackers
@@ -149,7 +160,7 @@ fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
         .live
         .as_ref()
         .map(|live| live.download_speed.mbps * 1024.0 * 1024.0);
-    let eta_seconds = match (metadata_total, stats.progress_bytes, download_speed_bps) {
+    let eta_seconds = match (metadata_total, progress_bytes, download_speed_bps) {
         (total, progress, Some(speed)) if total > progress && speed > 0.0 && total > 0 => {
             Some(((total - progress) as f64 / speed).ceil() as u64)
         }
@@ -167,7 +178,7 @@ fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
         } else {
             stats.total_bytes
         }),
-        progress_bytes: Some(stats.progress_bytes),
+        progress_bytes: Some(progress_bytes),
         uploaded_bytes: Some(stats.uploaded_bytes),
         download_speed_bps,
         upload_speed_bps: stats
@@ -183,10 +194,23 @@ fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
 /// 静态解析 .torrent 的名称、文件列表和 tracker（本地文件或 URL 下载的字节）。
 fn static_details_from_torrent_bytes(bytes: &[u8]) -> Result<TorrentDetails, DownloadError> {
     use librqbit_bencode::BencodeValue;
+    use serde::Deserialize;
 
-    let value = librqbit_bencode::dyn_from_bytes::<Vec<u8>>(bytes).map_err(|error| {
-        DownloadError::TorrentSourceUnreadable(format!("种子文件不是有效的 bencode: {error}"))
-    })?;
+    // 作者: long
+    // info-hash 是种子 info 字典原始 bencode 的 SHA-1，不是文件名或整份种子字节的摘要。
+    // 使用 bencode 解码器内置的 info 字典边界，避免重新编码时字典顺序变化导致 hash 错误。
+    let mut deserializer = librqbit_bencode::BencodeDeserializer::new_from_buf(bytes);
+    deserializer.is_torrent_info = true;
+    let value: BencodeValue<Vec<u8>> =
+        Deserialize::deserialize(&mut deserializer).map_err(|error| {
+            DownloadError::TorrentSourceUnreadable(format!("种子文件不是有效的 bencode: {error}"))
+        })?;
+    let info_hash = deserializer.torrent_info_digest.map(format_info_hash);
+    if !deserializer.into_remaining().is_empty() {
+        return Err(DownloadError::TorrentSourceUnreadable(
+            "种子文件包含未解析的 bencode 数据".into(),
+        ));
+    }
     let BencodeValue::Dict(top) = &value else {
         return Err(DownloadError::TorrentSourceUnreadable(
             "种子顶层必须是字典".into(),
@@ -289,7 +313,7 @@ fn static_details_from_torrent_bytes(bytes: &[u8]) -> Result<TorrentDetails, Dow
     Ok(TorrentDetails {
         runtime: false,
         name,
-        info_hash: None,
+        info_hash,
         files,
         trackers,
         total_bytes: if total_bytes > 0 {
@@ -339,6 +363,16 @@ fn static_details_from_magnet(source: &str) -> TorrentDetails {
 /// 新建任务需要先看到真实文件树再选择内容；librqbit 的 list_only 会用 port=0
 /// 请求 tracker，部分 tracker 会拒绝。零文件选择保留正常 peer 发现但不下载内容，
 /// 获取 metadata 后停止会话，临时目录仅容纳引擎创建的空占位文件并自动释放。
+fn magnet_metadata_options() -> AddTorrentOptions {
+    AddTorrentOptions {
+        only_files: Some(Vec::new()),
+        // 作者: long
+        // metadata 预览也要主动刷新 Tracker；否则详情页可能按默认间隔等待，移动网络下会迟迟拿不到 Peer。
+        force_tracker_interval: Some(crate::downloader::TORRENT_TRACKER_REFRESH_INTERVAL),
+        ..Default::default()
+    }
+}
+
 async fn metadata_details_from_magnet(source: &str) -> Result<TorrentDetails, DownloadError> {
     let metadata_dir = tempfile::tempdir()?;
     let session = Session::new_with_opts(
@@ -351,13 +385,10 @@ async fn metadata_details_from_magnet(source: &str) -> Result<TorrentDetails, Do
     })?;
 
     let response = tokio::time::timeout(
-        Duration::from_secs(30),
+        crate::downloader::TORRENT_METADATA_TIMEOUT,
         session.add_torrent(
             AddTorrent::from_url(source.to_string()),
-            Some(AddTorrentOptions {
-                only_files: Some(Vec::new()),
-                ..Default::default()
-            }),
+            Some(magnet_metadata_options()),
         ),
     )
     .await;
@@ -441,6 +472,12 @@ e";
 
         assert!(!details.runtime);
         assert_eq!(details.name.as_deref(), Some("demo"));
+        assert!(
+            details
+                .info_hash
+                .as_deref()
+                .is_some_and(|value| value.len() == 40)
+        );
         assert_eq!(
             details.trackers,
             vec!["http://tracker.example/announce".to_string()]
@@ -466,6 +503,17 @@ e";
         );
         assert!(details.files.is_empty());
         assert!(details.error.is_some());
+    }
+
+    #[test]
+    fn magnet_metadata_options_keep_preview_without_download_and_refresh_tracker() {
+        let options = magnet_metadata_options();
+
+        assert_eq!(options.only_files, Some(Vec::new()));
+        assert_eq!(
+            options.force_tracker_interval,
+            Some(crate::downloader::TORRENT_TRACKER_REFRESH_INTERVAL)
+        );
     }
 
     #[test]
