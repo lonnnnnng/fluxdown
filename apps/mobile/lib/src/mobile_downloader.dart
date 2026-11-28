@@ -936,7 +936,7 @@ class MobileDownloadRunner {
                     taskId: task.id,
                   ));
       } on TsRemuxLimit catch (error) {
-        // 作者: long。不能封装的大 TS 仍是完整可用下载；保留产物与待收尾阶段，重试只处理本地文件。
+        // 作者: long。超过包/轨道预算不能宣称封装成功；保留原始 TS 与待收尾阶段，供重试或选择保留 TS。
         if (transportLease == null) rethrow;
         if (_cancelled.contains(task.id)) throw const DownloadCancelled();
         await tempTsFile.rename(transportLease.staging.path);

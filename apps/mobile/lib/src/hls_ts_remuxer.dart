@@ -4,15 +4,17 @@ import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+part 'hls_sample_spool.dart';
+
 class TsRemuxCancelled implements Exception {
   const TsRemuxCancelled();
 }
 
 class TsRemuxLimit extends FormatException {
-  const TsRemuxLimit() : super('当前本地转封装支持 64 MiB 以内的 TS，请选择保留 TS；原始文件已保留。');
+  const TsRemuxLimit() : super('TS 单个媒体包或轨道数量超过安全上限，请选择保留 TS。');
 }
 
-const maxDartTsRemuxBytes = 64 * 1024 * 1024;
+const maxDartTsPesBytes = 8 * 1024 * 1024;
 
 Future<int> remuxTsFileToFragmentedMp4({
   required File sourceTs,
@@ -21,14 +23,28 @@ Future<int> remuxTsFileToFragmentedMp4({
 }) async {
   // 作者: long。同步媒体解析放到可终止的 isolate，暂停不会被 UI 线程上的整片解析阻塞。
   if (isCancelled?.call() == true) throw const TsRemuxCancelled();
+  final workspace = await outputMp4.parent.createTemp('.fluxdown-remux-');
   final result = ReceivePort();
+  final exited = Completer<void>();
   final completion = Completer<int>();
+  SendPort? control;
   final subscription = result.listen((message) {
+    if (message == null) {
+      if (!exited.isCompleted) exited.complete();
+      if (!completion.isCompleted) {
+        completion.completeError(StateError('媒体转封装意外中断'));
+      }
+      return;
+    }
     if (completion.isCompleted) return;
-    if (message is int) {
+    if (message is SendPort) {
+      control = message;
+    } else if (message is int) {
       completion.complete(message);
     } else if (message is Map && message['limit'] == true) {
       completion.completeError(const TsRemuxLimit());
+    } else if (message is Map && message['cancelled'] == true) {
+      completion.completeError(const TsRemuxCancelled());
     } else if (message is String) {
       completion.completeError(FormatException(message));
     } else if (message is List) {
@@ -39,113 +55,164 @@ Future<int> remuxTsFileToFragmentedMp4({
   });
   Isolate? worker;
   Timer? timer;
+  var cancellationSent = false;
   try {
     worker = await Isolate.spawn(
       _remuxWorker,
-      [result.sendPort, sourceTs.path, outputMp4.path],
+      [result.sendPort, sourceTs.path, workspace.path],
       onError: result.sendPort,
       onExit: result.sendPort,
     );
     timer = Timer.periodic(const Duration(milliseconds: 25), (_) {
-      if (isCancelled?.call() == true && !completion.isCompleted) {
-        completion.completeError(const TsRemuxCancelled());
+      if (!cancellationSent &&
+          control != null &&
+          isCancelled?.call() == true &&
+          !completion.isCompleted) {
+        // 作者: long。取消通过内存消息传递，磁盘满也能中止；工作线程让出事件循环后走 finally 关闭文件。
+        control!.send(true);
+        cancellationSent = true;
       }
     });
-    return await completion.future;
+    final size = await completion.future;
+    await exited.future;
+    if (isCancelled?.call() == true) throw const TsRemuxCancelled();
+    await File('${workspace.path}/output.mp4').rename(outputMp4.path);
+    return size;
   } finally {
     timer?.cancel();
-    worker?.kill(priority: Isolate.immediate);
+    // 作者: long。等待工作 isolate 真正退出再清理磁盘样本，暂停不能留下仍在写入的临时目录。
+    if (worker != null) await exited.future;
     await subscription.cancel();
     result.close();
+    await workspace.delete(recursive: true);
   }
 }
 
 Future<void> _remuxWorker(List<Object> args) async {
   final reply = args[0] as SendPort;
+  final control = ReceivePort();
+  var cancelled = false;
+  final subscription = control.listen((_) {
+    cancelled = true;
+  });
+  reply.send(control.sendPort);
   try {
     reply.send(
-      await _remuxBounded(File(args[1] as String), File(args[2] as String)),
+      await _remuxBounded(
+        File(args[1] as String),
+        Directory(args[2] as String),
+        () => cancelled,
+      ),
     );
   } on TsRemuxLimit {
     reply.send({'limit': true});
+  } on TsRemuxCancelled {
+    reply.send({'cancelled': true});
   } catch (error) {
     reply.send(error.toString());
+  } finally {
+    await subscription.cancel();
+    control.close();
   }
 }
 
-Future<int> _remuxBounded(File sourceTs, File outputMp4) async {
-  // 作者: long。当前解析器仍保留样本内存，大 TS 明确保留原始流，不能让多份媒体副本耗尽移动堆。
-  if (await sourceTs.length() > maxDartTsRemuxBytes) {
-    throw const TsRemuxLimit();
+Future<int> _remuxBounded(
+  File sourceTs,
+  Directory workspace,
+  bool Function() isCancelled,
+) async {
+  final spool = _SampleSpool(workspace, isCancelled);
+  RandomAccessFile? input;
+  try {
+    input = sourceTs.openSync();
+    final parser = _TsProgramParser(spool);
+    final buffer = Uint8List(188 * 256);
+    var pending = 0;
+    while (true) {
+      await Future<void>.delayed(Duration.zero);
+      spool.checkCancelled();
+      final count = input.readIntoSync(buffer, pending);
+      if (count == 0) break;
+      final available = pending + count;
+      final complete = available - available % 188;
+      for (var offset = 0; offset < complete; offset += 188) {
+        parser.addPacket(Uint8List.sublistView(buffer, offset, offset + 188));
+      }
+      pending = available - complete;
+      buffer.setRange(0, pending, buffer, complete);
+    }
+    final program = parser.finish();
+    await spool.finish();
+    return await _Mp4Movie.fromProgram(
+      program,
+    ).writeFragmentedMp4(File('${workspace.path}/output.mp4'), spool);
+  } finally {
+    _closeRemuxHandles([() => input?.closeSync(), spool.close]);
   }
-  final buffer = BytesBuilder(copy: false);
-  await for (final chunk in sourceTs.openRead(0, maxDartTsRemuxBytes + 1)) {
-    buffer.add(chunk);
-    if (buffer.length > maxDartTsRemuxBytes) {
-      throw const TsRemuxLimit();
+}
+
+void _closeRemuxHandles(List<void Function()> closers) {
+  Object? firstError;
+  StackTrace? firstStack;
+  for (final close in closers) {
+    try {
+      close();
+    } catch (error, stack) {
+      firstError ??= error;
+      firstStack ??= stack;
     }
   }
-  final bytes = buffer.takeBytes();
-  final program = _TsProgramParser(bytes).parse();
-  final movie = _Mp4Movie.fromProgram(program);
-  final output = movie.writeFragmentedMp4();
-  if (await outputMp4.exists()) {
-    await outputMp4.delete();
-  }
-  await outputMp4.writeAsBytes(output, flush: true);
-  return output.length;
+  if (firstError != null) Error.throwWithStackTrace(firstError, firstStack!);
 }
 
 // 作者: long
 // 移动端不能依赖 iOS AVFoundation 稳定读取本地 TS，这里只解析 VOD HLS 常见的 H.264/AAC TS 包，再写成 fragmented MP4。
 class _TsProgramParser {
-  _TsProgramParser(this.bytes);
+  _TsProgramParser(this.spool);
 
-  final Uint8List bytes;
+  final _SampleSpool spool;
   int? _pmtPid;
   final _streamTypes = <int, int>{};
   final _pes = <int, _PesAssembler>{};
-  final _videoSamples = <_VideoSample>[];
-  final _audioSamples = <_AudioSample>[];
   Uint8List? _sps;
   Uint8List? _pps;
   _AacConfig? _aacConfig;
 
-  _ParsedTsProgram parse() {
-    for (var offset = 0; offset + 188 <= bytes.length; offset += 188) {
-      final packet = Uint8List.sublistView(bytes, offset, offset + 188);
-      if (packet[0] != 0x47) {
-        throw const FormatException('MPEG-TS sync byte is missing.');
-      }
-
-      final payloadStart = (packet[1] & 0x40) != 0;
-      final pid = ((packet[1] & 0x1f) << 8) | packet[2];
-      final adaptationControl = (packet[3] >> 4) & 0x03;
-      var payloadOffset = 4;
-      if (adaptationControl == 0 || adaptationControl == 2) {
-        continue;
-      }
-      if (adaptationControl == 3) {
-        payloadOffset += 1 + packet[payloadOffset];
-      }
-      if (payloadOffset >= packet.length) {
-        continue;
-      }
-      final payload = Uint8List.sublistView(packet, payloadOffset);
-
-      if (pid == 0) {
-        _parsePat(payload, payloadStart);
-      } else if (_pmtPid != null && pid == _pmtPid) {
-        _parsePmt(payload, payloadStart);
-      } else if (_streamTypes.containsKey(pid)) {
-        _parsePes(pid, payload, payloadStart);
-      }
+  void addPacket(Uint8List packet) {
+    if (packet[0] != 0x47) {
+      throw const FormatException('MPEG-TS sync byte is missing.');
     }
+
+    final payloadStart = (packet[1] & 0x40) != 0;
+    final pid = ((packet[1] & 0x1f) << 8) | packet[2];
+    final adaptationControl = (packet[3] >> 4) & 0x03;
+    var payloadOffset = 4;
+    if (adaptationControl == 0 || adaptationControl == 2) {
+      return;
+    }
+    if (adaptationControl == 3) {
+      payloadOffset += 1 + packet[payloadOffset];
+    }
+    if (payloadOffset >= packet.length) {
+      return;
+    }
+    final payload = Uint8List.sublistView(packet, payloadOffset);
+
+    if (pid == 0) {
+      _parsePat(payload, payloadStart);
+    } else if (_pmtPid != null && pid == _pmtPid) {
+      _parsePmt(payload, payloadStart);
+    } else if (_streamTypes.containsKey(pid)) {
+      _parsePes(pid, payload, payloadStart);
+    }
+  }
+
+  _ParsedTsProgram finish() {
     for (final pid in _pes.keys.toList(growable: false)) {
       _finishPes(pid);
     }
 
-    if (_videoSamples.isEmpty) {
+    if (spool.videoCount == 0) {
       throw const FormatException('TS HLS remux requires H.264 video samples.');
     }
     final sps = _sps;
@@ -155,8 +222,7 @@ class _TsProgramParser {
     }
 
     return _ParsedTsProgram(
-      videoSamples: _videoSamples,
-      audioSamples: _audioSamples,
+      earliestPts90: spool.earliestPts90!,
       sps: sps,
       pps: pps,
       aacConfig: _aacConfig,
@@ -196,6 +262,7 @@ class _TsProgramParser {
           ((section[offset + 3] & 0x0f) << 8) | section[offset + 4];
       if (streamType == 0x1b || streamType == 0x0f) {
         _streamTypes[pid] = streamType;
+        if (_streamTypes.length > 8) throw const TsRemuxLimit();
       }
       offset += 5 + infoLength;
     }
@@ -216,10 +283,13 @@ class _TsProgramParser {
   void _parsePes(int pid, Uint8List payload, bool payloadStart) {
     if (payloadStart) {
       _finishPes(pid);
-      _pes[pid] = _PesAssembler(streamType: _streamTypes[pid]!)..add(payload);
-    } else {
-      _pes[pid]?.add(payload);
+      _pes[pid] = _PesAssembler(streamType: _streamTypes[pid]!);
     }
+    final pending = _pes.values.fold<int>(0, (sum, pes) => sum + pes.length);
+    if (pending + payload.length > maxDartTsPesBytes) {
+      throw const TsRemuxLimit();
+    }
+    _pes[pid]?.add(payload);
   }
 
   void _finishPes(int pid) {
@@ -248,9 +318,11 @@ class _TsProgramParser {
     for (final nal in nals) {
       final type = nal[0] & 0x1f;
       if (type == 7) {
-        _sps = nal;
+        if (nal.length > 65535) throw const TsRemuxLimit();
+        _sps = Uint8List.fromList(nal);
       } else if (type == 8) {
-        _pps = nal;
+        if (nal.length > 65535) throw const TsRemuxLimit();
+        _pps = Uint8List.fromList(nal);
       } else if (type == 5 || type == 1 || type == 6) {
         if (type == 5) {
           keyframe = true;
@@ -263,14 +335,7 @@ class _TsProgramParser {
     if (data.isEmpty || packet.pts == null) {
       return;
     }
-    _videoSamples.add(
-      _VideoSample(
-        pts90: packet.pts!,
-        dts90: packet.dts ?? packet.pts!,
-        data: data,
-        keyframe: keyframe,
-      ),
-    );
+    spool.add(1, packet.pts!, packet.dts ?? packet.pts!, data, keyframe);
   }
 
   void _consumeAacPes(_PesPacket packet) {
@@ -317,12 +382,8 @@ class _TsProgramParser {
         offset + headerLength,
         offset + frameLength,
       );
-      _audioSamples.add(
-        _AudioSample(
-          pts90: packet.pts! + ((frameIndex * 1024 * 90000) ~/ sampleRate),
-          data: data,
-        ),
-      );
+      final pts = packet.pts! + ((frameIndex * 1024 * 90000) ~/ sampleRate);
+      spool.add(2, pts, pts, data, false);
       frameIndex += 1;
       offset += frameLength;
     }
@@ -334,8 +395,15 @@ class _PesAssembler {
 
   final int streamType;
   final _builder = BytesBuilder(copy: false);
+  int get length => _builder.length;
 
-  void add(Uint8List bytes) => _builder.add(bytes);
+  void add(Uint8List bytes) {
+    // 作者: long。输入缓冲会复用，复制每个包的载荷；畸形无限 PES 必须在耗尽堆之前终止。
+    if (_builder.length + bytes.length > maxDartTsPesBytes) {
+      throw const TsRemuxLimit();
+    }
+    _builder.add(Uint8List.fromList(bytes));
+  }
 
   Uint8List get bytes => _builder.takeBytes();
 }
@@ -385,40 +453,16 @@ class _PesPacket {
 
 class _ParsedTsProgram {
   const _ParsedTsProgram({
-    required this.videoSamples,
-    required this.audioSamples,
+    required this.earliestPts90,
     required this.sps,
     required this.pps,
     required this.aacConfig,
   });
 
-  final List<_VideoSample> videoSamples;
-  final List<_AudioSample> audioSamples;
+  final int earliestPts90;
   final Uint8List sps;
   final Uint8List pps;
   final _AacConfig? aacConfig;
-}
-
-class _VideoSample {
-  _VideoSample({
-    required this.pts90,
-    required this.dts90,
-    required this.data,
-    required this.keyframe,
-  });
-
-  final int pts90;
-  final int dts90;
-  final Uint8List data;
-  final bool keyframe;
-  int duration90 = 0;
-}
-
-class _AudioSample {
-  const _AudioSample({required this.pts90, required this.data});
-
-  final int pts90;
-  final Uint8List data;
 }
 
 class _AacConfig {
@@ -443,8 +487,6 @@ class _AacConfig {
 
 class _Mp4Movie {
   _Mp4Movie({
-    required this.videoSamples,
-    required this.audioSamples,
     required this.sps,
     required this.pps,
     required this.aacConfig,
@@ -452,8 +494,6 @@ class _Mp4Movie {
     required this.earliestPts90,
   });
 
-  final List<_VideoSample> videoSamples;
-  final List<_AudioSample> audioSamples;
   final Uint8List sps;
   final Uint8List pps;
   final _AacConfig? aacConfig;
@@ -461,76 +501,99 @@ class _Mp4Movie {
   final int earliestPts90;
 
   static _Mp4Movie fromProgram(_ParsedTsProgram program) {
-    final videoSamples = [...program.videoSamples]
-      ..sort((a, b) => a.dts90.compareTo(b.dts90));
-    for (var index = 0; index < videoSamples.length; index += 1) {
-      if (index + 1 < videoSamples.length) {
-        videoSamples[index].duration90 =
-            videoSamples[index + 1].dts90 - videoSamples[index].dts90;
-      } else {
-        videoSamples[index].duration90 = index == 0
-            ? 6000
-            : videoSamples[index - 1].duration90;
-      }
-      if (videoSamples[index].duration90 <= 0) {
-        videoSamples[index].duration90 = 6000;
-      }
-    }
-    final audioSamples = [...program.audioSamples]
-      ..sort((a, b) => a.pts90.compareTo(b.pts90));
-    final earliest = <int>[
-      if (videoSamples.isNotEmpty) videoSamples.first.dts90,
-      if (audioSamples.isNotEmpty) audioSamples.first.pts90,
-    ].reduce(math.min);
     return _Mp4Movie(
-      videoSamples: videoSamples,
-      audioSamples: audioSamples,
       sps: program.sps,
       pps: program.pps,
       aacConfig: program.aacConfig,
       videoInfo: _SpsInfo.parse(program.sps),
-      earliestPts90: earliest,
+      earliestPts90: program.earliestPts90,
     );
   }
 
-  Uint8List writeFragmentedMp4() {
-    final output = BytesBuilder(copy: false)
-      ..add(_ftyp())
-      ..add(_moov());
-    var sequence = 1;
-    final fragments =
-        <_FragmentSample>[
-          for (final sample in videoSamples)
-            _FragmentSample.video(
-              sequence: sequence++,
-              decodeTime: sample.dts90 - earliestPts90,
-              duration: sample.duration90,
-              compositionOffset: sample.pts90 - sample.dts90,
-              data: sample.data,
-              keyframe: sample.keyframe,
-            ),
-          if (aacConfig != null)
-            for (var index = 0; index < audioSamples.length; index += 1)
-              _FragmentSample.audio(
-                sequence: sequence++,
-                decodeTime:
-                    (((audioSamples[index].pts90 - earliestPts90) *
-                                aacConfig!.sampleRate) /
-                            90000)
-                        .round(),
-                sampleRate: aacConfig!.sampleRate,
-                data: audioSamples[index].data,
-              ),
-        ]..sort((a, b) {
-          final byTime = a.timelineMicros.compareTo(b.timelineMicros);
-          return byTime == 0 ? a.trackId.compareTo(b.trackId) : byTime;
-        });
-    for (final fragment in fragments) {
-      output
-        ..add(fragment.moof())
-        ..add(_box('mdat', [fragment.data]));
+  Future<int> writeFragmentedMp4(File destination, _SampleSpool spool) async {
+    RandomAccessFile? output;
+    _IndexReader? video;
+    _IndexReader? audio;
+    try {
+      output = destination.openSync(mode: FileMode.write);
+      video = _IndexReader(spool.sortedIndex, 0, spool.videoCount);
+      audio = _IndexReader(
+        spool.sortedIndex,
+        spool.videoCount,
+        spool.audioCount,
+      );
+      output.writeFromSync(_ftyp());
+      output.writeFromSync(_moov());
+      var currentVideo = video.next();
+      var nextVideo = video.next();
+      var currentAudio = audio.next();
+      var videoIndex = 0;
+      var audioIndex = 0;
+      var previousDuration = 6000;
+      while (currentVideo != null || currentAudio != null) {
+        if ((videoIndex + audioIndex) % 64 == 0) {
+          await Future<void>.delayed(Duration.zero);
+        }
+        spool.checkCancelled();
+        _FragmentSample? videoFragment;
+        _FragmentSample? audioFragment;
+        if (currentVideo != null) {
+          var duration = nextVideo == null
+              ? previousDuration
+              : nextVideo.dts - currentVideo.dts;
+          if (duration <= 0) duration = 6000;
+          videoFragment = _FragmentSample.video(
+            sequence: videoIndex + 1,
+            decodeTime: currentVideo.dts - earliestPts90,
+            duration: duration,
+            compositionOffset: currentVideo.pts - currentVideo.dts,
+            dataLength: currentVideo.length,
+            keyframe: currentVideo.keyframe,
+          );
+        }
+        if (currentAudio != null && aacConfig != null) {
+          audioFragment = _FragmentSample.audio(
+            sequence: spool.videoCount + audioIndex + 1,
+            decodeTime:
+                (((currentAudio.pts - earliestPts90) * aacConfig!.sampleRate) /
+                        90000)
+                    .round(),
+            sampleRate: aacConfig!.sampleRate,
+            dataLength: currentAudio.length,
+          );
+        }
+        final useVideo =
+            videoFragment != null &&
+            (audioFragment == null ||
+                videoFragment.timelineMicros <= audioFragment.timelineMicros);
+        final fragment = useVideo ? videoFragment : audioFragment;
+        if (fragment == null) {
+          throw const FormatException('AAC configuration is missing.');
+        }
+        final sample = useVideo ? currentVideo! : currentAudio!;
+        output.writeFromSync(fragment.moof());
+        output.writeFromSync(_u32(sample.length + 8));
+        output.writeFromSync(_ascii('mdat'));
+        spool.copyPayload(sample, output);
+        if (useVideo) {
+          previousDuration = fragment.duration;
+          currentVideo = nextVideo;
+          nextVideo = video.next();
+          videoIndex++;
+        } else {
+          currentAudio = audio.next();
+          audioIndex++;
+        }
+      }
+      output.flushSync();
+      return output.positionSync();
+    } finally {
+      _closeRemuxHandles([
+        () => output?.closeSync(),
+        () => video?.close(),
+        () => audio?.close(),
+      ]);
     }
-    return output.takeBytes();
   }
 
   Uint8List _ftyp() => _box('ftyp', [
@@ -748,7 +811,7 @@ class _FragmentSample {
     required this.decodeTime,
     required this.timescale,
     required this.duration,
-    required this.data,
+    required this.dataLength,
     required this.sampleFlags,
     required this.compositionOffset,
   });
@@ -758,7 +821,7 @@ class _FragmentSample {
     required int decodeTime,
     required int duration,
     required int compositionOffset,
-    required Uint8List data,
+    required int dataLength,
     required bool keyframe,
   }) {
     return _FragmentSample(
@@ -767,7 +830,7 @@ class _FragmentSample {
       decodeTime: math.max(0, decodeTime),
       timescale: 90000,
       duration: duration,
-      data: data,
+      dataLength: dataLength,
       sampleFlags: keyframe ? 0x02000000 : 0x01010000,
       compositionOffset: compositionOffset,
     );
@@ -777,7 +840,7 @@ class _FragmentSample {
     required int sequence,
     required int decodeTime,
     required int sampleRate,
-    required Uint8List data,
+    required int dataLength,
   }) {
     return _FragmentSample(
       sequence: sequence,
@@ -785,7 +848,7 @@ class _FragmentSample {
       decodeTime: math.max(0, decodeTime),
       timescale: sampleRate,
       duration: 1024,
-      data: data,
+      dataLength: dataLength,
       sampleFlags: 0,
       compositionOffset: 0,
     );
@@ -796,7 +859,7 @@ class _FragmentSample {
   final int decodeTime;
   final int timescale;
   final int duration;
-  final Uint8List data;
+  final int dataLength;
   final int sampleFlags;
   final int compositionOffset;
 
@@ -812,7 +875,7 @@ class _FragmentSample {
           _u32(1),
           _i32(dataOffset),
           _u32(duration),
-          _u32(data.length),
+          _u32(dataLength),
           _u32(sampleFlags),
           _i32(compositionOffset),
         ]),
@@ -962,6 +1025,7 @@ List<Uint8List> _splitAnnexBNals(Uint8List payload) {
   final starts = <({int offset, int length})>[];
   var index = 0;
   while (index + 3 < payload.length) {
+    if (starts.length > 16384) throw const TsRemuxLimit();
     if (payload[index] == 0 &&
         payload[index + 1] == 0 &&
         payload[index + 2] == 1) {

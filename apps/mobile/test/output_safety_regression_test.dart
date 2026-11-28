@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
-import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdown_mobile/src/download_task.dart';
 import 'package:fluxdown_mobile/src/safe_download_output.dart';
@@ -12,6 +11,7 @@ import 'package:fluxdown_mobile/src/hls_ts_remuxer.dart';
 import 'package:fluxdown_mobile/src/mobile_downloader.dart';
 import 'package:fluxdown_mobile/src/ffi/fluxdown_ffi.dart';
 import 'package:fluxdown_mobile/src/rust_queue_backend.dart';
+import 'support/ts_memory_fixture.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -178,20 +178,18 @@ void main() {
   });
 
   test(
-    'Dart HLS retains completed TS when remux exceeds memory budget',
+    'Dart HLS retains completed TS when a PES exceeds memory budget',
     () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final chunk = Uint8List(1024 * 1024);
+      final chunk = oversizedPesTransportStream();
       final listening = server.listen((request) async {
         if (request.uri.path.endsWith('.m3u8')) {
           request.response.write(
             '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXTINF:1,\nc.ts\n#EXT-X-ENDLIST\n',
           );
         } else {
-          request.response.contentLength = 22 * chunk.length;
-          for (var index = 0; index < 22; index++) {
-            request.response.add(chunk);
-          }
+          request.response.contentLength = chunk.length;
+          request.response.add(chunk);
         }
         await request.response.close();
       });
@@ -209,7 +207,7 @@ void main() {
         expect(result.fileName, 'movie.ts');
         expect(
           await File('${directory.path}/movie.ts').length(),
-          66 * 1024 * 1024,
+          3 * chunk.length,
         );
         expect(await File('${directory.path}/movie.mp4').exists(), isFalse);
       } finally {
@@ -221,19 +219,25 @@ void main() {
   );
 
   test(
-    'large local TS fails before reading into memory and preserves input',
+    'oversized PES preserves input and removes temporary spool files',
     () async {
       final source = File('${directory.path}/large.ts');
-      final file = await source.open(mode: FileMode.write);
-      await file.truncate(maxDartTsRemuxBytes + 1);
-      await file.close();
+      final content = oversizedPesTransportStream();
+      await source.writeAsBytes(content);
       final output = File('${directory.path}/large.mp4');
       await expectLater(
         remuxTsFileToFragmentedMp4(sourceTs: source, outputMp4: output),
-        throwsA(isA<FormatException>()),
+        throwsA(isA<TsRemuxLimit>()),
       );
-      expect(await source.length(), maxDartTsRemuxBytes + 1);
+      expect(await source.length(), content.length);
       expect(await output.exists(), isFalse);
+      expect(
+        await directory
+            .list()
+            .where((entry) => entry.path.contains('.fluxdown-remux-'))
+            .isEmpty,
+        isTrue,
+      );
       await expectLater(
         remuxTsFileToFragmentedMp4(
           sourceTs: source,

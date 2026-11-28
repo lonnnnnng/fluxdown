@@ -89,6 +89,7 @@ flowchart TD
 - Windows 默认路径：优先使用 `%APPDATA%/FluxDown/queue.json`，再退回用户目录下的 `AppData/Roaming/FluxDown/queue.json`。
 - Linux / 其他 Unix 默认路径：`$XDG_DATA_HOME/fluxdown/queue.json`，未设置时使用 `~/.local/share/fluxdown/queue.json`，再退回当前目录。
 - 写入方式：先写临时文件，再原子替换目标文件。
+- 读取每次核对实际 JSON 字节；完全一致时跨 `TaskStore` 实例复用已验证快照和 ID 索引，`get` 只复制命中任务。最多缓存 4 份队列、16 MiB 原始 JSON（不是总堆上限）；超过预算仍正常读取。外部等长同 mtime 修改、损坏、删除和旧路径回退不会被缓存隐藏；写操作仍在跨进程锁内读取最新字节。
 - 新增重复 ID 或读取包含重复 ID 的队列时明确报错。快照 upsert 使用版本与时间双重检查，批量接口一次完成锁内读改写；暂停/继续和路径迁移也在同一锁内检查并变更。
 - 进程内互斥与跨进程文件锁：`queue.json.lock` 保护完整的读改写，避免多个 CLI 的进度、新建、暂停和删除覆盖彼此；旁路锁文件长期保留，文件句柄关闭时释放系统锁，不随队列原子替换而失效。系统锁通过阻塞线程池获取。
 - CLI 可通过 `--store /path/to/queue.json` 覆盖默认路径。
@@ -175,7 +176,7 @@ Tauri commands 包括：
 
 列表查询保持一个在途请求，操作代次阻止旧结果回滚；普通定时轮询复用该请求，不无限续订慢查询。隐藏窗口时降为五秒刷新并保留完成通知，重新显示立即刷新。
 
-`list_downloads_delta` 保留原有旧任务恢复/路径迁移，从实际存储读取快照后，以完整任务内容指纹生成 changed/removed/order 和游标。后端只缓存最新指纹与顺序，过期或缺失游标返回全量。前端 `queueSnapshot.ts` 独立维护已确认快照，变化项替换、未变项保留对象身份，无变化不替换数组；乐观操作使游标失效，避免把临时 UI 状态当成后端事实。旧后端/浏览器夹具仍可回退 `list_downloads`。目前磁盘 JSON 仍全量读取解析，本优化减少 IPC 与前端更新开销，不声称已消除存储层 O(N) 读取。
+`list_downloads_delta` 保留原有旧任务恢复/路径迁移，从实际存储读取快照后，以完整任务内容指纹生成 changed/removed/order 和游标。后端缓存最新指纹与顺序，过期或缺失游标返回全量。前端 `queueSnapshot.ts` 独立维护已确认快照，变化项替换、未变项保留对象身份，无变化不替换数组；乐观操作使游标失效，避免把临时 UI 状态当成后端事实。旧后端/浏览器夹具仍可回退 `list_downloads`。存储内容未变时已复用解析结果，但磁盘字节读取、列表复制和桌面完整任务指纹仍是 O(N)，不能把热读取基准当成整个界面刷新延迟。
 
 `VirtualTaskList.tsx` 使用固定版本 TanStack Virtual 动态测量行高，只挂载可见区、overscan 和菜单/焦点锚点。名称继续完整换行，容器宽度变化后重测；筛选/搜索切换重置滚动位置。保留方向键、Home/End、Tab 跨行导航，卸载时取消长按计时器。统计/搜索仍基于完整队列，不受已挂载行数影响。验证见 [大队列优化报告](desktop-queue-optimization-20261129.md)。
 
@@ -212,7 +213,7 @@ FFI 保留同步 `queueRun` 兼容旧测试，同时提供非阻塞单任务/队
 
 Dart HTTP 回退使用来源/最终地址摘要、If-Range、严格 206 与前缀摘要；416 总是重新取完整响应。检查点不保存明文凭据。FTP/SFTP 回退尚无可信断点记录，因此从零写入临时文件，完成后发布；Rust 路径继续支持验证过的续传。Dart HLS 回退对加密 MAP、多 MAP、外置音轨明确报错。队列加载失败显示保留原数据的错误页和重试入口，不持续转圈。
 
-Unix 上 Dart/Rust 共用 flock 输出锁；归属使用凭据注入前的来源，HLS 平台收尾和 Dart SMB 也必须持锁发布。iOS Dart TS 转封装放在可取消 isolate，当前整片解析限制 64 MiB 输入，超限保留 TS 与待收尾状态；Android 原生流式封装不受此限制。详见 [后续修复说明](reliability-followup-20261129.md)。
+Unix 上 Dart/Rust 共用 flock 输出锁；归属使用凭据注入前的来源，HLS 平台收尾和 Dart SMB 也必须持锁发布。Dart TS 转封装运行于独立 isolate，48 KiB 分块读取，载荷写入磁盘，2048 条样本索引分批排序并两路归并，64 KiB 拷贝写出 MP4；不再限制整片输入为 64 MiB。PES 累计缓冲上限 8 MiB、媒体 PID 最多 8 个，并限制 NAL 数量及 SPS/PPS 大小，异常时不发布 MP4。取消通过 isolate 消息传播，解析/归并/输出定期让出事件循环；关闭句柄并退出后父线程清理独立临时目录。此路径仍只支持既有 H.264/AAC 语义，未新增多音轨、时间戳回绕或 discontinuity 修正。临时磁盘需要容纳样本载荷与成品，降低内存会增加磁盘 I/O。Android 正式收尾仍优先原生 MediaMuxer；iOS/主机 Dart 路径和 Android Dart 回退受益。实现及验证见 [队列与媒体优化](queue-media-optimization-20261129.md)。
 
 ## 数据流
 

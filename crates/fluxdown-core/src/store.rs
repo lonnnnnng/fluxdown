@@ -1,11 +1,11 @@
 use crate::{DownloadRequest, DownloadState, DownloadTask};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::Write;
 #[cfg(target_os = "android")]
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 use thiserror::Error;
@@ -13,6 +13,16 @@ use tokio::fs;
 use tokio::sync::Mutex;
 
 static TASK_STORE_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static STORE_READ_CACHE: LazyLock<Mutex<VecDeque<(PathBuf, Arc<StoreSnapshot>)>>> =
+    LazyLock::new(|| Mutex::new(VecDeque::new()));
+const MAX_CACHED_STORES: usize = 4;
+const MAX_CACHED_JSON_BYTES: usize = 16 * 1024 * 1024;
+
+struct StoreSnapshot {
+    bytes: Vec<u8>,
+    file: TaskStoreFile,
+    indices: HashMap<String, usize>,
+}
 
 /// 当前 Rust canonical 队列文件格式版本；v1 只缺少 tombstone 字段，仍兼容读取。
 pub const TASK_STORE_SCHEMA_VERSION: u32 = 2;
@@ -71,7 +81,7 @@ impl TaskStore {
 
     pub async fn list(&self) -> Result<Vec<DownloadTask>, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
-        Ok(self.read_file().await?.tasks)
+        Ok(self.read_snapshot().await?.file.tasks.clone())
     }
 
     pub async fn enqueue(&self, request: DownloadRequest) -> Result<DownloadTask, TaskStoreError> {
@@ -424,11 +434,11 @@ impl TaskStore {
 
     pub async fn get(&self, id: &str) -> Result<DownloadTask, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
-        self.read_file()
-            .await?
-            .tasks
-            .into_iter()
-            .find(|task| task.id == id)
+        let snapshot = self.read_snapshot().await?;
+        snapshot
+            .indices
+            .get(id)
+            .map(|index| snapshot.file.tasks[*index].clone())
             .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
     }
 
@@ -449,11 +459,12 @@ impl TaskStore {
     ) -> Result<Vec<DownloadTask>, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
-        let mut file = self.read_file().await?;
+        let snapshot = self.read_snapshot().await?;
+        let mut file = None;
         let now = now_ms();
         let mut recovered = Vec::new();
 
-        for task in &mut file.tasks {
+        for (index, task) in snapshot.file.tasks.iter().enumerate() {
             if task.state != DownloadState::Running {
                 continue;
             }
@@ -469,11 +480,13 @@ impl TaskStore {
                 continue;
             };
 
-            task.pause_after_interruption();
-            recovered.push(task.clone());
+            // 作者: long。普通刷新没有中断任务时只读共享快照，确认需要恢复后才复制整个队列。
+            let file = file.get_or_insert_with(|| snapshot.file.clone());
+            file.tasks[index].pause_after_interruption();
+            recovered.push(file.tasks[index].clone());
         }
 
-        if !recovered.is_empty() {
+        if let Some(file) = file {
             self.write_file(&file).await?;
         }
 
@@ -510,13 +523,21 @@ impl TaskStore {
     }
 
     async fn read_file(&self) -> Result<TaskStoreFile, TaskStoreError> {
+        Ok(self.read_snapshot().await?.file.clone())
+    }
+
+    async fn read_snapshot(&self) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
         if !self.path.exists() {
             if let Some(legacy_path) = legacy_default_store_path_for(&self.path)
                 && legacy_path.exists()
             {
                 return read_store_file(&legacy_path).await;
             }
-            return Ok(TaskStoreFile::default());
+            return Ok(Arc::new(StoreSnapshot {
+                bytes: Vec::new(),
+                file: TaskStoreFile::default(),
+                indices: HashMap::new(),
+            }));
         }
 
         read_store_file(&self.path).await
@@ -607,13 +628,24 @@ pub fn default_store_path() -> PathBuf {
     )
 }
 
-async fn read_store_file(path: &Path) -> Result<TaskStoreFile, TaskStoreError> {
+async fn read_store_file(path: &Path) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
     let bytes = fs::read(path).await?;
+    // 作者: long。mtime 和长度相同也可能是外部覆盖；每次核对实际字节，损坏/读取失败不能回退旧快照。
+    // 缓存跨 TaskStore 实例复用，但限制队列数量和原始 JSON 总量，避免长期保留临时队列。
+    let mut cache = STORE_READ_CACHE.lock().await;
+    if let Some(index) = cache.iter().position(|(key, _)| key == path) {
+        let entry = cache.remove(index).expect("cache index exists");
+        if entry.1.bytes == bytes {
+            let snapshot = Arc::clone(&entry.1);
+            cache.push_back(entry);
+            return Ok(snapshot);
+        }
+    }
     // 作者: long。不存在的队列才是首次启动；已有空文件属于损坏，不能默默覆盖成新队列。
     let mut file: TaskStoreFile = serde_json::from_slice(&bytes)?;
-    let mut ids = std::collections::HashSet::new();
-    for task in &file.tasks {
-        if !ids.insert(&task.id) {
+    let mut indices = HashMap::with_capacity(file.tasks.len());
+    for (index, task) in file.tasks.iter().enumerate() {
+        if indices.insert(task.id.clone(), index).is_some() {
             return Err(TaskStoreError::DuplicateId(task.id.clone()));
         }
     }
@@ -628,7 +660,25 @@ async fn read_store_file(path: &Path) -> Result<TaskStoreFile, TaskStoreError> {
     if file.schema_version == 0 {
         file.schema_version = TASK_STORE_SCHEMA_VERSION;
     }
-    Ok(file)
+    let snapshot = Arc::new(StoreSnapshot {
+        bytes,
+        file,
+        indices,
+    });
+    if snapshot.bytes.len() <= MAX_CACHED_JSON_BYTES {
+        let mut retained_bytes = cache
+            .iter()
+            .map(|(_, entry)| entry.bytes.len())
+            .sum::<usize>();
+        while cache.len() >= MAX_CACHED_STORES
+            || retained_bytes + snapshot.bytes.len() > MAX_CACHED_JSON_BYTES
+        {
+            let (_, evicted) = cache.pop_front().expect("cache exceeds capacity");
+            retained_bytes -= evicted.bytes.len();
+        }
+        cache.push_back((path.to_path_buf(), Arc::clone(&snapshot)));
+    }
+    Ok(snapshot)
 }
 
 fn default_store_path_from_env(
@@ -724,6 +774,109 @@ mod tests {
     use super::*;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     use std::ffi::OsString;
+
+    #[tokio::test]
+    async fn cached_reads_observe_same_size_same_mtime_edits_and_atomic_replacement() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let store = TaskStore::new(&path);
+        let task = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/old",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        store.get(&task.id).await.unwrap();
+        let before = std::fs::metadata(&path).unwrap();
+        let old = std::fs::read_to_string(&path).unwrap();
+        let edited = old.replace("example.test/old", "example.test/new");
+        assert_eq!(old.len(), edited.len());
+        std::fs::write(&path, &edited).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        assert!(
+            TaskStore::new(&path)
+                .get(&task.id)
+                .await
+                .unwrap()
+                .source
+                .ends_with("/new")
+        );
+        persist_atomically(&path, old.as_bytes()).unwrap();
+        assert!(store.get(&task.id).await.unwrap().source.ends_with("/old"));
+    }
+
+    #[tokio::test]
+    async fn hot_cache_never_masks_corruption_deletion_or_future_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let store = TaskStore::new(&path);
+        let task = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/file",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        let valid = std::fs::read(&path).unwrap();
+        for invalid in ["", "{", r#"{"schema_version":99,"tasks":[]}"#] {
+            store.get(&task.id).await.unwrap();
+            std::fs::write(&path, invalid).unwrap();
+            assert!(store.get(&task.id).await.is_err());
+            assert!(
+                store
+                    .set_state(&task.id, DownloadState::Paused)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
+            std::fs::write(&path, &valid).unwrap();
+        }
+        store.list().await.unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.list().await.unwrap().is_empty());
+        std::fs::write(&path, valid).unwrap();
+        assert_eq!(store.get(&task.id).await.unwrap().id, task.id);
+        let duplicate = serde_json::json!({"tasks":[task.clone(), task]});
+        std::fs::write(&path, serde_json::to_vec(&duplicate).unwrap()).unwrap();
+        assert!(matches!(
+            store.list().await,
+            Err(TaskStoreError::DuplicateId(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn cached_mutations_preserve_updates_from_another_instance() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let first = TaskStore::new(&path);
+        let second = TaskStore::new(&path);
+        let a = first
+            .enqueue(DownloadRequest::new("https://example.test/a", temp.path()))
+            .await
+            .unwrap();
+        first.list().await.unwrap();
+        let b = second
+            .enqueue(DownloadRequest::new("https://example.test/b", temp.path()))
+            .await
+            .unwrap();
+        first.set_state(&a.id, DownloadState::Paused).await.unwrap();
+        assert_eq!(
+            second.get(&a.id).await.unwrap().state,
+            DownloadState::Paused
+        );
+        assert_eq!(first.get(&b.id).await.unwrap().state, DownloadState::Queued);
+        second.remove(&a.id).await.unwrap();
+        assert!(matches!(
+            first.get(&a.id).await,
+            Err(TaskStoreError::NotFound(_))
+        ));
+    }
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     static STORE_ENV_LOCK: LazyLock<tokio::sync::Mutex<()>> =
