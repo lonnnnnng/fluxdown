@@ -1,6 +1,7 @@
-import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdown_mobile/main.dart' as app;
+import 'package:fluxdown_mobile/src/app_theme.dart';
 import 'package:integration_test/integration_test.dart';
 
 void main() {
@@ -36,6 +37,52 @@ void main() {
     await tester.pump(const Duration(milliseconds: 500));
 
     expect(find.byKey(const ValueKey('settings-page-title')), findsOneWidget);
+    final title = find.byKey(const ValueKey('settings-page-title'));
+    final titlePosition = tester.getTopLeft(title);
+    final originalTheme = await loadMobileThemeMode();
+    try {
+      for (final mode in [ThemeMode.dark, ThemeMode.light, ThemeMode.system]) {
+        await tester.tap(find.byKey(const ValueKey('settings-theme-mode')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(ValueKey('settings-theme-${mode.name}')));
+        await tester.pumpAndSettle();
+        expect(await loadMobileThemeMode(), mode);
+        final expectedBrightness = switch (mode) {
+          ThemeMode.dark => Brightness.dark,
+          ThemeMode.light => Brightness.light,
+          ThemeMode.system => tester.platformDispatcher.platformBrightness,
+        };
+        expect(Theme.of(tester.element(title)).brightness, expectedBrightness);
+        expect(tester.getTopLeft(title), titlePosition);
+      }
+    } finally {
+      await tester.tap(find.byKey(const ValueKey('settings-theme-mode')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(ValueKey('settings-theme-${originalTheme.name}')),
+      );
+      await tester.pumpAndSettle();
+    }
+    await tester.drag(
+      find.byKey(const ValueKey('settings-content-scroll')),
+      const Offset(0, -600),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(title), titlePosition);
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('settings-content-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(scrollable.position.pixels, greaterThan(0));
+    await tester.drag(
+      find.byKey(const ValueKey('settings-content-scroll')),
+      const Offset(0, 900),
+    );
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('settings-storage-stats')),
       findsOneWidget,

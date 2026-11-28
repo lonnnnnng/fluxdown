@@ -1,5 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+const _themeModePreferenceKey = 'fluxdown.themeMode';
+
+Future<ThemeMode> loadMobileThemeMode() async {
+  try {
+    final preferences = await SharedPreferences.getInstance();
+    return switch (preferences.getString(_themeModePreferenceKey)) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+  } catch (_) {
+    // 作者: long。外观偏好读取失败不能阻止启动，未设置或旧值均跟随系统。
+    return ThemeMode.system;
+  }
+}
+
+Future<void> saveMobileThemeMode(ThemeMode mode) async {
+  final preferences = await SharedPreferences.getInstance();
+  if (!await preferences.setString(_themeModePreferenceKey, mode.name)) {
+    throw StateError('Theme preference could not be saved');
+  }
+}
 
 // 作者: long
 // 两种明暗模式共用语义层级；保持常规字重，用字号与表面色差区分信息，避免浅色硬编码侵入深色弹层。

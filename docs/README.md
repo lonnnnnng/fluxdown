@@ -20,6 +20,8 @@
 - [macOS `1.0.26` GUI 回归结果（历史证据）](artifacts/macos-desktop-gui-protocol-e2e-20260927.json)：`.app` 前台协议回归及 SHA-256 结果。
 - [跨平台协议测试资源清单](protocol-test-resources.md)：保留公网小资源、动态实验室地址、复跑方式和跨端复用边界。
 - [构建与发布](build-release.md)：本地构建命令、CI 作业、发布产物、签名配置和版本发布流程。
+- [1.0.28 发行说明](releases/1.0.28.md)：下载可靠性、16 KB 对齐、FlClash 风格界面、主题切换及验证边界。
+- [Android / macOS 定向运行验收](android-macos-runtime-review-20261128.md)：主线修复后的真实下载、暂停恢复、迁移和 P2P 选择证据。
 - [1.0.27 发行说明](releases/1.0.27.md)：移动端输入校验、启动恢复、iOS Simulator UI smoke 和 Torrent/Magnet 详情指标修复。
 - [1.0.28-alpha.1 移动端 Alpha 发行说明](releases/1.0.28-alpha.1.md)：将 Torrent/Magnet metadata 获取和文件选择迁移到 Rust FFI，仅发布 Android arm64-v8a。
 - [1.0.20 发行说明](releases/1.0.20.md)：修复 iOS simulator 的 libtorrent 静态库、Swift 编译和 CocoaPods 编码问题。
@@ -46,18 +48,18 @@ FluxDown 是一个跨平台下载器工作区：
 - 共享核心：Rust core crate 提供协议检测、任务模型、任务存储、队列运行器和桌面下载执行能力。
 - 移动 FFI：协议识别和 Torrent/Magnet metadata 预览统一复用 Rust；native metadata 不可用或失败时直接阻止新建 Torrent/Magnet 任务。native 库可用时 HTTP/HTTPS/WebDAV(S)/HLS 和完成 metadata 选择的 Torrent/Magnet 优先由 Rust 队列执行，SFTP 私钥和 ed2k 仍由 Dart/移动原生适配器执行。
 
-当前源码版本号为 `1.0.28-alpha.1`，本次是只发布移动端的 Alpha 版本；桌面稳定发布仍为 `1.0.27`。公开稳定版 Assets 策略保持不变，移动端 Alpha 只上传 Android arm64-v8a APK，内部调试、商店和 iOS 验证产物仍保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
+当前版本为 `1.0.28`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
 
 ## 当前版本重点
 
 - GitHub 默认 README 已切换为中文，英文入口保留为 `README.en.md`。
 - 桌面端已重构为紧凑的传输控制台：下载列表和设置保持两页结构，统一使用状态侧栏、指标栏、任务表格和 Lucide 图标；任务行支持点击开始/暂停，右键、长按和三点菜单打开操作面板。
-- README 已引用 `img/v1.0.17/` 下 Windows、macOS、Android 三端的下载列表、新建任务和设置截图；截图用于展示界面，不替代真实协议下载验收。
+- README 引用 2026-11-28 的 macOS、Android 主线界面截图；截图用于展示界面，不替代真实协议下载验收。版本变更只放独立发行说明和 Release 页面。
 - Android 队列页显示任务状态、开始/结束时间、总耗时、已下载/总大小、实时速度和平均速度。
 - 新建任务支持下载链接输入、自动识别、自动命名、另存文件名和保存位置选择；移动端扫码与剪切板入口已接回弹框标题栏。
 - 桌面/CLI 与移动端均有可选 SHA-256 文件校验；桌面还提供 ETA、每任务限速、HLS 清晰度选择、分片缓存恢复和 TS 直出，后者不能视为已在移动 UI 同步。
 - 桌面 `1.0.12`/`1.0.14` 已加入更新检查/安装包下载、窗口尺寸恢复、托盘/关窗驻留、单实例、通知和可选剪贴板监听。
-- 设置页提供下载保存位置、并发下载数、下载线程数、自动重试数和最大下载网速。
+- 设置页提供下载保存位置、并发下载数、下载线程数、自动重试数和最大下载网速；移动端增加深色/浅色/跟随系统主题，顶部标题固定。
 - 下载执行逻辑接入并发排队、线程数、失败重试和可选限速配置。
 - Torrent/Magnet 在获取 metadata 后使用真实文件名；移动端支持多文件选择和文件夹详情，桌面 CLI/Tauri command 支持按文件编号选择。桌面详情已有 tracker/peer/会话速率；运行时分文件进度 UI 与轮询竞态修复纳入 `1.0.16`。
 - CLI JSON 输出、命令错误、桌面属性页和任务错误展示会脱敏 URL 用户名和密码；桌面/CLI 可用系统凭据库引用避免新任务把密码写入队列，Android/iOS 设置页也可通过 Keystore/Keychain 保存并选择凭据引用。移动端密码引用通过 Rust FFI 或 Dart 运行时临时使用，旧 URL 凭据仍保留用于下载和复制。

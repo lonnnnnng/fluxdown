@@ -437,6 +437,7 @@ void main() {
     int? threads;
     int? retries;
     int? speed;
+    ThemeMode? themeMode;
     final output = TextEditingController(text: '/downloads');
     addTearDown(output.dispose);
 
@@ -452,6 +453,7 @@ void main() {
             speedLimitKbps: 0,
             outputFolderListenable: output,
             onLanguageChanged: (_) {},
+            onThemeModeChanged: (value) => themeMode = value,
             onConcurrencyChanged: (value) => concurrency = value,
             onDownloadThreadCountChanged: (value) => threads = value,
             onRetryAttemptsChanged: (value) => retries = value,
@@ -465,6 +467,25 @@ void main() {
       ),
     );
 
+    final themeMenu = find.byKey(const ValueKey('settings-theme-mode'));
+    for (final mode in [ThemeMode.dark, ThemeMode.light, ThemeMode.system]) {
+      await tester.tap(themeMenu);
+      await tester.pumpAndSettle();
+      expect(
+        tester
+            .widget<CheckedPopupMenuItem<ThemeMode>>(
+              find.byKey(const ValueKey('settings-theme-system')),
+            )
+            .checked,
+        isTrue,
+      );
+      await tester.tap(find.byKey(ValueKey('settings-theme-${mode.name}')));
+      await tester.pumpAndSettle();
+      expect(themeMode, mode);
+    }
+    await tester.ensureVisible(
+      find.byKey(const ValueKey('settings-speed-limit')),
+    );
     final fields = find.byType(TextField);
     expect(fields, findsNWidgets(4));
     await tester.enterText(fields.at(0), '3');
@@ -484,6 +505,22 @@ void main() {
     expect(find.text('协议能力'), findsNothing);
     final settingsTitle = find.byKey(const ValueKey('settings-page-title'));
     expect(tester.widget<Text>(settingsTitle).style?.fontSize, 24);
+    final titlePosition = tester.getTopLeft(settingsTitle);
+    await tester.drag(
+      find.byKey(const ValueKey('settings-content-scroll')),
+      const Offset(0, -800),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(settingsTitle), titlePosition);
+    final scrollable = tester.state<ScrollableState>(
+      find
+          .descendant(
+            of: find.byKey(const ValueKey('settings-content-scroll')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    expect(scrollable.position.pixels, greaterThan(0));
     await tester.drag(find.byType(ListView).first, const Offset(0, 800));
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(settingsTitle).dy, 20);

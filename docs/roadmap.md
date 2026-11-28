@@ -1,6 +1,6 @@
 # 路线图
 
-核对日期：2026-11-28。源码基线：`main`，包含尚未发布的共享 Rust 稳定性回迁；版本仍为 [`1.0.28-alpha.1`](releases/1.0.28-alpha.1.md)，桌面稳定版为 `1.0.27`。Kotlin 重写版已独立为 [KDown](https://github.com/lonnnnnng/KDown)，不再计入本仓库的移动端完成度。下方历史验收表保留 2026-09 的版本和环境边界，本轮结果见 [回迁记录](rust-backport-20261128.md)。
+核对日期：2026-11-28。源码基线：`main`，当前正式发行目标为 [`1.0.28`](releases/1.0.28.md)，包含共享 Rust 稳定性回迁、Flutter 衔接和界面更新。Kotlin 重写版已独立为 [KDown](https://github.com/lonnnnnng/KDown)，不再计入本仓库的移动端完成度。下方历史验收表保留原版本和环境边界，本轮结果见 [回迁记录](rust-backport-20261128.md) 与 [运行验收报告](android-macos-runtime-review-20261128.md)。
 
 ## 主线恢复与后续收尾
 
@@ -13,7 +13,8 @@
 - Android 16 KB 对齐修复已完成：唯一不对齐的 libtorrent 使用同版本源码重新链接；Debug/Release APK 和 AAB 检查通过，红米普通启动无警告，libtorrent 种子/磁力文件选择、暂停恢复和哈希回归通过，见 [修复报告](android-16kb-verification-20261128.md)。
 - 后续验收：补充 16 KB 内核设备运行、全协议 Release、大媒体/多编码 HLS、iOS 本地封装和长期后台测试。本轮红米是 4 KB 内核，不能替代 16 KB 运行证据。
 - UI/UX 已统一为 FlClash 风格的中性表面、蓝色操作和浅深色主题，移动端悬浮 Dock、新建面板与桌面导航已重设计；截图及验证边界见 [UI 记录](ui-flclash-20261128.md)。
-- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；Rust 回迁、Flutter 接入、Android 16 KB 与 UI 修复已纳入主线源码，尚未发布。
+- 移动端设置补齐深色/浅色/跟随系统选择与启动恢复；设置标题固定。27 项相关测试、静态检查和红米界面测试通过，普通入口验证重启记忆和滚动效果。
+- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；Rust 回迁、Flutter 接入、Android 16 KB 与 UI 修复纳入 `1.0.28` 发行范围。
 
 状态口径：**已实现**表示有实际代码和入口；**部分实现**表示仍有端侧差异或功能缺口；**待验证**表示缺少目标版本、目标设备的运行证据；**规划**表示尚未交付。构建成功、模拟数据 UI 测试、历史真机通过不能互相替代。
 
@@ -61,7 +62,7 @@
 
 ## 验证进度
 
-当前发行流水线 [34223531407](https://github.com/lonnnnnng/fluxdown/actions/runs/34223531407) 的 10 个作业已通过，正式 11 个附件已回下载校验。详细命令、环境与报告见 [下载验证状态](download-verification.md)，下表不把旧版结果升级为当前版本全量通过。
+历史发行流水线 [34223531407](https://github.com/lonnnnnng/fluxdown/actions/runs/34223531407) 曾完成 10 个作业与当时的 11 个附件校验，不代表 `1.0.28` 的构建或运行结果。详细命令、环境与报告见 [下载验证状态](download-verification.md)，下表不把旧版结果升级为当前版本全量通过。
 
 | 平台 | 当前源码与既有证据 | 历史运行证据 | 仍待补验 |
 | --- | --- | --- | --- |

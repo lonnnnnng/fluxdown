@@ -42,7 +42,9 @@ Future<void> main() async {
     return;
   }
 
-  runApp(const FluxDownMobileApp());
+  // 作者: long。首帧前恢复主题，避免深色偏好在启动时先闪现浅色页面。
+  final themeMode = await loadMobileThemeMode();
+  runApp(FluxDownMobileApp(initialThemeMode: themeMode));
 }
 
 Future<void> _runProtocolE2eAndExit() async {
@@ -183,6 +185,16 @@ class AppStrings {
   String get languageLabel => language == AppLanguage.zh ? '语言' : 'Language';
   String get chinese => '中文';
   String get english => 'English';
+  String get appearance => language == AppLanguage.zh ? '外观' : 'Appearance';
+  String get themeSetting => language == AppLanguage.zh ? '主题' : 'Theme';
+  String themeModeLabel(ThemeMode mode) => switch (mode) {
+    ThemeMode.dark => language == AppLanguage.zh ? '深色' : 'Dark',
+    ThemeMode.light => language == AppLanguage.zh ? '浅色' : 'Light',
+    ThemeMode.system => language == AppLanguage.zh ? '跟随系统' : 'System',
+  };
+  String get themeSaveFailed => language == AppLanguage.zh
+      ? '主题设置未能保存，请重试。'
+      : 'Could not save the theme. Please try again.';
   String get planned => language == AppLanguage.zh ? '规划中' : 'Planned';
   String get tabNew => language == AppLanguage.zh ? '新建' : 'New';
   String get tabQueue => language == AppLanguage.zh ? '任务' : 'Tasks';
@@ -664,7 +676,12 @@ bool supportsMobileCredentialProtocol(String protocol) {
 }
 
 class FluxDownMobileApp extends StatefulWidget {
-  const FluxDownMobileApp({super.key});
+  const FluxDownMobileApp({
+    this.initialThemeMode = ThemeMode.system,
+    super.key,
+  });
+
+  final ThemeMode initialThemeMode;
 
   @override
   State<FluxDownMobileApp> createState() => _FluxDownMobileAppState();
@@ -672,6 +689,14 @@ class FluxDownMobileApp extends StatefulWidget {
 
 class _FluxDownMobileAppState extends State<FluxDownMobileApp> {
   var language = AppLanguage.zh;
+  late ThemeMode themeMode = widget.initialThemeMode;
+
+  Future<void> _changeThemeMode(ThemeMode value) async {
+    // 作者: long。保存成功才切换，重建主题时保留原有下载控制器和当前页面。
+    await saveMobileThemeMode(value);
+    if (!mounted) return;
+    setState(() => themeMode = value);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -685,7 +710,7 @@ class _FluxDownMobileAppState extends State<FluxDownMobileApp> {
           : const Locale('en'),
       theme: fluxDownTheme(Brightness.light),
       darkTheme: fluxDownTheme(Brightness.dark),
-      themeMode: ThemeMode.system,
+      themeMode: themeMode,
       builder: (context, child) {
         final dark = Theme.of(context).brightness == Brightness.dark;
         return AnnotatedRegion<SystemUiOverlayStyle>(
@@ -705,6 +730,8 @@ class _FluxDownMobileAppState extends State<FluxDownMobileApp> {
       home: DownloadHome(
         strings: strings,
         language: language,
+        themeMode: themeMode,
+        onThemeModeChanged: _changeThemeMode,
         onLanguageChanged: (value) {
           setState(() {
             language = value;
@@ -720,12 +747,16 @@ class DownloadHome extends StatefulWidget {
     required this.strings,
     required this.language,
     required this.onLanguageChanged,
+    required this.themeMode,
+    required this.onThemeModeChanged,
     super.key,
   });
 
   final AppStrings strings;
   final AppLanguage language;
   final ValueChanged<AppLanguage> onLanguageChanged;
+  final ThemeMode themeMode;
+  final Future<void> Function(ThemeMode) onThemeModeChanged;
 
   @override
   State<DownloadHome> createState() => _DownloadHomeState();
@@ -1181,6 +1212,27 @@ class _DownloadHomeState extends State<DownloadHome>
     _scheduleQueue();
   }
 
+  Future<void> setThemeMode(ThemeMode value) async {
+    try {
+      await widget.onThemeModeChanged(value);
+    } catch (_) {
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(strings.themeSetting),
+          content: Text(strings.themeSaveFailed),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(),
+              child: Text(strings.confirm),
+            ),
+          ],
+        ),
+      );
+    }
+  }
+
   Future<void> setDownloadThreadCount(int value) async {
     final normalized = clampDownloadThreadCount(value);
     setState(() {
@@ -1518,6 +1570,8 @@ class _DownloadHomeState extends State<DownloadHome>
     final settingsView = SettingsView(
       strings: strings,
       language: widget.language,
+      themeMode: widget.themeMode,
+      onThemeModeChanged: setThemeMode,
       queueConcurrency: queueConcurrency,
       downloadThreadCount: downloadThreadCount,
       retryAttempts: retryAttempts,
@@ -3243,6 +3297,8 @@ class SettingsView extends StatelessWidget {
   const SettingsView({
     required this.strings,
     required this.language,
+    this.themeMode = ThemeMode.system,
+    this.onThemeModeChanged,
     required this.queueConcurrency,
     required this.downloadThreadCount,
     required this.retryAttempts,
@@ -3271,6 +3327,8 @@ class SettingsView extends StatelessWidget {
 
   final AppStrings strings;
   final AppLanguage language;
+  final ThemeMode themeMode;
+  final ValueChanged<ThemeMode>? onThemeModeChanged;
   final int queueConcurrency;
   final int downloadThreadCount;
   final int retryAttempts;
@@ -3299,180 +3357,225 @@ class SettingsView extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
 
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(20, 20, 20, 136),
+    // 作者: long。标题属于固定页面导航，只有设置项滚动，避免长列表滑动后丢失页面标识。
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          strings.settings,
-          key: const ValueKey('settings-page-title'),
-          style: textTheme.titleLarge?.copyWith(
-            fontSize: 24,
-            height: 1.25,
-            fontWeight: FontWeight.w400,
+        Padding(
+          padding: const EdgeInsets.all(20),
+          child: Text(
+            strings.settings,
+            key: const ValueKey('settings-page-title'),
+            style: textTheme.titleLarge?.copyWith(
+              fontSize: 24,
+              height: 1.25,
+              fontWeight: FontWeight.w400,
+            ),
           ),
         ),
-        const SizedBox(height: 20),
-        _SettingsGroupLabel(
-          title: language == AppLanguage.zh ? '存储' : 'Storage',
-        ),
-        SettingsGroupCard(
-          children: [
-            ValueListenableBuilder<TextEditingValue>(
-              valueListenable: outputFolderListenable,
-              builder: (context, value, _) {
-                return SettingsCompactRow(
-                  icon: Icons.folder_outlined,
-                  title: strings.outputFolder,
-                  subtitle: value.text,
-                  trailing: IconButton(
-                    tooltip: strings.chooseFolder,
-                    onPressed: onPickOutputFolder,
-                    icon: const Icon(
-                      Icons.drive_folder_upload_outlined,
-                      size: 20,
-                    ),
-                    constraints: const BoxConstraints.tightFor(
-                      width: 44,
-                      height: 44,
-                    ),
-                    padding: EdgeInsets.zero,
-                  ),
-                );
-              },
-            ),
-            ValueListenableBuilder<TextEditingValue>(
-              valueListenable: outputFolderListenable,
-              builder: (context, value, _) => StorageStatsPanel(
-                key: const ValueKey('settings-storage-stats'),
-                strings: strings,
-                stats: storageStats,
-                loading: storageLoading,
-                unavailable: storageUnavailable,
-              ),
-            ),
-          ],
-        ),
-        _SettingsGroupLabel(
-          title: language == AppLanguage.zh ? '下载' : 'Downloads',
-        ),
-        SettingsGroupCard(
-          children: [
-            SettingsNumberInput(
-              key: const ValueKey('settings-concurrency'),
-              icon: Icons.download_outlined,
-              title: strings.concurrencySetting,
-              subtitle: strings.concurrencySettingHint,
-              valueText: '$queueConcurrency',
-              hintText: '$defaultQueueConcurrency',
-              suffixText: language == AppLanguage.zh ? '个' : '',
-              onSubmitted: (value) {
-                final parsed = parseBoundedInteger(
-                  value,
-                  min: 1,
-                  max: maxQueueConcurrency,
-                );
-                if (parsed != null) onConcurrencyChanged(parsed);
-              },
-            ),
-            SettingsNumberInput(
-              key: const ValueKey('settings-thread-count'),
-              icon: Icons.settings_outlined,
-              title: strings.downloadThreadsSetting,
-              subtitle: strings.downloadThreadsHint,
-              valueText: '$downloadThreadCount',
-              hintText: '$defaultDownloadThreadCount',
-              suffixText: language == AppLanguage.zh ? '线程' : '',
-              onSubmitted: (value) {
-                final parsed = parseBoundedInteger(
-                  value,
-                  min: 1,
-                  max: maxDownloadThreadCount,
-                );
-                if (parsed != null) onDownloadThreadCountChanged(parsed);
-              },
-            ),
-            SettingsNumberInput(
-              key: const ValueKey('settings-retry-attempts'),
-              icon: Icons.restart_alt,
-              title: strings.retryAttemptsSetting,
-              subtitle: strings.retryAttemptsHint,
-              valueText: '$retryAttempts',
-              hintText: '$defaultRetryAttempts',
-              suffixText: language == AppLanguage.zh ? '次' : '',
-              onSubmitted: (value) {
-                final parsed = parseBoundedInteger(
-                  value,
-                  min: 0,
-                  max: maxRetryAttempts,
-                );
-                if (parsed != null) onRetryAttemptsChanged(parsed);
-              },
-            ),
-            SettingsNumberInput(
-              key: const ValueKey('settings-speed-limit'),
-              icon: Icons.speed_outlined,
-              title: strings.speedLimitSetting,
-              subtitle: strings.speedLimitHint,
-              valueText: speedLimitInputValue(speedLimitKbps),
-              hintText: language == AppLanguage.zh ? '不限速' : 'Unlimited',
-              suffixText: 'MB/s',
-              allowDecimal: true,
-              allowEmpty: true,
-              onSubmitted: (value) {
-                final parsed = parseSpeedLimitInputKbps(value);
-                if (parsed != null) onSpeedLimitChanged(parsed);
-              },
-            ),
-          ],
-        ),
-        _SettingsGroupLabel(
-          title: language == AppLanguage.zh ? '安全与应用' : 'Security & app',
-        ),
-        SettingsGroupCard(
-          children: [
-            if (onAddCredential != null)
-              MobileCredentialSettingsSection(
-                strings: strings,
-                references: credentialReferences,
-                onAdd: onAddCredential!,
-                onDelete: onDeleteCredential,
-              ),
-            if (onPickSftpKnownHosts != null)
-              MobileSftpHostKeySettingsSection(
-                strings: strings,
-                configured: sftpKnownHostsConfigured,
-                onPick: onPickSftpKnownHosts!,
-                onClear: onClearSftpKnownHosts,
-              ),
-            SettingsCompactRow(
-              icon: Icons.info_outline,
-              title: strings.currentVersion,
-              subtitle: 'v$currentVersion',
-              trailing: updateChecking
-                  ? const SizedBox(
-                      width: 44,
-                      height: 44,
-                      child: Center(
-                        child: SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
+        Expanded(
+          child: ListView(
+            key: const ValueKey('settings-content-scroll'),
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 136),
+            children: [
+              _SettingsGroupLabel(title: strings.appearance),
+              SettingsGroupCard(
+                children: [
+                  PopupMenuButton<ThemeMode>(
+                    key: const ValueKey('settings-theme-mode'),
+                    tooltip: strings.themeSetting,
+                    initialValue: themeMode,
+                    enabled: onThemeModeChanged != null,
+                    onSelected: onThemeModeChanged,
+                    position: PopupMenuPosition.under,
+                    itemBuilder: (context) => [
+                      for (final mode in [
+                        ThemeMode.dark,
+                        ThemeMode.light,
+                        ThemeMode.system,
+                      ])
+                        CheckedPopupMenuItem<ThemeMode>(
+                          key: ValueKey('settings-theme-${mode.name}'),
+                          value: mode,
+                          checked: themeMode == mode,
+                          child: Text(strings.themeModeLabel(mode)),
                         ),
-                      ),
-                    )
-                  : IconButton(
-                      key: const ValueKey('settings-check-updates'),
-                      tooltip: strings.checkForUpdates,
-                      onPressed: onCheckForUpdates,
-                      icon: const Icon(Icons.system_update_alt, size: 16),
-                      constraints: const BoxConstraints.tightFor(
-                        width: 44,
-                        height: 44,
-                      ),
-                      padding: EdgeInsets.zero,
+                    ],
+                    child: SettingsCompactRow(
+                      icon: Icons.brightness_6_outlined,
+                      title: strings.themeSetting,
+                      subtitle: strings.themeModeLabel(themeMode),
+                      trailing: const Icon(Icons.expand_more, size: 20),
                     ),
-            ),
-          ],
+                  ),
+                ],
+              ),
+              _SettingsGroupLabel(
+                title: language == AppLanguage.zh ? '存储' : 'Storage',
+              ),
+              SettingsGroupCard(
+                children: [
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: outputFolderListenable,
+                    builder: (context, value, _) {
+                      return SettingsCompactRow(
+                        icon: Icons.folder_outlined,
+                        title: strings.outputFolder,
+                        subtitle: value.text,
+                        trailing: IconButton(
+                          tooltip: strings.chooseFolder,
+                          onPressed: onPickOutputFolder,
+                          icon: const Icon(
+                            Icons.drive_folder_upload_outlined,
+                            size: 20,
+                          ),
+                          constraints: const BoxConstraints.tightFor(
+                            width: 44,
+                            height: 44,
+                          ),
+                          padding: EdgeInsets.zero,
+                        ),
+                      );
+                    },
+                  ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: outputFolderListenable,
+                    builder: (context, value, _) => StorageStatsPanel(
+                      key: const ValueKey('settings-storage-stats'),
+                      strings: strings,
+                      stats: storageStats,
+                      loading: storageLoading,
+                      unavailable: storageUnavailable,
+                    ),
+                  ),
+                ],
+              ),
+              _SettingsGroupLabel(
+                title: language == AppLanguage.zh ? '下载' : 'Downloads',
+              ),
+              SettingsGroupCard(
+                children: [
+                  SettingsNumberInput(
+                    key: const ValueKey('settings-concurrency'),
+                    icon: Icons.download_outlined,
+                    title: strings.concurrencySetting,
+                    subtitle: strings.concurrencySettingHint,
+                    valueText: '$queueConcurrency',
+                    hintText: '$defaultQueueConcurrency',
+                    suffixText: language == AppLanguage.zh ? '个' : '',
+                    onSubmitted: (value) {
+                      final parsed = parseBoundedInteger(
+                        value,
+                        min: 1,
+                        max: maxQueueConcurrency,
+                      );
+                      if (parsed != null) onConcurrencyChanged(parsed);
+                    },
+                  ),
+                  SettingsNumberInput(
+                    key: const ValueKey('settings-thread-count'),
+                    icon: Icons.settings_outlined,
+                    title: strings.downloadThreadsSetting,
+                    subtitle: strings.downloadThreadsHint,
+                    valueText: '$downloadThreadCount',
+                    hintText: '$defaultDownloadThreadCount',
+                    suffixText: language == AppLanguage.zh ? '线程' : '',
+                    onSubmitted: (value) {
+                      final parsed = parseBoundedInteger(
+                        value,
+                        min: 1,
+                        max: maxDownloadThreadCount,
+                      );
+                      if (parsed != null) onDownloadThreadCountChanged(parsed);
+                    },
+                  ),
+                  SettingsNumberInput(
+                    key: const ValueKey('settings-retry-attempts'),
+                    icon: Icons.restart_alt,
+                    title: strings.retryAttemptsSetting,
+                    subtitle: strings.retryAttemptsHint,
+                    valueText: '$retryAttempts',
+                    hintText: '$defaultRetryAttempts',
+                    suffixText: language == AppLanguage.zh ? '次' : '',
+                    onSubmitted: (value) {
+                      final parsed = parseBoundedInteger(
+                        value,
+                        min: 0,
+                        max: maxRetryAttempts,
+                      );
+                      if (parsed != null) onRetryAttemptsChanged(parsed);
+                    },
+                  ),
+                  SettingsNumberInput(
+                    key: const ValueKey('settings-speed-limit'),
+                    icon: Icons.speed_outlined,
+                    title: strings.speedLimitSetting,
+                    subtitle: strings.speedLimitHint,
+                    valueText: speedLimitInputValue(speedLimitKbps),
+                    hintText: language == AppLanguage.zh ? '不限速' : 'Unlimited',
+                    suffixText: 'MB/s',
+                    allowDecimal: true,
+                    allowEmpty: true,
+                    onSubmitted: (value) {
+                      final parsed = parseSpeedLimitInputKbps(value);
+                      if (parsed != null) onSpeedLimitChanged(parsed);
+                    },
+                  ),
+                ],
+              ),
+              _SettingsGroupLabel(
+                title: language == AppLanguage.zh ? '安全与应用' : 'Security & app',
+              ),
+              SettingsGroupCard(
+                children: [
+                  if (onAddCredential != null)
+                    MobileCredentialSettingsSection(
+                      strings: strings,
+                      references: credentialReferences,
+                      onAdd: onAddCredential!,
+                      onDelete: onDeleteCredential,
+                    ),
+                  if (onPickSftpKnownHosts != null)
+                    MobileSftpHostKeySettingsSection(
+                      strings: strings,
+                      configured: sftpKnownHostsConfigured,
+                      onPick: onPickSftpKnownHosts!,
+                      onClear: onClearSftpKnownHosts,
+                    ),
+                  SettingsCompactRow(
+                    icon: Icons.info_outline,
+                    title: strings.currentVersion,
+                    subtitle: 'v$currentVersion',
+                    trailing: updateChecking
+                        ? const SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: Center(
+                              child: SizedBox(
+                                width: 16,
+                                height: 16,
+                                child: CircularProgressIndicator(
+                                  strokeWidth: 2,
+                                ),
+                              ),
+                            ),
+                          )
+                        : IconButton(
+                            key: const ValueKey('settings-check-updates'),
+                            tooltip: strings.checkForUpdates,
+                            onPressed: onCheckForUpdates,
+                            icon: const Icon(Icons.system_update_alt, size: 16),
+                            constraints: const BoxConstraints.tightFor(
+                              width: 44,
+                              height: 44,
+                            ),
+                            padding: EdgeInsets.zero,
+                          ),
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ],
     );
