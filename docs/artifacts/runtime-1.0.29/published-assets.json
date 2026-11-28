@@ -1,0 +1,57 @@
+{
+  "tag": "v1.0.29",
+  "url": "https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.29",
+  "verifiedAt": "2026-11-28T17:37:23.753Z",
+  "assets": [
+    {
+      "name": "FluxDown-1.0.29-android-release.apk",
+      "bytes": 51310791,
+      "sha256": "26f3732c2f6f6a649f008255acf9d376e821f970a20915b22c97b6ceafa70c14"
+    },
+    {
+      "name": "FluxDown-1.0.29-LICENSE.txt",
+      "bytes": 1061,
+      "sha256": "19049784bd223b827c0aa28e40fcefb0048e8ec3978a7d2af12decd7bff6eec1"
+    },
+    {
+      "name": "FluxDown-1.0.29-linux-amd64.deb",
+      "bytes": 9521884,
+      "sha256": "67723bd40db86f876171c748f5c22f8ac37e45217bd1ffe9f9e5fa2e46891fc7"
+    },
+    {
+      "name": "fluxdown-1.0.29-linux-amd64.tar.gz",
+      "bytes": 6660078,
+      "sha256": "740c753dc77b025144dcbfb1f51f971ec18a14f070680fa9f6a6df27a59549b7"
+    },
+    {
+      "name": "FluxDown-1.0.29-linux-x86_64.rpm",
+      "bytes": 6324185,
+      "sha256": "67c18a7038025d8d38d21e7c858a6495f59ef10602d3c3e417eb42ef4448d807"
+    },
+    {
+      "name": "FluxDown-1.0.29-macos-aarch64.dmg",
+      "bytes": 6867008,
+      "sha256": "941c180a417acf1d3cad03f9657191cc1b308d7d6fa5cc9aab48a0b7ed112ea4"
+    },
+    {
+      "name": "fluxdown-1.0.29-macos-aarch64.tar.gz",
+      "bytes": 4669233,
+      "sha256": "a4215ac3ba573dcc0a3d3fee8ba5c3468a35eaa0f41240cf325669b261f0e00f"
+    },
+    {
+      "name": "FluxDown-1.0.29-THIRD-PARTY-LICENSES.md",
+      "bytes": 6280,
+      "sha256": "8e416abf20a6075ed0136ce4c54cb4221b458e7f8309968c2e016b04885945e8"
+    },
+    {
+      "name": "FluxDown-1.0.29-windows-x86_64-setup.exe",
+      "bytes": 5714938,
+      "sha256": "d2ead7292d805397ad409b8267c27c32212c73a39ead4f74f3468f256e835f50"
+    },
+    {
+      "name": "fluxdown-1.0.29-windows-x86_64.zip",
+      "bytes": 5297717,
+      "sha256": "c69f12e7bd2f7f2903411d2ca85835dbab4b901846774ad971fcffb1b181e56f"
+    }
+  ]
+}

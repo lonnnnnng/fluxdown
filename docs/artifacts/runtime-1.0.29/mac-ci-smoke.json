@@ -1,0 +1,40 @@
+{
+  "generated_at": "2026-11-28T17:25:04.682856+00:00",
+  "platform": "macos",
+  "desktop_app": "/Volumes/FluxDown/FluxDown.app/Contents/MacOS/fluxdown-desktop",
+  "work_dir": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/release-1.0.29/mac-official-smoke",
+  "queue_store": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/release-1.0.29/mac-official-smoke/xdg/fluxdown/queue.json",
+  "queue_screenshot": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/release-1.0.29/mac-official-smoke/queue.png",
+  "results": [
+    {
+      "id": "macos-gui-http-local",
+      "protocol": "http",
+      "source": "http://192.168.1.11:49641/http.txt",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/release-1.0.29/mac-official-smoke/downloads/macos-gui-http-local/macos-gui-http.txt",
+      "bytes_written": 31,
+      "sha256": "d4d10c779f3e248d37248e2cf3afc7a25dd30f80d70b2746349597f17b233d83",
+      "started_at_ms": 1795886694291,
+      "finished_at_ms": 1795886694344,
+      "duration_ms": 9618,
+      "expectation": "macOS 原生 Tauri GUI 通过局域网 HTTP 真实落盘",
+      "detail": ""
+    },
+    {
+      "id": "macos-gui-m3u8-local-vod",
+      "protocol": "m3u8",
+      "source": "http://192.168.1.11:49641/playlist.m3u8",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/release-1.0.29/mac-official-smoke/downloads/macos-gui-m3u8-local-vod/macos-gui-hls.mp4",
+      "bytes_written": 24687,
+      "sha256": "67e49ec522816eb691d3d493312cc6692ba342ff9071cdbc175dbd5de4d5f596",
+      "started_at_ms": 1795886701749,
+      "finished_at_ms": 1795886701841,
+      "duration_ms": 7461,
+      "expectation": "macOS 原生 Tauri GUI 下载 2 秒 H.264/AAC VOD m3u8，按顺序合并并通过 ffprobe 校验",
+      "detail": "ffprobe format=mov,mp4,m4a,3gp,3g2,mj2 duration=2.043s"
+    }
+  ]
+}
