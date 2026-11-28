@@ -10,7 +10,8 @@
 - P2-01/03/05 的三项主线缺口已修复并定向验证：SFTP known_hosts 按运行快照透传 Rust；旧无 metadata Torrent/Magnet 留在 Flutter 例外投影；HLS 由 Rust 传输后交移动端封装并校验最终文件。macOS GUI 与红米 Note 8 Pro 的证据见 [本轮报告](flutter-mainline-verification-20261128.md)。
 - Android 16 KB 对齐修复已完成：唯一不对齐的 libtorrent 使用同版本源码重新链接；Debug/Release APK 和 AAB 检查通过，红米普通启动无警告，libtorrent 种子/磁力文件选择、暂停恢复和哈希回归通过，见 [修复报告](android-16kb-verification-20261128.md)。
 - 后续验收：补充 16 KB 内核设备运行、全协议 Release、大媒体/多编码 HLS、iOS 本地封装和长期后台测试。本轮红米是 4 KB 内核，不能替代 16 KB 运行证据。
-- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；上一轮 Rust 回迁已推送，本轮 Flutter 与 Android 16 KB 修复仅本地提交，尚未推送或发布。
+- UI/UX 已统一为 FlClash 风格的中性表面、蓝色操作和浅深色主题，移动端悬浮 Dock、新建面板与桌面导航已重设计；截图及验证边界见 [UI 记录](ui-flclash-20261128.md)。
+- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；Rust 回迁、Flutter 接入、Android 16 KB 与 UI 修复已纳入主线源码，尚未发布。
 
 状态口径：**已实现**表示有实际代码和入口；**部分实现**表示仍有端侧差异或功能缺口；**待验证**表示缺少目标版本、目标设备的运行证据；**规划**表示尚未交付。构建成功、模拟数据 UI 测试、历史真机通过不能互相替代。
 

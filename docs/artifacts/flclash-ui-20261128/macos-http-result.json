@@ -1,0 +1,25 @@
+{
+  "generated_at": "2026-11-28T08:15:24.596698+00:00",
+  "platform": "macos",
+  "desktop_app": "/Users/long/Documents/CodexProjects/downloader/fluxdown/target/debug/fluxdown-desktop",
+  "work_dir": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/flclash-ui-20261128/macos-http-3",
+  "queue_store": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/flclash-ui-20261128/macos-http-3/xdg/fluxdown/queue.json",
+  "queue_screenshot": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/flclash-ui-20261128/macos-native-queue.png",
+  "results": [
+    {
+      "id": "macos-gui-http-local",
+      "protocol": "http",
+      "source": "http://192.168.1.11:62553/http.txt",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/flclash-ui-20261128/macos-http-3/downloads/macos-gui-http-local/macos-gui-http.txt",
+      "bytes_written": 31,
+      "sha256": "d4d10c779f3e248d37248e2cf3afc7a25dd30f80d70b2746349597f17b233d83",
+      "started_at_ms": 1795853721930,
+      "finished_at_ms": 1795853721961,
+      "duration_ms": 9007,
+      "expectation": "macOS 原生 Tauri GUI 通过局域网 HTTP 真实落盘",
+      "detail": ""
+    }
+  ]
+}

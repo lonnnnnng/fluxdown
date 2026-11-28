@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'src/download_controller.dart';
+import 'src/app_theme.dart';
 import 'src/download_defaults.dart';
 import 'src/download_task.dart';
 import 'src/mobile_torrent.dart';
@@ -676,69 +677,29 @@ class _FluxDownMobileAppState extends State<FluxDownMobileApp> {
 
     return MaterialApp(
       title: 'FluxDown',
+      debugShowCheckedModeBanner: false,
       locale: language == AppLanguage.zh
           ? const Locale('zh', 'CN')
           : const Locale('en'),
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xff2f9ee6),
-          primary: const Color(0xff168bd1),
-          secondary: const Color(0xff0f6fa8),
-          tertiary: const Color(0xff52b6e8),
-          surface: const Color(0xfff5faff),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-        scaffoldBackgroundColor: const Color(0xfff5faff),
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Color(0xfff5faff),
-          elevation: 0,
-          scrolledUnderElevation: 0,
-          centerTitle: false,
-        ),
-        cardTheme: CardThemeData(
-          elevation: 0,
-          margin: EdgeInsets.zero,
-          color: Colors.white,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(8),
-            side: const BorderSide(color: Color(0x2a168bd1)),
-          ),
-        ),
-        inputDecorationTheme: InputDecorationTheme(
-          filled: true,
-          fillColor: Colors.white,
-          border: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: const BorderSide(color: Color(0xffcfe5f3)),
-          ),
-          enabledBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: const BorderSide(color: Color(0xffcfe5f3)),
-          ),
-          focusedBorder: OutlineInputBorder(
-            borderRadius: BorderRadius.circular(8),
-            borderSide: const BorderSide(color: Color(0xff168bd1), width: 1.6),
-          ),
-        ),
-        snackBarTheme: const SnackBarThemeData(
-          behavior: SnackBarBehavior.floating,
-        ),
-        filledButtonTheme: FilledButtonThemeData(
-          style: FilledButton.styleFrom(
-            backgroundColor: const Color(0xff168bd1),
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(8),
-            ),
-            textStyle: const TextStyle(fontWeight: FontWeight.w400),
-          ),
-        ),
-        floatingActionButtonTheme: const FloatingActionButtonThemeData(
-          backgroundColor: Color(0xff168bd1),
-          foregroundColor: Colors.white,
-          shape: CircleBorder(),
-        ),
-      ),
+      theme: fluxDownTheme(Brightness.light),
+      darkTheme: fluxDownTheme(Brightness.dark),
+      themeMode: ThemeMode.system,
+      builder: (context, child) {
+        final dark = Theme.of(context).brightness == Brightness.dark;
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: (dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark)
+              .copyWith(
+                statusBarColor: Colors.transparent,
+                systemNavigationBarColor: Theme.of(
+                  context,
+                ).scaffoldBackgroundColor,
+                systemNavigationBarIconBrightness: dark
+                    ? Brightness.light
+                    : Brightness.dark,
+              ),
+          child: child!,
+        );
+      },
       home: DownloadHome(
         strings: strings,
         language: language,
@@ -1018,6 +979,7 @@ class _DownloadHomeState extends State<DownloadHome>
   void showNewTaskDialog() {
     showDialog<void>(
       context: context,
+      barrierDismissible: false,
       builder: (_) => NewTaskDialog(
         strings: strings,
         defaultOutputFolder: outputController.text,
@@ -1591,6 +1553,7 @@ class _DownloadHomeState extends State<DownloadHome>
         if (!didPop) unawaited(_confirmExit());
       },
       child: Scaffold(
+        extendBody: true,
         body: SafeArea(
           child: loading
               ? const Center(child: CircularProgressIndicator())
@@ -1682,22 +1645,58 @@ class CompactHomeNavigationBar extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final bottomInset = MediaQuery.paddingOf(context).bottom;
 
-    return Material(
-      color: Colors.white,
-      child: SizedBox(
-        height: 26 + bottomInset,
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            const Positioned(
-              top: 0,
-              left: 0,
-              right: 0,
-              height: 26,
-              child: SizedBox(key: ValueKey('compact-home-navigation-bar')),
-            ),
-            Positioned.fill(
-              child: Row(
+    // 作者: long
+    // Dock 在安全区内独立布局，不再用负空间或位移塞入系统手势区；放大字体时同步扩高触点。
+    final height =
+        60.0 +
+        (MediaQuery.textScalerOf(context).scale(12) - 12).clamp(0.0, 20.0);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(
+        16,
+        8,
+        16,
+        bottomInset > 12 ? bottomInset : 12,
+      ),
+      child: Center(
+        heightFactor: 1,
+        child: Container(
+          key: const ValueKey('compact-home-navigation-bar'),
+          width: destinations.length * 92 + 16,
+          height: height,
+          padding: const EdgeInsets.all(4),
+          decoration: BoxDecoration(
+            color: colorScheme.surface,
+            borderRadius: BorderRadius.circular(40),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.08),
+                blurRadius: 24,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Stack(
+            children: [
+              AnimatedAlign(
+                alignment: selectedIndex == 0
+                    ? Alignment.centerLeft
+                    : Alignment.centerRight,
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 300),
+                curve: Curves.easeOutCubic,
+                child: FractionallySizedBox(
+                  widthFactor: 1 / destinations.length,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: colorScheme.primaryContainer,
+                      borderRadius: BorderRadius.circular(32),
+                    ),
+                    child: const SizedBox.expand(),
+                  ),
+                ),
+              ),
+              Row(
                 children: [
                   for (var index = 0; index < destinations.length; index++)
                     Expanded(
@@ -1710,8 +1709,8 @@ class CompactHomeNavigationBar extends StatelessWidget {
                     ),
                 ],
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -1733,7 +1732,9 @@ class _CompactHomeNavigationItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final foreground = selected ? colorScheme.primary : Colors.black;
+    final foreground = selected
+        ? colorScheme.primary
+        : colorScheme.onSurfaceVariant;
 
     return Semantics(
       button: true,
@@ -1748,58 +1749,41 @@ class _CompactHomeNavigationItem extends StatelessWidget {
         overlayColor: const WidgetStatePropertyAll(Colors.transparent),
         splashColor: Colors.transparent,
         highlightColor: Colors.transparent,
-        child: Align(
-          alignment: Alignment.topCenter,
+        borderRadius: BorderRadius.circular(32),
+        child: Center(
           child: SizedBox(
-            height: 26,
-            child: Transform.translate(
-              offset: const Offset(0, 10),
-              child: Center(
-                child: OverflowBox(
-                  minHeight: 0,
-                  maxHeight: double.infinity,
-                  alignment: Alignment.center,
-                  // 作者: long
-                  // 图标和文字共用同一个选中容器与前景色，让菜单状态作为整体变化而不是只突出图标。
-                  child: SizedBox(
+            key: ValueKey(
+              'compact-home-navigation-indicator-${destination.label}',
+            ),
+            width: 86,
+            child: Center(
+              child: Column(
+                key: ValueKey(
+                  'compact-home-navigation-content-${destination.label}',
+                ),
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    selected ? destination.selectedIcon : destination.icon,
+                    size: 23,
+                    color: foreground,
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    destination.label,
                     key: ValueKey(
-                      'compact-home-navigation-indicator-${destination.label}',
+                      'compact-home-navigation-label-${destination.label}',
                     ),
-                    width: 64,
-                    height: 33,
-                    child: Center(
-                      child: Column(
-                        key: ValueKey(
-                          'compact-home-navigation-content-${destination.label}',
-                        ),
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            selected
-                                ? destination.selectedIcon
-                                : destination.icon,
-                            size: 18,
-                            color: foreground,
-                          ),
-                          Text(
-                            destination.label,
-                            key: ValueKey(
-                              'compact-home-navigation-label-${destination.label}',
-                            ),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: foreground,
-                              fontSize: 10.5,
-                              height: 1,
-                              fontWeight: FontWeight.w400,
-                            ),
-                          ),
-                        ],
-                      ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 11,
+                      height: 1.2,
+                      fontWeight: FontWeight.w400,
                     ),
                   ),
-                ),
+                ],
               ),
             ),
           ),
@@ -1850,7 +1834,7 @@ class QueueView extends StatelessWidget {
     return Column(
       children: [
         Padding(
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 0),
+          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
           child: Column(
             children: [
               Align(
@@ -1859,13 +1843,13 @@ class QueueView extends StatelessWidget {
                   strings.tabQueue,
                   key: const ValueKey('queue-page-title'),
                   style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontSize: 18,
-                    height: 1,
+                    fontSize: 24,
+                    height: 1.25,
                     fontWeight: FontWeight.w400,
                   ),
                 ),
               ),
-              const SizedBox(height: 6),
+              const SizedBox(height: 16),
               QueueFilterTabs(
                 strings: strings,
                 tasks: tasks,
@@ -1879,11 +1863,11 @@ class QueueView extends StatelessWidget {
         Expanded(
           child: visibleTasks.isEmpty
               ? ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+                  padding: const EdgeInsets.fromLTRB(20, 36, 20, 120),
                   children: [EmptyQueueCard(strings: strings)],
                 )
               : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 88),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 136),
                   itemCount: visibleTasks.length,
                   itemBuilder: (context, index) {
                     final task = visibleTasks[index];
@@ -1990,6 +1974,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   final sha256Controller = TextEditingController();
   final hlsVariantController = TextEditingController();
   var busy = false;
+  var preparingMetadata = false;
   String? errorText;
   var fileNameEdited = false;
   var hlsKeepTransportStream = false;
@@ -2123,6 +2108,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     }
     setState(() {
       busy = true;
+      preparingMetadata = protocol == 'torrent' || protocol == 'magnet';
       errorText = null;
     });
     var effectiveFileName = fileNameController.text;
@@ -2175,6 +2161,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         return;
       }
     }
+    // 作者: long。准备阶段可退出且迟到结果不入队；真正提交队列时暂时锁定关闭，避免用户误以为已取消。
+    setState(() => preparingMetadata = false);
     final created = widget.onCreateWithCredential == null
         ? await widget.onCreate(
             source: normalized,
@@ -2236,379 +2224,278 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return MediaQuery(
-      data: MediaQuery.of(
-        context,
-      ).copyWith(textScaler: const TextScaler.linear(0.86)),
+    final colors = Theme.of(context).colorScheme;
+    final chinese = strings.language == AppLanguage.zh;
+    Widget field(
+      TextEditingController controller,
+      String label,
+      String key, {
+      int lines = 1,
+      Widget? suffix,
+      ValueChanged<String>? onChanged,
+    }) => TextField(
+      key: ValueKey(key),
+      controller: controller,
+      enabled: !busy,
+      minLines: lines,
+      maxLines: lines == 1 ? 3 : lines,
+      style: const TextStyle(fontSize: 14, height: 1.4),
+      decoration: InputDecoration(
+        labelText: label,
+        suffixIcon: suffix,
+        alignLabelWithHint: true,
+      ),
+      onChanged: onChanged,
+    );
+    return PopScope(
+      canPop: !busy || preparingMetadata,
       child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
+        alignment: MediaQuery.sizeOf(context).width < 600
+            ? Alignment.bottomCenter
+            : Alignment.center,
+        clipBehavior: Clip.antiAlias,
         child: ConstrainedBox(
-          // 作者: long
-          // HLS 选项会按链接类型动态增加表单内容；限制弹框高度并允许滚动，避免小屏上保存按钮被挤出可视区域。
           constraints: BoxConstraints(
-            maxWidth: 348,
-            maxHeight: MediaQuery.sizeOf(context).height * 0.86,
+            maxWidth: 500,
+            maxHeight: MediaQuery.sizeOf(context).height * 0.88,
           ),
-          child: SingleChildScrollView(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(14, 12, 14, 14),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        strings.newDownload,
+                        style: const TextStyle(fontSize: 18),
+                      ),
+                    ),
+                    IconButton(
+                      key: const ValueKey('new-task-paste'),
+                      tooltip: strings.createFromClipboard,
+                      onPressed: busy ? null : pasteSource,
+                      icon: const Icon(Icons.content_paste_outlined),
+                    ),
+                    IconButton(
+                      key: const ValueKey('new-task-scan'),
+                      tooltip: strings.scanQr,
+                      onPressed: busy ? null : scanSource,
+                      icon: const Icon(Icons.qr_code_scanner),
+                    ),
+                    IconButton(
+                      key: const ValueKey('new-task-close'),
+                      tooltip: strings.close,
+                      onPressed: busy && !preparingMetadata
+                          ? null
+                          : () => Navigator.of(context).pop(),
+                      icon: const Icon(Icons.close),
+                    ),
+                  ],
+                ),
+              ),
+              Flexible(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              strings.newDownload,
-                              style: textTheme.titleMedium?.copyWith(
-                                fontSize: 17,
-                                height: 1.1,
-                                fontWeight: FontWeight.w400,
-                              ),
+                      TextField(
+                        key: const ValueKey('new-task-source'),
+                        controller: sourceController,
+                        minLines: 5,
+                        maxLines: 5,
+                        enabled: !busy,
+                        keyboardType: TextInputType.multiline,
+                        style: const TextStyle(fontSize: 14, height: 1.4),
+                        decoration: InputDecoration(
+                          labelText: strings.sourceLink,
+                          alignLabelWithHint: true,
+                          errorText: errorText,
+                          errorMaxLines: 5,
+                        ),
+                        onChanged: (value) {
+                          syncSuggestedFileName(value);
+                          if (errorText != null) {
+                            setState(() => errorText = null);
+                          }
+                        },
+                      ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: sourceController,
+                        builder: (context, value, _) {
+                          final protocol = detectProtocol(value.text.trim());
+                          if (protocol == 'unknown') {
+                            return const SizedBox(height: 16);
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 12),
+                            child: Row(
+                              children: [
+                                Icon(
+                                  Icons.link,
+                                  color: colors.primary,
+                                  size: 16,
+                                ),
+                                const SizedBox(width: 8),
+                                Text(
+                                  protocolLabel(protocol),
+                                  style: TextStyle(
+                                    color: colors.primary,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
                             ),
-                            const SizedBox(height: 3),
-                            Text(
-                              strings.language == AppLanguage.zh
-                                  ? '粘贴链接后自动识别类型，确认保存位置即可开始。'
-                                  : 'Paste a link, confirm the folder, and start.',
-                              style: textTheme.bodySmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 11,
-                                height: 1.25,
-                                fontWeight: FontWeight.w400,
-                              ),
+                          );
+                        },
+                      ),
+                      field(
+                        fileNameController,
+                        strings.fileName,
+                        'new-task-file-name',
+                        onChanged: (_) => fileNameEdited = true,
+                      ),
+                      const SizedBox(height: 16),
+                      field(
+                        outputFolderController,
+                        strings.outputFolder,
+                        'new-task-output-folder',
+                        suffix: IconButton(
+                          key: const ValueKey('new-task-pick-folder'),
+                          tooltip: strings.chooseFolder,
+                          onPressed: busy ? null : pickOutputFolder,
+                          icon: const Icon(Icons.folder_open_outlined),
+                        ),
+                        onChanged: (_) => unawaited(refreshStorageStats()),
+                      ),
+                      const SizedBox(height: 12),
+                      StorageStatsPanel(
+                        key: const ValueKey('new-task-storage-stats'),
+                        strings: strings,
+                        stats: storageStats,
+                        loading: storageLoading,
+                        unavailable: storageUnavailable,
+                      ),
+                      ValueListenableBuilder<TextEditingValue>(
+                        valueListenable: sourceController,
+                        builder: (context, value, _) {
+                          if (detectProtocol(value.text.trim()) != 'm3u8') {
+                            return const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(top: 16),
+                            child: Column(
+                              children: [
+                                TextField(
+                                  key: const ValueKey('new-task-hls-variant'),
+                                  controller: hlsVariantController,
+                                  enabled: !busy,
+                                  keyboardType: TextInputType.number,
+                                  decoration: InputDecoration(
+                                    labelText: strings.hlsVariantSetting,
+                                    helperText: strings.hlsVariantHint,
+                                  ),
+                                ),
+                                SwitchListTile.adaptive(
+                                  key: const ValueKey('new-task-hls-keep-ts'),
+                                  contentPadding: EdgeInsets.zero,
+                                  title: Text(
+                                    strings.hlsKeepTsSetting,
+                                    style: const TextStyle(fontSize: 14),
+                                  ),
+                                  value: hlsKeepTransportStream,
+                                  onChanged: busy
+                                      ? null
+                                      : (value) => setState(
+                                          () => hlsKeepTransportStream = value,
+                                        ),
+                                ),
+                              ],
                             ),
+                          );
+                        },
+                      ),
+                      const SizedBox(height: 8),
+                      ExpansionTile(
+                        key: const ValueKey('new-task-advanced'),
+                        tilePadding: EdgeInsets.zero,
+                        shape: const Border(),
+                        collapsedShape: const Border(),
+                        title: Text(
+                          chinese ? '更多选项' : 'More options',
+                          style: const TextStyle(fontSize: 14),
+                        ),
+                        children: [
+                          if (widget.credentialReferences.isNotEmpty) ...[
+                            DropdownButtonFormField<String>(
+                              key: const ValueKey(
+                                'new-task-credential-reference',
+                              ),
+                              initialValue: selectedCredentialReference ?? '',
+                              isExpanded: true,
+                              decoration: InputDecoration(
+                                labelText: strings.credentialReference,
+                              ),
+                              items: [
+                                DropdownMenuItem(
+                                  value: '',
+                                  child: Text(strings.credentialNone),
+                                ),
+                                ...widget.credentialReferences.map(
+                                  (reference) => DropdownMenuItem(
+                                    value: reference,
+                                    child: Text(reference),
+                                  ),
+                                ),
+                              ],
+                              onChanged: busy
+                                  ? null
+                                  : (value) => setState(
+                                      () => selectedCredentialReference =
+                                          value == null || value.isEmpty
+                                          ? null
+                                          : value,
+                                    ),
+                            ),
+                            const SizedBox(height: 16),
                           ],
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('new-task-paste'),
-                        tooltip: strings.createFromClipboard,
-                        onPressed: busy ? null : pasteSource,
-                        icon: const Icon(
-                          Icons.content_paste_outlined,
-                          size: 17,
-                        ),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 34,
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('new-task-scan'),
-                        tooltip: strings.scanQr,
-                        onPressed: busy ? null : scanSource,
-                        icon: const Icon(Icons.qr_code_scanner, size: 17),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 32,
-                          height: 34,
-                        ),
-                      ),
-                      IconButton(
-                        key: const ValueKey('new-task-close'),
-                        tooltip: strings.close,
-                        onPressed: busy
-                            ? null
-                            : () => Navigator.of(context).pop(),
-                        icon: const Icon(Icons.close, size: 18),
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints.tightFor(
-                          width: 34,
-                          height: 34,
-                        ),
+                          field(
+                            sha256Controller,
+                            chinese ? 'SHA-256（可选）' : 'SHA-256 (optional)',
+                            'new-task-sha256',
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('new-task-source'),
-                    controller: sourceController,
-                    minLines: 3,
-                    maxLines: 5,
-                    enabled: !busy,
-                    textInputAction: TextInputAction.done,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      height: 1.16,
-                      fontWeight: FontWeight.w400,
-                    ),
-                    decoration: InputDecoration(
-                      labelText: strings.sourceLink,
-                      alignLabelWithHint: true,
-                      labelStyle: const TextStyle(fontSize: 12),
-                      errorText: errorText,
-                      errorStyle: const TextStyle(fontSize: 11.5),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 10,
-                      ),
-                    ),
-                    onChanged: (value) {
-                      syncSuggestedFileName(value);
-                      if (errorText != null) {
-                        setState(() {
-                          errorText = null;
-                        });
-                      }
-                    },
-                    onSubmitted: (_) => busy ? null : createFromInput(),
-                  ),
-                  const SizedBox(height: 6),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: sourceController,
-                    builder: (context, value, _) {
-                      final protocol = detectProtocol(value.text.trim());
-                      final detectedText = protocol == 'unknown'
-                          ? (strings.language == AppLanguage.zh
-                                ? '等待识别链接类型'
-                                : 'Waiting for a supported link')
-                          : '${protocolLabel(protocol)} · ${strings.backendLabel(protocol)}';
-
-                      return Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: const Color(0xffeaf6fd),
-                          borderRadius: BorderRadius.circular(8),
-                          border: Border.all(
-                            color: colorScheme.primary.withValues(alpha: 0.16),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Text(
-                              strings.language == AppLanguage.zh
-                                  ? '自动识别'
-                                  : 'Auto',
-                              style: textTheme.labelSmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                detectedText,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: textTheme.labelMedium?.copyWith(
-                                  color: colorScheme.primary,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                            ),
-                            Icon(
-                              Icons.check,
-                              size: 15,
-                              color: colorScheme.primary,
-                            ),
-                          ],
-                        ),
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('new-task-file-name'),
-                    controller: fileNameController,
-                    enabled: !busy,
-                    textInputAction: TextInputAction.next,
-                    style: const TextStyle(fontSize: 12, height: 1.12),
-                    decoration: InputDecoration(
-                      labelText: strings.fileName,
-                      labelStyle: const TextStyle(fontSize: 12),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                    onChanged: (_) {
-                      fileNameEdited = true;
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('new-task-output-folder'),
-                    controller: outputFolderController,
-                    enabled: !busy,
-                    textInputAction: TextInputAction.done,
-                    style: const TextStyle(fontSize: 12, height: 1.12),
-                    decoration: InputDecoration(
-                      labelText: strings.outputFolder,
-                      labelStyle: const TextStyle(fontSize: 12),
-                      suffixIcon: IconButton(
-                        key: const ValueKey('new-task-pick-folder'),
-                        tooltip: strings.chooseFolder,
-                        onPressed: busy ? null : pickOutputFolder,
-                        icon: const Icon(
-                          Icons.drive_folder_upload_outlined,
-                          size: 18,
-                        ),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                    onChanged: (_) => unawaited(refreshStorageStats()),
-                  ),
-                  if (widget.credentialReferences.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    DropdownButtonFormField<String>(
-                      key: const ValueKey('new-task-credential-reference'),
-                      initialValue: selectedCredentialReference ?? '',
-                      isExpanded: true,
-                      decoration: InputDecoration(
-                        labelText: strings.credentialReference,
-                        labelStyle: const TextStyle(fontSize: 12),
-                        contentPadding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 8,
-                        ),
-                      ),
-                      items: [
-                        DropdownMenuItem<String>(
-                          value: '',
-                          child: Text(
-                            strings.credentialNone,
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                        ...widget.credentialReferences.map(
-                          (reference) => DropdownMenuItem<String>(
-                            value: reference,
-                            child: Text(
-                              reference,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                          ),
-                        ),
-                      ],
-                      onChanged: busy
-                          ? null
-                          : (value) => setState(
-                              () => selectedCredentialReference =
-                                  value == null || value.isEmpty ? null : value,
-                            ),
-                    ),
-                  ],
-                  const SizedBox(height: 8),
-                  TextField(
-                    key: const ValueKey('new-task-sha256'),
-                    controller: sha256Controller,
-                    enabled: !busy,
-                    textInputAction: TextInputAction.next,
-                    style: const TextStyle(fontSize: 12, height: 1.12),
-                    decoration: InputDecoration(
-                      labelText: strings.language == AppLanguage.zh
-                          ? 'SHA-256 校验（可选，64 位十六进制）'
-                          : 'SHA-256 (optional, 64 hex chars)',
-                      labelStyle: const TextStyle(fontSize: 12),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 8,
-                      ),
-                    ),
-                  ),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: sourceController,
-                    builder: (context, value, _) {
-                      if (detectProtocol(value.text.trim()) != 'm3u8') {
-                        return const SizedBox.shrink();
-                      }
-                      return Column(
-                        children: [
-                          const SizedBox(height: 8),
-                          TextField(
-                            key: const ValueKey('new-task-hls-variant'),
-                            controller: hlsVariantController,
-                            enabled: !busy,
-                            keyboardType: TextInputType.number,
-                            textInputAction: TextInputAction.next,
-                            style: const TextStyle(fontSize: 12, height: 1.12),
-                            decoration: InputDecoration(
-                              labelText: strings.hlsVariantSetting,
-                              helperText: strings.hlsVariantHint,
-                              helperStyle: const TextStyle(fontSize: 10),
-                              labelStyle: const TextStyle(fontSize: 12),
-                              contentPadding: const EdgeInsets.symmetric(
-                                horizontal: 10,
-                                vertical: 8,
-                              ),
-                            ),
-                          ),
-                          SwitchListTile.adaptive(
-                            key: const ValueKey('new-task-hls-keep-ts'),
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              strings.hlsKeepTsSetting,
-                              style: const TextStyle(fontSize: 12),
-                            ),
-                            value: hlsKeepTransportStream,
-                            onChanged: busy
-                                ? null
-                                : (value) => setState(
-                                    () => hlsKeepTransportStream = value,
-                                  ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                  const SizedBox(height: 8),
-                  StorageStatsPanel(
-                    key: const ValueKey('new-task-storage-stats'),
-                    strings: strings,
-                    stats: storageStats,
-                    loading: storageLoading,
-                    unavailable: storageUnavailable,
-                  ),
-                  const SizedBox(height: 12),
-                  FilledButton.icon(
-                    key: const ValueKey('new-task-submit'),
-                    onPressed: busy ? null : createFromInput,
-                    icon: busy
-                        ? const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.download_outlined, size: 17),
-                    label: Text(
-                      strings.startDownload,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    style: FilledButton.styleFrom(
-                      textStyle: const TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w400,
-                      ),
-                      minimumSize: const Size.fromHeight(44),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                    ),
-                  ),
-                ],
+                ),
               ),
-            ),
+              const Divider(height: 1),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
+                // 作者: long。提交保持在面板底部，元数据等待与字段错误不关闭表单、不丢失用户输入。
+                child: FilledButton.icon(
+                  key: const ValueKey('new-task-submit'),
+                  onPressed: busy ? null : createFromInput,
+                  icon: busy
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(Icons.download_outlined, size: 20),
+                  label: Text(
+                    busy
+                        ? (chinese ? '正在准备资源…' : 'Preparing resource…')
+                        : strings.startDownload,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2665,11 +2552,11 @@ class _TorrentFileSelectionDialogState
     return MediaQuery(
       data: MediaQuery.of(
         context,
-      ).copyWith(textScaler: const TextScaler.linear(0.86)),
+      ).copyWith(textScaler: MediaQuery.textScalerOf(context)),
       child: Dialog(
         key: const ValueKey('torrent-file-selection-dialog'),
         insetPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         clipBehavior: Clip.antiAlias,
         child: LayoutBuilder(
           builder: (context, constraints) {
@@ -2691,7 +2578,7 @@ class _TorrentFileSelectionDialogState
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: textTheme.titleMedium?.copyWith(
-                              fontSize: 14,
+                              fontSize: 16,
                               fontWeight: FontWeight.w400,
                             ),
                           ),
@@ -2742,7 +2629,7 @@ class _TorrentFileSelectionDialogState
                       child: DecoratedBox(
                         decoration: BoxDecoration(
                           border: Border.all(color: colorScheme.outlineVariant),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: BorderRadius.circular(24),
                         ),
                         child: ListView.separated(
                           key: const ValueKey('torrent-file-list'),
@@ -2801,7 +2688,7 @@ class _TorrentFileSelectionDialogState
                                               softWrap: true,
                                               overflow: TextOverflow.visible,
                                               style: const TextStyle(
-                                                fontSize: 12.5,
+                                                fontSize: 16,
                                                 height: 1.28,
                                                 fontWeight: FontWeight.w400,
                                               ),
@@ -2816,7 +2703,7 @@ class _TorrentFileSelectionDialogState
                                                 softWrap: true,
                                                 overflow: TextOverflow.visible,
                                                 style: TextStyle(
-                                                  fontSize: 10.5,
+                                                  fontSize: 13,
                                                   height: 1.25,
                                                   color: colorScheme
                                                       .onSurfaceVariant,
@@ -2835,7 +2722,7 @@ class _TorrentFileSelectionDialogState
                                                     'torrent-file-format-${file.index}',
                                                   ),
                                                   style: TextStyle(
-                                                    fontSize: 10.5,
+                                                    fontSize: 13,
                                                     color: colorScheme
                                                         .onSurfaceVariant,
                                                     fontWeight: FontWeight.w400,
@@ -2847,7 +2734,7 @@ class _TorrentFileSelectionDialogState
                                                     'torrent-file-size-${file.index}',
                                                   ),
                                                   style: TextStyle(
-                                                    fontSize: 10.5,
+                                                    fontSize: 13,
                                                     color: colorScheme
                                                         .onSurfaceVariant,
                                                     fontWeight: FontWeight.w400,
@@ -2895,12 +2782,12 @@ class _TorrentFileSelectionDialogState
                             label: Text(strings.confirmSelection),
                             style: FilledButton.styleFrom(
                               textStyle: const TextStyle(
-                                fontSize: 12,
+                                fontSize: 13,
                                 fontWeight: FontWeight.w400,
                               ),
                               minimumSize: const Size.fromHeight(42),
                               shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: BorderRadius.circular(24),
                               ),
                             ),
                           ),
@@ -2953,13 +2840,11 @@ class StorageStatsPanel extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
 
     return Container(
+      constraints: const BoxConstraints(minHeight: 62),
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(
-          color: colorScheme.outlineVariant.withValues(alpha: 0.65),
-        ),
+        color: colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(16),
       ),
       child: AnimatedSwitcher(
         duration: const Duration(milliseconds: 180),
@@ -3063,7 +2948,7 @@ class StorageStatItem extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               color: colorScheme.onSurfaceVariant,
-              fontSize: 9.5,
+              fontSize: 11,
               fontWeight: FontWeight.w400,
             ),
           ),
@@ -3223,12 +3108,11 @@ class QueueFilterTabs extends StatelessWidget {
     };
 
     return Container(
-      height: 34,
-      padding: const EdgeInsets.all(2),
+      height: 42,
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: const Color(0xffe8f5fc),
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colorScheme.primary.withValues(alpha: 0.2)),
+        color: colorScheme.surfaceContainer,
+        borderRadius: BorderRadius.circular(24),
       ),
       child: Row(
         children: [
@@ -3285,7 +3169,7 @@ class QueueFilterTabButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final foreground = selected
-        ? colorScheme.onPrimary
+        ? colorScheme.primary
         : colorScheme.onSurfaceVariant;
 
     return Semantics(
@@ -3295,11 +3179,11 @@ class QueueFilterTabButton extends StatelessWidget {
       onTap: onTap,
       child: ExcludeSemantics(
         child: Material(
-          color: selected ? colorScheme.primary : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
+          color: selected ? colorScheme.surface : Colors.transparent,
+          borderRadius: BorderRadius.circular(20),
           child: InkWell(
             onTap: onTap,
-            borderRadius: BorderRadius.circular(6),
+            borderRadius: BorderRadius.circular(20),
             child: Center(
               child: FittedBox(
                 fit: BoxFit.scaleDown,
@@ -3308,7 +3192,7 @@ class QueueFilterTabButton extends StatelessWidget {
                   maxLines: 1,
                   style: TextStyle(
                     color: foreground,
-                    fontSize: 10.5,
+                    fontSize: 12,
                     fontWeight: selected ? FontWeight.w400 : FontWeight.w400,
                   ),
                 ),
@@ -3345,7 +3229,7 @@ class SettingsPage extends StatelessWidget {
         child: MediaQuery(
           data: MediaQuery.of(
             context,
-          ).copyWith(textScaler: const TextScaler.linear(0.82)),
+          ).copyWith(textScaler: MediaQuery.textScalerOf(context)),
           child: settings,
         ),
       ),
@@ -3414,18 +3298,21 @@ class SettingsView extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 88),
+      padding: const EdgeInsets.fromLTRB(20, 20, 20, 136),
       children: [
         Text(
           strings.settings,
           key: const ValueKey('settings-page-title'),
           style: textTheme.titleLarge?.copyWith(
-            fontSize: 18,
-            height: 1,
+            fontSize: 24,
+            height: 1.25,
             fontWeight: FontWeight.w400,
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 20),
+        _SettingsGroupLabel(
+          title: language == AppLanguage.zh ? '存储' : 'Storage',
+        ),
         SettingsGroupCard(
           children: [
             ValueListenableBuilder<TextEditingValue>(
@@ -3440,11 +3327,11 @@ class SettingsView extends StatelessWidget {
                     onPressed: onPickOutputFolder,
                     icon: const Icon(
                       Icons.drive_folder_upload_outlined,
-                      size: 16,
+                      size: 20,
                     ),
                     constraints: const BoxConstraints.tightFor(
-                      width: 38,
-                      height: 38,
+                      width: 44,
+                      height: 44,
                     ),
                     padding: EdgeInsets.zero,
                   ),
@@ -3461,6 +3348,13 @@ class SettingsView extends StatelessWidget {
                 unavailable: storageUnavailable,
               ),
             ),
+          ],
+        ),
+        _SettingsGroupLabel(
+          title: language == AppLanguage.zh ? '下载' : 'Downloads',
+        ),
+        SettingsGroupCard(
+          children: [
             SettingsNumberInput(
               key: const ValueKey('settings-concurrency'),
               icon: Icons.download_outlined,
@@ -3527,6 +3421,13 @@ class SettingsView extends StatelessWidget {
                 if (parsed != null) onSpeedLimitChanged(parsed);
               },
             ),
+          ],
+        ),
+        _SettingsGroupLabel(
+          title: language == AppLanguage.zh ? '安全与应用' : 'Security & app',
+        ),
+        SettingsGroupCard(
+          children: [
             if (onAddCredential != null)
               MobileCredentialSettingsSection(
                 strings: strings,
@@ -3547,8 +3448,8 @@ class SettingsView extends StatelessWidget {
               subtitle: 'v$currentVersion',
               trailing: updateChecking
                   ? const SizedBox(
-                      width: 38,
-                      height: 38,
+                      width: 44,
+                      height: 44,
                       child: Center(
                         child: SizedBox(
                           width: 16,
@@ -3563,8 +3464,8 @@ class SettingsView extends StatelessWidget {
                       onPressed: onCheckForUpdates,
                       icon: const Icon(Icons.system_update_alt, size: 16),
                       constraints: const BoxConstraints.tightFor(
-                        width: 38,
-                        height: 38,
+                        width: 44,
+                        height: 44,
                       ),
                       padding: EdgeInsets.zero,
                     ),
@@ -3634,7 +3535,7 @@ class MobileCredentialSettingsSection extends StatelessWidget {
               strings.noCredentials,
               style: textTheme.bodySmall?.copyWith(
                 color: colorScheme.onSurfaceVariant,
-                fontSize: 10,
+                fontSize: 11,
                 height: 1.15,
                 fontWeight: FontWeight.w400,
               ),
@@ -3660,7 +3561,7 @@ class MobileCredentialSettingsSection extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurface,
-                        fontSize: 10.5,
+                        fontSize: 11,
                         height: 1.1,
                         fontWeight: FontWeight.w400,
                       ),
@@ -3753,7 +3654,7 @@ class MobileSftpHostKeySettingsSection extends StatelessWidget {
             strings.sftpHostKeyHint,
             style: textTheme.bodySmall?.copyWith(
               color: colorScheme.onSurfaceVariant,
-              fontSize: 10,
+              fontSize: 11,
               height: 1.15,
               fontWeight: FontWeight.w400,
             ),
@@ -4086,6 +3987,17 @@ class MobileUpdateResultDialog extends StatelessWidget {
   }
 }
 
+class _SettingsGroupLabel extends StatelessWidget {
+  const _SettingsGroupLabel({required this.title});
+  final String title;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
+    child: Text(title, style: Theme.of(context).textTheme.bodySmall),
+  );
+}
+
 class SettingsCompactRow extends StatelessWidget {
   const SettingsCompactRow({
     required this.icon,
@@ -4106,7 +4018,7 @@ class SettingsCompactRow extends StatelessWidget {
     final textTheme = Theme.of(context).textTheme;
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 46),
+      constraints: const BoxConstraints(minHeight: 56),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -4123,8 +4035,8 @@ class SettingsCompactRow extends StatelessWidget {
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
-                    fontSize: 10,
-                    height: 1.05,
+                    fontSize: 12,
+                    height: 1.3,
                     fontWeight: FontWeight.w400,
                   ),
                 ),
@@ -4150,12 +4062,11 @@ class SettingsGroupCard extends StatelessWidget {
 
     return Container(
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colorScheme.primary.withValues(alpha: 0.16)),
+        color: colorScheme.surface,
+        borderRadius: BorderRadius.circular(24),
         boxShadow: [
           BoxShadow(
-            color: colorScheme.primary.withValues(alpha: 0.045),
+            color: Colors.black.withValues(alpha: 0.025),
             blurRadius: 14,
             offset: const Offset(0, 5),
           ),
@@ -4166,13 +4077,13 @@ class SettingsGroupCard extends StatelessWidget {
         children: [
           for (var index = 0; index < children.length; index += 1) ...[
             Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
               child: children[index],
             ),
             if (index != children.length - 1)
               Divider(
                 height: 1,
-                thickness: 1,
+                thickness: 0.5,
                 color: colorScheme.outlineVariant.withValues(alpha: 0.55),
               ),
           ],
@@ -4252,7 +4163,7 @@ class _SettingsNumberInputState extends State<SettingsNumberInput> {
     final textTheme = Theme.of(context).textTheme;
 
     return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 46),
+      constraints: const BoxConstraints(minHeight: 56),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -4273,8 +4184,8 @@ class _SettingsNumberInputState extends State<SettingsNumberInput> {
                   overflow: TextOverflow.ellipsis,
                   style: textTheme.bodySmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
-                    fontSize: 10,
-                    height: 1.05,
+                    fontSize: 12,
+                    height: 1.3,
                   ),
                 ),
               ],
@@ -4297,8 +4208,8 @@ class _SettingsNumberInputState extends State<SettingsNumberInput> {
                   FilteringTextInputFormatter.digitsOnly,
               ],
               style: const TextStyle(
-                fontSize: 12,
-                height: 1.1,
+                fontSize: 15,
+                height: 1.3,
                 fontWeight: FontWeight.w400,
               ),
               decoration: InputDecoration(
@@ -4306,13 +4217,13 @@ class _SettingsNumberInputState extends State<SettingsNumberInput> {
                 suffixText: widget.suffixText,
                 suffixStyle: TextStyle(
                   color: colorScheme.onSurfaceVariant,
-                  fontSize: 9.5,
+                  fontSize: 11,
                   fontWeight: FontWeight.w400,
                 ),
                 isDense: true,
                 contentPadding: const EdgeInsets.symmetric(
                   horizontal: 8,
-                  vertical: 6,
+                  vertical: 10,
                 ),
               ),
               onChanged: (_) => commit(unfocus: false),
@@ -4374,7 +4285,7 @@ class SettingsSwitchTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: textTheme.bodySmall?.copyWith(
                       color: colorScheme.onSurfaceVariant,
-                      fontSize: 10.5,
+                      fontSize: 11,
                       height: 1.16,
                     ),
                   ),
@@ -4476,19 +4387,19 @@ class SectionHeader extends StatelessWidget {
     return Row(
       children: [
         Container(
-          width: dense ? 22 : 30,
-          height: dense ? 22 : 30,
+          width: dense ? 28 : 32,
+          height: dense ? 28 : 32,
           decoration: BoxDecoration(
             color: colorScheme.secondaryContainer,
             borderRadius: BorderRadius.circular(8),
           ),
           child: Icon(
             icon,
-            size: dense ? 13 : 18,
+            size: dense ? 17 : 20,
             color: colorScheme.onSecondaryContainer,
           ),
         ),
-        SizedBox(width: dense ? 7 : 10),
+        SizedBox(width: dense ? 10 : 12),
         Expanded(
           child: Text(
             title,
@@ -4496,9 +4407,9 @@ class SectionHeader extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: dense
                 ? textTheme.titleSmall?.copyWith(
-                    fontSize: 11.8,
+                    fontSize: 14,
                     fontWeight: FontWeight.w400,
-                    height: 1.08,
+                    height: 1.3,
                   )
                 : textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w400),
           ),
@@ -4513,7 +4424,7 @@ class SectionHeader extends StatelessWidget {
             style: (dense ? textTheme.labelMedium : textTheme.labelLarge)
                 ?.copyWith(
                   color: colorScheme.onSurfaceVariant,
-                  fontSize: dense ? 10.5 : null,
+                  fontSize: dense ? 12 : null,
                   fontWeight: FontWeight.w400,
                 ),
           ),
@@ -4534,30 +4445,23 @@ class EmptyQueueCard extends StatelessWidget {
 
     return Container(
       width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 36),
       decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: BorderRadius.circular(8),
-        border: Border.all(color: colorScheme.primary.withValues(alpha: 0.16)),
-        boxShadow: [
-          BoxShadow(
-            color: colorScheme.primary.withValues(alpha: 0.045),
-            blurRadius: 14,
-            offset: const Offset(0, 5),
-          ),
-        ],
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(28),
       ),
       child: Column(
         children: [
           Container(
-            width: 48,
-            height: 48,
+            width: 80,
+            height: 80,
             decoration: BoxDecoration(
               color: colorScheme.primaryContainer.withValues(alpha: 0.65),
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: BorderRadius.circular(28),
             ),
             child: Icon(
-              Icons.inbox_outlined,
+              Icons.downloading_rounded,
+              size: 36,
               color: colorScheme.onPrimaryContainer,
             ),
           ),
@@ -4622,14 +4526,11 @@ class DownloadTaskCard extends StatelessWidget {
     final backgroundColor = _taskStateBackground(visualState, colorScheme);
 
     return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
+      padding: const EdgeInsets.only(bottom: 8),
       child: Card(
         clipBehavior: Clip.antiAlias,
         color: backgroundColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
-          side: BorderSide(color: _taskStateBorder(visualState, colorScheme)),
-        ),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
         child: InkWell(
           onTap: task.hasTorrentFolder
               ? onOpenDetails
@@ -4650,22 +4551,25 @@ class DownloadTaskCard extends StatelessWidget {
                   ),
                 ),
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 12,
+                ),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.center,
                   children: [
                     Container(
-                      width: 25,
-                      height: 25,
+                      width: 34,
+                      height: 46,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.72),
-                        borderRadius: BorderRadius.circular(7),
+                        color: colorScheme.surface.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(12),
                       ),
                       child: Icon(
                         task.hasTorrentFolder
                             ? Icons.folder_outlined
                             : _taskStateIcon(visualState),
-                        size: 14,
+                        size: 19,
                         color: accentColor,
                       ),
                     ),
@@ -4684,7 +4588,7 @@ class DownloadTaskCard extends StatelessWidget {
                                   softWrap: true,
                                   overflow: TextOverflow.visible,
                                   style: textTheme.titleSmall?.copyWith(
-                                    fontSize: 12,
+                                    fontSize: 14,
                                     height: 1.2,
                                     color: colorScheme.onSurface,
                                     fontWeight: FontWeight.w400,
@@ -4694,7 +4598,10 @@ class DownloadTaskCard extends StatelessWidget {
                               const SizedBox(width: 5),
                               _TaskStatePill(
                                 label:
-                                    '${strings.stateLabel(task.state)} ${(progress * 100).round()}%',
+                                    visualState == DownloadState.running &&
+                                        task.totalBytes != null
+                                    ? '${(progress * 100).round()}%'
+                                    : strings.stateLabel(task.state),
                                 color: accentColor,
                               ),
                             ],
@@ -4746,10 +4653,10 @@ class DownloadTaskCard extends StatelessWidget {
 
       return PopupMenuItem<_TaskMenuAction>(
         value: value,
-        height: 34,
+        height: 46,
         child: Row(
           children: [
-            Icon(icon, size: 15, color: foreground),
+            Icon(icon, size: 20, color: foreground),
             const SizedBox(width: 8),
             Expanded(
               child: Text(
@@ -4758,7 +4665,7 @@ class DownloadTaskCard extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: foreground,
-                  fontSize: 11,
+                  fontSize: 14,
                   fontWeight: FontWeight.w400,
                 ),
               ),
@@ -4787,9 +4694,9 @@ class DownloadTaskCard extends StatelessWidget {
     final action = await showMenu<_TaskMenuAction>(
       context: context,
       position: position,
-      color: Colors.white,
+      color: Theme.of(context).colorScheme.surface,
       constraints: const BoxConstraints(minWidth: 196, maxWidth: 220),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       items: [
         item(
           value: _TaskMenuAction.primary,
@@ -4862,8 +4769,8 @@ class _TaskCardStatusRow extends StatelessWidget {
     final trailing = _taskCardTrailingValue(strings, task);
     final trailingStyle = textTheme.labelSmall?.copyWith(
       color: isRunning ? colorScheme.primary : colorScheme.onSurfaceVariant,
-      fontSize: 9,
-      height: 1,
+      fontSize: 11,
+      height: 1.35,
       fontWeight: FontWeight.w400,
     );
 
@@ -4876,23 +4783,27 @@ class _TaskCardStatusRow extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
             style: textTheme.labelSmall?.copyWith(
               color: colorScheme.onSurfaceVariant,
-              fontSize: 8.5,
-              height: 1,
+              fontSize: 11,
+              height: 1.35,
               fontWeight: FontWeight.w400,
             ),
           ),
         ),
         const SizedBox(width: 6),
-        Text(
-          trailing,
-          key: ValueKey(
-            isRunning
-                ? 'task-live-speed-${task.id}'
-                : 'task-state-indicator-${task.id}',
+        Flexible(
+          flex: 2,
+          child: Text(
+            trailing,
+            key: ValueKey(
+              isRunning
+                  ? 'task-live-speed-${task.id}'
+                  : 'task-state-indicator-${task.id}',
+            ),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.end,
+            style: trailingStyle,
           ),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: trailingStyle,
         ),
       ],
     );
@@ -4912,8 +4823,8 @@ class _TaskCardMetricsRow extends StatelessWidget {
     final values = _taskCardMetricValues(strings, task);
     final style = textTheme.labelSmall?.copyWith(
       color: colorScheme.onSurfaceVariant,
-      fontSize: 8.5,
-      height: 1,
+      fontSize: 11,
+      height: 1.35,
       fontWeight: FontWeight.w400,
     );
 
@@ -5043,7 +4954,7 @@ class _TaskStatePill extends StatelessWidget {
         overflow: TextOverflow.ellipsis,
         style: TextStyle(
           color: color,
-          fontSize: 9,
+          fontSize: 11,
           height: 1,
           fontWeight: FontWeight.w400,
         ),
@@ -5487,7 +5398,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                   clipBehavior: Clip.antiAlias,
                   color: backgroundColor,
                   shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: BorderRadius.circular(20),
                     side: BorderSide(
                       color: _taskStateBorder(visualState, colorScheme),
                     ),
@@ -5517,7 +5428,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                               width: 28,
                               height: 28,
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.72),
+                                color: colorScheme.surface,
                                 borderRadius: BorderRadius.circular(7),
                               ),
                               child: Icon(
@@ -5536,7 +5447,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                     widget.strings.metadataDirectory,
                                     style: textTheme.labelSmall?.copyWith(
                                       color: colorScheme.onSurfaceVariant,
-                                      fontSize: 8.5,
+                                      fontSize: 11,
                                       height: 1,
                                       fontWeight: FontWeight.w400,
                                     ),
@@ -5555,7 +5466,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                           softWrap: true,
                                           overflow: TextOverflow.visible,
                                           style: textTheme.titleSmall?.copyWith(
-                                            fontSize: 12,
+                                            fontSize: 14,
                                             height: 1.2,
                                             color: colorScheme.onSurface,
                                             fontWeight: FontWeight.w400,
@@ -5580,7 +5491,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                           overflow: TextOverflow.ellipsis,
                                           style: textTheme.labelSmall?.copyWith(
                                             color: colorScheme.onSurfaceVariant,
-                                            fontSize: 8.5,
+                                            fontSize: 11,
                                             height: 1,
                                             fontWeight: FontWeight.w400,
                                           ),
@@ -5600,7 +5511,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                                   DownloadState.running
                                               ? colorScheme.primary
                                               : colorScheme.onSurfaceVariant,
-                                          fontSize: 9,
+                                          fontSize: 11,
                                           fontWeight: FontWeight.w400,
                                         ),
                                       ),
@@ -5616,7 +5527,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                           overflow: TextOverflow.ellipsis,
                                           style: textTheme.labelSmall?.copyWith(
                                             color: colorScheme.onSurface,
-                                            fontSize: 8.8,
+                                            fontSize: 11.5,
                                             height: 1,
                                             fontWeight: FontWeight.w400,
                                           ),
@@ -5628,7 +5539,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                         maxLines: 1,
                                         style: textTheme.labelSmall?.copyWith(
                                           color: colorScheme.onSurfaceVariant,
-                                          fontSize: 8.5,
+                                          fontSize: 11,
                                           height: 1,
                                           fontWeight: FontWeight.w400,
                                         ),
@@ -5642,7 +5553,7 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
                                     overflow: TextOverflow.ellipsis,
                                     style: textTheme.labelSmall?.copyWith(
                                       color: colorScheme.onSurfaceVariant,
-                                      fontSize: 8,
+                                      fontSize: 11,
                                       height: 1,
                                       fontWeight: FontWeight.w400,
                                     ),
@@ -5711,7 +5622,7 @@ class _TorrentFileRow extends StatelessWidget {
         clipBehavior: Clip.antiAlias,
         color: backgroundColor,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: BorderRadius.circular(20),
           side: BorderSide(color: _taskStateBorder(visualState, colorScheme)),
         ),
         child: InkWell(
@@ -5735,7 +5646,7 @@ class _TorrentFileRow extends StatelessWidget {
                       width: 25,
                       height: 25,
                       decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.72),
+                        color: colorScheme.surface,
                         borderRadius: BorderRadius.circular(7),
                       ),
                       child: Icon(
@@ -5780,7 +5691,7 @@ class _TorrentFileRow extends StatelessWidget {
                                     maxLines: 1,
                                     style: textTheme.labelSmall?.copyWith(
                                       color: foreground,
-                                      fontSize: 9,
+                                      fontSize: 11,
                                       fontWeight: FontWeight.w400,
                                     ),
                                   ),
@@ -5794,7 +5705,7 @@ class _TorrentFileRow extends StatelessWidget {
                                       maxLines: 1,
                                       style: textTheme.labelSmall?.copyWith(
                                         color: colorScheme.onSurfaceVariant,
-                                        fontSize: 8.5,
+                                        fontSize: 11,
                                         fontWeight: FontWeight.w400,
                                       ),
                                     ),
@@ -5814,7 +5725,7 @@ class _TorrentFileRow extends StatelessWidget {
                               overflow: TextOverflow.visible,
                               style: textTheme.labelSmall?.copyWith(
                                 color: colorScheme.onSurfaceVariant,
-                                fontSize: 8.5,
+                                fontSize: 11,
                                 height: 1.15,
                                 fontWeight: FontWeight.w400,
                               ),
@@ -5829,7 +5740,7 @@ class _TorrentFileRow extends StatelessWidget {
                                 '${strings.fileFormat}: $format',
                                 style: textTheme.labelSmall?.copyWith(
                                   color: colorScheme.onSurfaceVariant,
-                                  fontSize: 8.8,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w400,
                                 ),
                               ),
@@ -5837,7 +5748,7 @@ class _TorrentFileRow extends StatelessWidget {
                                 '${strings.fileSize}: ${formatBytes(file.size)}',
                                 style: textTheme.labelSmall?.copyWith(
                                   color: colorScheme.onSurfaceVariant,
-                                  fontSize: 8.8,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w400,
                                 ),
                               ),
@@ -5848,7 +5759,7 @@ class _TorrentFileRow extends StatelessWidget {
                                 ),
                                 style: textTheme.labelSmall?.copyWith(
                                   color: foreground,
-                                  fontSize: 8.8,
+                                  fontSize: 11.5,
                                   fontWeight: FontWeight.w400,
                                 ),
                               ),
@@ -6072,38 +5983,33 @@ String _compactTaskSource(String source) {
 }
 
 Color _taskStateBackground(DownloadState state, ColorScheme colorScheme) {
-  return switch (state) {
-    DownloadState.running => const Color(0xffe4f4fd),
-    DownloadState.handedOff => const Color(0xffeef2f6),
-    DownloadState.finished => const Color(0xffe8f4ec),
-    DownloadState.failed => const Color(0xffffece7),
-    DownloadState.paused => const Color(0xfffff3d8),
-    DownloadState.queued => const Color(0xfff4f9fd),
-  };
+  return Color.alphaBlend(
+    _taskStateAccent(state, colorScheme).withValues(alpha: 0.045),
+    colorScheme.surface,
+  );
 }
 
 Color _taskProgressFill(ColorScheme colorScheme) {
-  return const Color(0xff9dd8f5).withValues(alpha: 0.72);
+  return colorScheme.primary.withValues(alpha: 0.12);
 }
 
 Color _taskStateBorder(DownloadState state, ColorScheme colorScheme) {
-  return switch (state) {
-    DownloadState.running => colorScheme.primary.withValues(alpha: 0.45),
-    DownloadState.handedOff => colorScheme.outline.withValues(alpha: 0.5),
-    DownloadState.finished => const Color(0xff80b991),
-    DownloadState.failed => colorScheme.error.withValues(alpha: 0.42),
-    DownloadState.paused => const Color(0xffd8a634),
-    DownloadState.queued => colorScheme.outlineVariant.withValues(alpha: 0.72),
-  };
+  return colorScheme.outlineVariant.withValues(alpha: 0.4);
 }
 
 Color _taskStateAccent(DownloadState state, ColorScheme colorScheme) {
   return switch (state) {
     DownloadState.running => colorScheme.primary,
     DownloadState.handedOff => colorScheme.onSurfaceVariant,
-    DownloadState.finished => const Color(0xff1d7a3d),
+    DownloadState.finished =>
+      colorScheme.brightness == Brightness.dark
+          ? const Color(0xff9ad7a5)
+          : const Color(0xff246b38),
     DownloadState.failed => colorScheme.error,
-    DownloadState.paused => const Color(0xff946400),
+    DownloadState.paused =>
+      colorScheme.brightness == Brightness.dark
+          ? const Color(0xfff0c46a)
+          : const Color(0xff7a5100),
     DownloadState.queued => colorScheme.onSurfaceVariant,
   };
 }

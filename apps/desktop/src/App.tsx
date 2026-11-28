@@ -31,6 +31,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import appMark from "../src-tauri/icons/source.svg";
+import packageInfo from "../package.json";
 import "./App.css";
 
 type Protocol =
@@ -805,18 +806,22 @@ function taskMatchesSearch(task: DownloadTask, query: string) {
 }
 
 function formatTaskProgress(task: DownloadTask) {
-  const percent = Math.round(progressRatio(task) * 100);
   const size = task.total_bytes
     ? `${formatBytes(task.downloaded_bytes)} / ${formatBytes(task.total_bytes)}`
     : formatBytes(task.downloaded_bytes);
-  return `${percent}% · ${size}`;
+  return size;
 }
 
 function taskIndicatorLabel(task: DownloadTask) {
   if (task.state === "running") return currentSpeed(task);
   if (task.state === "queued") return "等待启动";
   if (task.state === "paused") return "已暂停";
-  if (task.state === "finished") return "已结束";
+  if (task.state === "finished") {
+    if (!task.finished_at_ms) return "--";
+    const date = new Date(task.finished_at_ms);
+    const pad = (value: number) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  }
   if (task.state === "handed-off") return task.handoff_backend ? `已移交 · ${backendLabel(task.handoff_backend)}` : "已移交";
   return "失败";
 }
@@ -878,6 +883,9 @@ function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const [newTaskError, setNewTaskError] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
+  const creatingTaskRef = useRef(false);
   const [source, setSource] = useState("");
   const [sourceSupport, setSourceSupport] = useState<SupportStatus | null>(null);
   const [fileName, setFileName] = useState("");
@@ -948,13 +956,6 @@ function App() {
         .reduce((total, task) => total + task.downloaded_bytes, 0),
     [tasks],
   );
-  const protocolReadyCount =
-    doctorReport?.protocols.filter((item) => item.executable).length ??
-    supportedNow.size;
-  const protocolTotalCount = doctorReport?.protocols.length ?? supportedNow.size;
-  const protocolCoverage = protocolTotalCount
-    ? Math.round((protocolReadyCount / protocolTotalCount) * 100)
-    : 0;
 
   const runQueue = useCallback(async () => {
     setQueueActive(true);
@@ -1472,24 +1473,26 @@ function App() {
   }
 
   async function createTask() {
+    if (creatingTaskRef.current) return;
+    setNewTaskError("");
     const normalizedSource = source.trim();
     if (!normalizedSource) {
-      setMessage("下载链接不能为空");
+      setNewTaskError("下载链接不能为空");
       return;
     }
     if (torrentMetadataLoading) {
-      setMessage("正在解析 Torrent 文件列表");
+      setNewTaskError("正在解析 Torrent 文件列表");
       return;
     }
     const normalizedOutput = outputDir.trim() || settings.outputDir;
     const normalizedSha256 = normalizeExpectedSha256(expectedSha256);
     if (normalizedSha256 === undefined) {
-      setMessage("SHA-256 需要是 64 位十六进制");
+      setNewTaskError("SHA-256 需要是 64 位十六进制");
       return;
     }
     const selectedTorrentFiles = parseTorrentFileIndices(torrentFileIndices);
     if (selectedTorrentFiles === undefined) {
-      setMessage("Torrent 文件编号只能填写非负整数");
+      setNewTaskError("Torrent 文件编号只能填写非负整数");
       return;
     }
     const detectedProtocol = sourceSupport?.protocol ?? fallbackDetect(normalizedSource);
@@ -1503,7 +1506,7 @@ function App() {
     // 作者: long
     // 旧队列用空编号表示下载全部；文件树显式取消全选时必须阻止提交，不能反向变成全量下载。
     if (torrentFiles.length > 0 && selectedTorrentFileIndices.length === 0) {
-      setMessage("Torrent 至少选择一个文件");
+      setNewTaskError("Torrent 至少选择一个文件");
       return;
     }
     const parsedSpeedLimit = Number.parseFloat(taskSpeedLimit.trim());
@@ -1517,6 +1520,9 @@ function App() {
         ? parsedVariantIndex
         : null;
     let task: DownloadTask;
+    // 作者: long。提交在受理时锁定，失败保留草稿；连续点击不能重复入队。
+    creatingTaskRef.current = true;
+    setCreatingTask(true);
     try {
       task = await invoke<DownloadTask>("enqueue_download", {
         payload: {
@@ -1540,7 +1546,7 @@ function App() {
       });
     } catch (error) {
       if (!isMissingTauriBackendError(error)) {
-        setMessage(safeErrorText(error));
+        setNewTaskError(safeErrorText(error));
         return;
       }
       // 作者: long
@@ -1569,8 +1575,10 @@ function App() {
         total_bytes: null,
         downloaded_bytes: 0,
       });
+    } finally {
+      creatingTaskRef.current = false;
+      setCreatingTask(false);
     }
-
     setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
     setNewDialogOpen(false);
     updateNewTaskSource("");
@@ -1754,6 +1762,7 @@ function App() {
   }
 
   function openNewDialog() {
+    setNewTaskError("");
     setOutputDir(settings.outputDir);
     setCredentialRef("");
     setSourceSupport(source.trim() ? fallbackSupport(source.trim()) : null);
@@ -1771,6 +1780,7 @@ function App() {
   }
 
   function closeNewDialog() {
+    if (creatingTaskRef.current) return;
     setNewDialogOpen(false);
     setSourceSupport(null);
     setHlsVariants([]);
@@ -1785,6 +1795,7 @@ function App() {
   }
 
   function updateNewTaskSource(value: string) {
+    setNewTaskError("");
     const normalizedSource = value.trim();
     const detectedProtocol = normalizedSource ? fallbackDetect(normalizedSource) : null;
     setSource(value);
@@ -1820,6 +1831,7 @@ function App() {
       await createTask();
     } finally {
       torrentSelectionConfirmedRef.current = false;
+      requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="new-task-create"]')?.focus());
     }
   }
 
@@ -1837,57 +1849,25 @@ function App() {
                 </span>
                 <div>
                   <strong>FluxDown</strong>
-                  <span>传输控制台</span>
+                  <span>下载管理</span>
                 </div>
               </div>
 
-              <p className="sidebarSectionTitle">任务状态</p>
-              <nav className="statusNav" aria-label="下载任务状态">
-                {queueFilters.map((item) => (
-                  <button
-                    className={`statusButton ${filter === item ? "active" : ""}`}
-                    data-filter={item}
-                    key={item}
-                    onClick={() => setFilter(item)}
-                  >
-                    <Icon name={filterIcons[item]} />
-                    <span>{item === "all" ? "全部任务" : filterLabel(item)}</span>
-                    <em>{counts[item]}</em>
-                  </button>
-                ))}
+              <nav className="primaryNav" aria-label="主导航">
+                <button className="primaryNavItem active" aria-current="page"><Icon name="download" />任务</button>
+                <button className="primaryNavItem" onClick={() => setPage("settings")}><Icon name="settings" />设置</button>
               </nav>
             </div>
-
-            <div
-              className="protocolPanel"
-              style={{ "--coverage": `${protocolCoverage}%` } as CSSProperties}
-            >
-              <strong>
-                协议能力 {protocolReadyCount} / {protocolTotalCount}
-              </strong>
-              <small>HTTP、M3U8、BT、SFTP、SMB 等后端可用性</small>
-              <div className="protocolMeter">
-                <span />
-              </div>
-              <div className="protocolChips">
-                <span>HTTP</span>
-                <span>M3U8</span>
-                <span>BT</span>
-                <span>SFTP</span>
-                <span>SMB</span>
-              </div>
+            <div className="sidebarFoot">
+              <p aria-live="polite" className="systemMessage">{message}</p>
+              <span>FluxDown · v{packageInfo.version}</span>
             </div>
           </aside>
 
           <section className="workspace">
             <header className="workspaceHeader">
               <div className="titleBlock">
-                <span className="pageEyebrow">传输中心</span>
                 <h1>下载任务</h1>
-                <p aria-live="polite" className="systemMessage">
-                  <i aria-hidden="true" />
-                  {message}
-                </p>
               </div>
               <div className="toolbar">
                 <label className="searchBox">
@@ -1999,18 +1979,27 @@ function App() {
                   <small>{counts.ended} 个任务结束</small>
                 </div>
                 <div className="metric">
-                  <span><Icon name="zap" />队列并发</span>
-                  <strong>
-                    {runningTasks.length} / {settings.concurrency}
-                  </strong>
-                  <small>{settings.autoStart ? "自动接续" : "手动启动"}</small>
-                </div>
-                <div className="metric">
                   <span><Icon name="timer" />剩余时间</span>
                   <strong>{formatRemainingTime(tasks)}</strong>
-                  <small>动态估算</small>
+                  <small>预计</small>
                 </div>
               </div>
+
+              <nav className="statusNav queueSegments" aria-label="下载任务状态">
+                {queueFilters.map((item) => (
+                  <button
+                    className={`statusButton ${filter === item ? "active" : ""}`}
+                    aria-pressed={filter === item}
+                    data-filter={item}
+                    key={item}
+                    onClick={() => setFilter(item)}
+                  >
+                    <Icon name={filterIcons[item]} />
+                    <span>{item === "all" ? "全部任务" : filterLabel(item)}</span>
+                    <em>{counts[item]}</em>
+                  </button>
+                ))}
+              </nav>
 
               <DownloadList
                 activeTaskId={activeTaskId}
@@ -2042,6 +2031,8 @@ function App() {
 
       {newDialogOpen ? (
           <NewTaskDialog
+          error={newTaskError}
+          busy={creatingTask}
           expectedSha256={expectedSha256}
           fileName={fileName}
           credentialRef={credentialRef}
@@ -2095,7 +2086,10 @@ function App() {
         <TorrentSelectionDialog
           files={torrentFiles}
           metadataName={torrentName}
-          onClose={() => setTorrentSelectionOpen(false)}
+          onClose={() => {
+            setTorrentSelectionOpen(false);
+            requestAnimationFrame(() => document.querySelector<HTMLButtonElement>('[data-testid="new-task-create"]')?.focus());
+          }}
           onConfirm={confirmTorrentSelection}
           onSelectAll={(selected) => {
             const next = selected ? torrentFiles.map((file) => file.index) : [];
@@ -2250,7 +2244,7 @@ function emptyTaskSubtitle(
   if (searchQuery.trim()) return "换个关键词，或清空搜索后查看完整任务列表。";
   if (filter === "ended") return "完成的任务会自动出现在这里。";
   if (totalTasks === 0) return "新建任务后会保留在这里，完成和失败任务也会进入历史记录。";
-  return "切换左侧状态，可查看其他下载任务。";
+  return "暂无此状态的任务。";
 }
 
 function TaskRow({
@@ -2353,7 +2347,7 @@ function TaskRow({
           {displayTaskError(task) ? <em>{displayTaskError(task)}</em> : null}
         </div>
       </div>
-      <span className="statusPill">{stateLabel(task.state)}</span>
+      <span className="statusPill">{task.state === "running" && task.total_bytes != null ? `${Math.round(progress * 100)}%` : stateLabel(task.state)}</span>
       <div className="progressCell">
         <div className="progressTrack">
           <span />
@@ -2754,6 +2748,10 @@ function TorrentSelectionDialog({
       <section
         className="taskDialog torrentSelectionDialog"
         data-testid="torrent-selection-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="确认下载内容"
+        onKeyDown={(event) => handleDialogKeys(event, onClose)}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="dialogHeader">
@@ -2765,7 +2763,7 @@ function TorrentSelectionDialog({
             </div>
           </div>
           <div className="dialogTools">
-            <button aria-label="关闭" data-testid="torrent-selection-close" onClick={onClose} title="关闭">
+            <button autoFocus aria-label="关闭" data-testid="torrent-selection-close" onClick={onClose} title="关闭">
               <Icon name="x" />
             </button>
           </div>
@@ -2819,6 +2817,8 @@ function TorrentSelectionDialog({
 }
 
 function NewTaskDialog({
+  error,
+  busy,
   expectedSha256,
   fileName,
   credentialRef,
@@ -2850,6 +2850,8 @@ function NewTaskDialog({
   support,
   torrentFileIndices,
 }: {
+  error: string;
+  busy: boolean;
   expectedSha256: string;
   fileName: string;
   credentialRef: string;
@@ -2889,6 +2891,10 @@ function NewTaskDialog({
       <section
         className="taskDialog"
         data-testid="new-task-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="新建任务"
+        onKeyDown={(event) => handleDialogKeys(event, onClose)}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="dialogHeader">
@@ -2897,25 +2903,28 @@ function NewTaskDialog({
             <h2>新建任务</h2>
           </div>
           <div className="dialogTools">
-            <button aria-label="从剪切板读取" data-testid="new-task-paste" title="从剪切板读取" onClick={onPaste}>
+            <button aria-label="从剪切板读取" data-testid="new-task-paste" title="从剪切板读取" onClick={onPaste} disabled={busy}>
               <Icon name="clipboard" />
             </button>
-            <button aria-label="关闭" data-testid="new-task-close" title="关闭" onClick={onClose}>
+            <button aria-label="关闭" data-testid="new-task-close" title="关闭" onClick={onClose} disabled={busy}>
               <Icon name="x" />
             </button>
           </div>
         </header>
+        <fieldset className="taskFormFields" disabled={busy}>
         <label className="fieldBlock">
           <span>下载链接</span>
           <textarea
             autoFocus
+            disabled={busy}
             data-testid="new-task-source"
             onChange={(event) => onSourceChange(event.target.value)}
             placeholder="粘贴 HTTP、m3u8、torrent、magnet、FTP、SFTP、SMB 等下载源"
-            rows={4}
+            rows={5}
             value={source}
           />
         </label>
+        {error ? <p className="formError" role="alert">{error}</p> : null}
         {support ? <SupportPreview status={support} /> : null}
         <label className="fieldBlock">
           <span>另存为文件名</span>
@@ -2931,6 +2940,7 @@ function NewTaskDialog({
           <div className="pathInputGroup">
             <input
               data-testid="new-task-output-dir"
+              aria-label="保存路径"
               onChange={(event) => onOutputDirChange(event.target.value)}
               value={outputDir}
             />
@@ -2944,25 +2954,6 @@ function NewTaskDialog({
               <Icon name="folder" />
             </button>
           </div>
-        </label>
-        <label className="fieldBlock">
-          <span>SHA-256 校验</span>
-          <input
-            data-testid="new-task-sha256"
-            onChange={(event) => onExpectedSha256Change(event.target.value)}
-            placeholder="可选，64 位十六进制"
-            value={expectedSha256}
-          />
-        </label>
-        <label className="fieldBlock">
-          <span>凭据引用（可选）</span>
-          <input
-            data-testid="new-task-credential-ref"
-            onChange={(event) => onCredentialRefChange(event.target.value)}
-            placeholder="使用设置页或 CLI 保存的系统凭据引用"
-            value={credentialRef}
-          />
-          <small>只保存引用名，用户名和密码不会写入队列文件。</small>
         </label>
         {isTorrentLike ? (
           <div className="fieldBlock torrentSelectionBlock">
@@ -3033,6 +3024,27 @@ function NewTaskDialog({
             <span>保留 TS 原始流（不转封装为 MP4）</span>
           </label>
         ) : null}
+        <details className="advancedOptions" data-testid="new-task-advanced">
+          <summary>更多选项</summary>
+        <label className="fieldBlock">
+          <span>SHA-256 校验</span>
+          <input
+            data-testid="new-task-sha256"
+            onChange={(event) => onExpectedSha256Change(event.target.value)}
+            placeholder="可选，64 位十六进制"
+            value={expectedSha256}
+          />
+        </label>
+        <label className="fieldBlock">
+          <span>凭据引用（可选）</span>
+          <input
+            data-testid="new-task-credential-ref"
+            onChange={(event) => onCredentialRefChange(event.target.value)}
+            placeholder="使用设置页或 CLI 保存的系统凭据引用"
+            value={credentialRef}
+          />
+          <small>只保存引用名，用户名和密码不会写入队列文件。</small>
+        </label>
         <label className="fieldBlock">
           <span>任务限速（MiB/s，留空跟随全局设置）</span>
           <input
@@ -3043,10 +3055,12 @@ function NewTaskDialog({
             value={taskSpeedLimit}
           />
         </label>
+        </details>
+        </fieldset>
         <footer className="dialogFooter">
-          <button data-testid="new-task-cancel" onClick={onClose}>取消</button>
-          <button className="primary" data-testid="new-task-create" disabled={isTorrentLike && torrentMetadataLoading} onClick={onCreate}>
-            创建任务
+          <button data-testid="new-task-cancel" disabled={busy} onClick={onClose}>取消</button>
+          <button className="primary" data-testid="new-task-create" disabled={busy || (isTorrentLike && torrentMetadataLoading)} onClick={onCreate}>
+            {busy ? "正在创建…" : "创建任务"}
           </button>
         </footer>
       </section>
@@ -3067,6 +3081,25 @@ function SupportPreview({ status }: { status: SupportStatus }) {
       <em>{detail}</em>
     </div>
   );
+}
+
+// 作者: long。弹框键盘操作停留在当前层，Escape 只关闭当前弹层，避免焦点进入背景任务。
+function handleDialogKeys(event: React.KeyboardEvent<HTMLElement>, onClose: () => void) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    event.stopPropagation();
+    onClose();
+  }
+  if (event.key !== "Tab") return;
+  const items = Array.from(event.currentTarget.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex="0"]',
+  )).filter((item) => item.getClientRects().length > 0);
+  const first = items[0], last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault(); last?.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault(); first?.focus();
+  }
 }
 
 function TaskMenu({
@@ -3094,9 +3127,30 @@ function TaskMenu({
   onShare: () => void;
   task: DownloadTask;
 }) {
+  const menu = useRef<HTMLElement>(null);
+  const readPosition = useCallback(() => {
+    const row = Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]'))
+      .find((item) => item.dataset.taskId === task.id);
+    const box = row?.getBoundingClientRect();
+    return box ? { top: Math.max(12, Math.min(box.bottom, window.innerHeight - 520)),
+      left: Math.max(12, Math.min(box.right - 330, window.innerWidth - 342)) } : null;
+  }, [task.id]);
+  const [position, setPosition] = useState(readPosition);
+  useEffect(() => {
+    const update = () => setPosition(readPosition());
+    window.addEventListener('resize', update);
+    return () => window.removeEventListener('resize', update);
+  }, [readPosition]);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    menu.current?.querySelector('button')?.focus();
+    return () => previous?.focus();
+  }, []);
   return (
     <div className="menuBackdrop" onMouseDown={onClose}>
-      <section className="taskMenu" onMouseDown={(event) => event.stopPropagation()}>
+      <section ref={menu} className="taskMenu" role="dialog" aria-modal="true" aria-label="任务操作"
+        style={position ? {position: "fixed", ...position} : undefined}
+        onKeyDown={(event) => handleDialogKeys(event, onClose)} onMouseDown={(event) => event.stopPropagation()}>
         <header>
           <strong>{taskTitle(task)}</strong>
           <button aria-label="关闭" onClick={onClose}><Icon name="x" /></button>
@@ -3329,10 +3383,7 @@ function SettingsPage({
           </div>
         </div>
 
-        <div className="settingsTitleBlock">
-          <h1>设置</h1>
-          <p>下载策略与本机能力</p>
-        </div>
+        <nav className="primaryNav" aria-label="主导航"><button className="primaryNavItem" onClick={onBack}><Icon name="download" />任务</button><button className="primaryNavItem active" aria-current="page"><Icon name="settings" />设置</button></nav>
 
         <nav className="settingsNav" aria-label="设置分类">
           {settingsSections.map((item) => (

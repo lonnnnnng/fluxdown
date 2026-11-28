@@ -154,15 +154,23 @@ class MacAccessibilityDriver:
 
     def click_main_button(self, name: str) -> None:
         self.activate()
-        self._osascript(
-            [
-                'tell application "System Events"',
-                f'tell process "{self.process_name}"',
-                f'click button {json.dumps(name, ensure_ascii=False)} of group 1 of UI element 1 of scroll area 1 of group 1 of group 1 of window 1',
-                "end tell",
-                "end tell",
-            ]
-        )
+        self._named_element(name, 'click element\nreturn "clicked"')
+
+    def _named_element(self, name: str, operation: str, *, timeout: float = 5.0) -> str:
+        # 作者: long。弹层与主导航会随布局改变 AX 分组，按可访问名称定位避免把样式重排误判为业务故障。
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            result = self._osascript([
+                'tell application "System Events"', f'tell process "{self.process_name}"',
+                'set allElements to entire contents of window 1',
+                'repeat with element in allElements', 'try',
+                f'if name of element is {json.dumps(name, ensure_ascii=False)} and role of element is not "AXStaticText" then',
+                operation, 'end if', 'end try', 'end repeat', 'end tell', 'end tell',
+            ])
+            if result:
+                return result
+            time.sleep(0.15)
+        raise VerifyError(f'accessible element not found: {name}')
 
     def _dialog_control_rect(self, role: str, group_index: int) -> tuple[int, int, int, int]:
         reference = (
@@ -229,10 +237,12 @@ class MacAccessibilityDriver:
         raise VerifyError(f"dialog field not found: {label}")
 
     def _paste_named_control(self, label: str, value: str) -> None:
-        self._paste_control("text field", self._dialog_field_group(label), value)
+        rect = self._named_element(label, 'return {position of element, size of element}')
+        x, y, width, height = [int(part.strip()) for part in rect.split(',')]
+        self._paste_at(x + width // 3, y + height // 2, value)
 
     def _dialog_named_control_value(self, label: str) -> str:
-        return self._dialog_control_value("text field", self._dialog_field_group(label))
+        return self._named_element(label, 'return value of element')
 
     def _paste_at(self, point_x: int, point_y: int, value: str) -> None:
         self.activate()
@@ -312,55 +322,34 @@ class MacAccessibilityDriver:
         return group_index
 
     def _click_dialog_button(self, name: str, torrent_like: bool, *, timeout: float = 5.0) -> None:
-        group_index = self._dialog_button_group(name, timeout=timeout)
         self.activate()
-        if group_index == 0:
-            reference = (
-                f"button {json.dumps(name, ensure_ascii=False)} of UI element 1 of scroll area 1 "
-                "of group 1 of group 1 of window 1"
-            )
-            self._osascript(
-                [
-                    'tell application "System Events"',
-                    f'tell process "{self.process_name}" to click {reference}',
-                    "end tell",
-                ]
-            )
-            return
-        self._osascript(
-            [
-                'tell application "System Events"',
-                f'tell process "{self.process_name}"',
-                f'click button {json.dumps(name, ensure_ascii=False)} of group {group_index} of UI element 1 of scroll area 1 of group 1 of group 1 of window 1',
-                "end tell",
-                "end tell",
-            ]
-        )
+        self._named_element(name, 'click element\nreturn "clicked"', timeout=timeout)
 
     def add_task(self, case: Any, output_dir: pathlib.Path) -> None:
         output_dir.mkdir(parents=True, exist_ok=True)
         self.click_main_button("新建")
         time.sleep(0.3)
 
-        self._paste_control("text area", 2, case.source)
+        self._paste_named_control("下载链接", case.source)
         # 作者: long
         # 链接输入后桌面端会异步识别协议并重绘弹框；等待重绘完成后再逐项读取新的辅助功能矩形，避免使用旧坐标。
         time.sleep(0.8)
         self._paste_named_control("另存为文件名", case.output_name)
         self._paste_named_control("保存路径", str(output_dir))
         if case.expected_sha256:
+            self.click_main_button("更多选项")
             self._paste_named_control("SHA-256 校验", case.expected_sha256)
         torrent_like = case.protocol in {"torrent", "magnet"}
         if torrent_like and case.torrent_indices:
             self._paste_named_control("文件编号（可选）", case.torrent_indices)
-        expected_values = [("text area", 2, case.source)]
+        expected_values = [("下载链接", case.source)]
         if case.expected_sha256:
-            expected_values.append(("text field", self._dialog_field_group("SHA-256 校验"), case.expected_sha256))
-        for role, group_index, expected in expected_values:
-            actual = self._dialog_control_value(role, group_index)
+            expected_values.append(("SHA-256 校验", case.expected_sha256))
+        for label, expected in expected_values:
+            actual = self._dialog_named_control_value(label)
             if actual != expected:
                 raise VerifyError(
-                    f"dialog field mismatch {role} group={group_index}: expected={expected!r} actual={actual!r}"
+                    f"dialog field mismatch {label}: expected={expected!r} actual={actual!r}"
                 )
         for label, expected in (("另存为文件名", case.output_name), ("保存路径", str(output_dir))):
             actual = self._dialog_named_control_value(label)
@@ -369,7 +358,7 @@ class MacAccessibilityDriver:
         if torrent_like:
             # 作者: long
             # Torrent/Magnet 的 metadata 是异步获取的，必须等文件选择入口出现后再提交，随后确认选择弹框才会真正入队。
-            self._dialog_button_group("选择文件", timeout=30.0)
+            self._named_element("选择文件", 'return name of element', timeout=30.0)
             self._click_dialog_button("创建任务", torrent_like, timeout=10.0)
             self._click_dialog_button("确认并加入队列", torrent_like, timeout=30.0)
         else:

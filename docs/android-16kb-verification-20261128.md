@@ -1,6 +1,6 @@
 # Android 16 KB 对齐修复与验证
 
-日期：2026-11-28。范围：FluxDown `main` 的 Flutter Android，保留现有主线修复；不涉及独立 KDown。pubspec 版本仍为 `1.0.28-alpha.1+29`；arm64 split APK 实际 `versionCode=2029`，`versionName=1.0.28-alpha.1`。本轮仅本地提交，未推送或发布。
+日期：2026-11-28。范围：FluxDown `main` 的 Flutter Android，保留现有主线修复；不涉及独立 KDown。pubspec 版本仍为 `1.0.28-alpha.1+29`；arm64 split APK 实际 `versionCode=2029`，`versionName=1.0.28-alpha.1`。修复已纳入主线提交 `587df95`，尚未发布。
 
 ## 结论
 

@@ -1,13 +1,166 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdown_mobile/main.dart';
+import 'package:fluxdown_mobile/src/app_theme.dart';
 import 'package:fluxdown_mobile/src/download_controller.dart';
 import 'package:fluxdown_mobile/src/download_task.dart';
 import 'package:fluxdown_mobile/src/mobile_torrent.dart';
 import 'package:fluxdown_mobile/src/transfer_metrics.dart';
 
 void main() {
-  testWidgets('compact navigation shifts content in a 26dp bar', (
+  testWidgets('long handoff status wraps inside a narrow task card', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final task =
+        DownloadTask.create(
+          source:
+              'ed2k://|file|example.bin|10|01234567890123456789012345678901234567|/',
+          outputFolder: '/downloads',
+        ).copyWith(
+          state: DownloadState.handedOff,
+          handoffBackend: 'android-external-app',
+          handedOffAt: DateTime(2026, 11, 28),
+        );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: fluxDownTheme(Brightness.dark),
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(
+            context,
+          ).copyWith(textScaler: const TextScaler.linear(1.4)),
+          child: child!,
+        ),
+        home: Scaffold(
+          body: Padding(
+            padding: const EdgeInsets.all(16),
+            child: DownloadTaskCard(
+              strings: AppStrings.en,
+              task: task,
+              onToggle: () {},
+              onStart: () {},
+              onPause: () {},
+              onRemove: () {},
+              onCopySource: () {},
+              onShowProperties: () {},
+              onOpenDetails: () {},
+              onOpenFile: () {},
+              onShareFile: () {},
+              onRedownload: () {},
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'closing metadata preparation ignores late results without enqueue',
+    (tester) async {
+      final metadata = Completer<TorrentMetadata?>();
+      var creates = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => showDialog<void>(
+                  context: context,
+                  builder: (_) => NewTaskDialog(
+                    strings: AppStrings.zh,
+                    defaultOutputFolder: '/downloads',
+                    onPickOutputFolder: () async => null,
+                    onReadClipboard: () async => null,
+                    onScanQr: () async => null,
+                    onLoadStorageStats: (_) async => null,
+                    onInspectTorrentMetadata: (_) => metadata.future,
+                    onCreate:
+                        ({
+                          required source,
+                          required outputFolder,
+                          fileName,
+                          torrentName,
+                          torrentFiles = const [],
+                          selectedTorrentFileIndexes,
+                          expectedSha256,
+                          hlsVariantIndex,
+                          hlsKeepTransportStream = false,
+                        }) async {
+                          creates++;
+                          return true;
+                        },
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('new-task-source')),
+        'magnet:?xt=urn:btih:0123456789012345678901234567890123456789',
+      );
+      await tester.tap(find.byKey(const ValueKey('new-task-submit')));
+      await tester.pump();
+      await tester.tap(find.byKey(const ValueKey('new-task-close')));
+      await tester.pumpAndSettle();
+      metadata.complete(null);
+      await tester.pumpAndSettle();
+      expect(creates, 0);
+      expect(find.byType(NewTaskDialog), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  for (final brightness in Brightness.values) {
+    testWidgets(
+      'narrow new task supports keyboard and large text in $brightness',
+      (tester) async {
+        tester.view.physicalSize = const Size(360, 800);
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.reset);
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: fluxDownTheme(brightness),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(
+                textScaler: const TextScaler.linear(1.3),
+                viewInsets: const EdgeInsets.only(bottom: 280),
+              ),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: NewTaskDialog(
+                strings: AppStrings.zh,
+                defaultOutputFolder: '/downloads',
+                onPickOutputFolder: () async => null,
+                onReadClipboard: () async => null,
+                onScanQr: () async => null,
+                onLoadStorageStats: (_) async => null,
+                onInspectTorrentMetadata: (_) async => null,
+                onCreate: _acceptTask,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        final submit = find.byKey(const ValueKey('new-task-submit'));
+        expect(tester.getBottomRight(submit).dy, lessThan(520));
+        await tester.tap(submit);
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        expect(find.text(AppStrings.zh.sourceRequired), findsOneWidget);
+      },
+    );
+  }
+  testWidgets('floating navigation centers content above the safe area', (
     tester,
   ) async {
     var selectedIndex = 0;
@@ -46,7 +199,8 @@ void main() {
     );
 
     final bar = find.byKey(const ValueKey('compact-home-navigation-bar'));
-    expect(tester.getSize(bar).height, 26);
+    expect(tester.getSize(bar).height, 60);
+    expect(tester.getBottomRight(bar).dy, lessThanOrEqualTo(600 - 24));
 
     final barCenter = tester.getCenter(bar).dy;
     final taskContent = find.byKey(
@@ -58,7 +212,7 @@ void main() {
     final label = find.byKey(
       const ValueKey('compact-home-navigation-label-任务'),
     );
-    expect(tester.getCenter(taskContent).dy, barCenter + 10);
+    expect(tester.getCenter(taskContent).dy, barCenter);
     expect(tester.getRect(indicator).contains(tester.getCenter(label)), isTrue);
     expect(
       tester
@@ -75,7 +229,7 @@ void main() {
           )
           .style
           ?.color,
-      Colors.black,
+      Theme.of(tester.element(label)).colorScheme.onSurfaceVariant,
     );
     final taskInkWell = tester.widget<InkWell>(
       find.byKey(const ValueKey('compact-home-navigation-item-任务')),
@@ -102,7 +256,10 @@ void main() {
           ?.color,
       primary,
     );
-    expect(tester.widget<Text>(label).style?.color, Colors.black);
+    expect(
+      tester.widget<Text>(label).style?.color,
+      Theme.of(tester.element(label)).colorScheme.onSurfaceVariant,
+    );
   });
 
   testWidgets('new task dialog fills clipboard and QR sources', (tester) async {
@@ -264,8 +421,10 @@ void main() {
     expect(speed, 1536);
     expect(find.text('协议能力'), findsNothing);
     final settingsTitle = find.byKey(const ValueKey('settings-page-title'));
-    expect(tester.widget<Text>(settingsTitle).style?.fontSize, 18);
-    expect(tester.getTopLeft(settingsTitle).dy, 10);
+    expect(tester.widget<Text>(settingsTitle).style?.fontSize, 24);
+    await tester.drag(find.byType(ListView).first, const Offset(0, 800));
+    await tester.pumpAndSettle();
+    expect(tester.getTopLeft(settingsTitle).dy, 20);
   });
 
   testWidgets('settings exposes secure credential references', (tester) async {
@@ -302,6 +461,8 @@ void main() {
       ),
     );
 
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pumpAndSettle();
     expect(find.text('安全凭据'), findsOneWidget);
     expect(
       find.byKey(const ValueKey('settings-credential-office-sftp')),
@@ -354,6 +515,8 @@ void main() {
         ),
       );
 
+      await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+      await tester.pumpAndSettle();
       expect(find.text('SFTP 主机密钥'), findsOneWidget);
       expect(find.text('已配置主机密钥'), findsOneWidget);
       await tester.tap(
@@ -413,6 +576,11 @@ void main() {
       await tester.enterText(
         find.byKey(const ValueKey('new-task-source')),
         'https://example.com/private.bin',
+      );
+      await tester.tap(find.byKey(const ValueKey('new-task-advanced')));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(
+        find.byKey(const ValueKey('new-task-credential-reference')),
       );
       await tester.tap(
         find.byKey(const ValueKey('new-task-credential-reference')),
@@ -554,9 +722,9 @@ void main() {
 
     final title = find.byKey(const ValueKey('queue-page-title'));
     final tabs = find.byType(QueueFilterTabs);
-    expect(tester.widget<Text>(title).style?.fontSize, 18);
-    expect(tester.getTopLeft(title).dy, 10);
-    expect(tester.getTopLeft(tabs).dy - tester.getBottomLeft(title).dy, 6);
+    expect(tester.widget<Text>(title).style?.fontSize, 24);
+    expect(tester.getTopLeft(title).dy, 20);
+    expect(tester.getTopLeft(tabs).dy - tester.getBottomLeft(title).dy, 16);
   });
 
   testWidgets('task card toggles on tap and opens actions on long press', (

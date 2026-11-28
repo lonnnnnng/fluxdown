@@ -173,6 +173,8 @@ void main() {
       ),
     );
 
+    await tester.drag(find.byType(ListView).first, const Offset(0, -600));
+    await tester.pumpAndSettle();
     expect(find.text('当前版本'), findsOneWidget);
     expect(find.text('v$mobileAppVersion'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('settings-check-updates')));
