@@ -279,6 +279,11 @@ impl TaskStore {
             return Ok(current.clone());
         }
         task.restart_pending &= current.restart_pending;
+        // 作者: long。失败结果来自启动快照，必须保留进度协程最后落盘的字节，不能把断点显示退回零。
+        if task.state == DownloadState::Failed {
+            task.downloaded_bytes = current.downloaded_bytes;
+            task.total_bytes = current.total_bytes;
+        }
         // 作者: long。执行快照早于进度快照，终态必须从锁内最新版本递增，避免旧版本再次匹配 CAS。
         task.revision = current.revision.saturating_add(1);
         task.updated_at_ms = now_ms().max(current.updated_at_ms.saturating_add(1));
@@ -604,10 +609,7 @@ pub fn default_store_path() -> PathBuf {
 
 async fn read_store_file(path: &Path) -> Result<TaskStoreFile, TaskStoreError> {
     let bytes = fs::read(path).await?;
-    if bytes.is_empty() {
-        return Ok(TaskStoreFile::default());
-    }
-
+    // 作者: long。不存在的队列才是首次启动；已有空文件属于损坏，不能默默覆盖成新队列。
     let mut file: TaskStoreFile = serde_json::from_slice(&bytes)?;
     let mut ids = std::collections::HashSet::new();
     for task in &file.tasks {

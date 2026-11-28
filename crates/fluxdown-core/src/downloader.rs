@@ -4,7 +4,7 @@ use crate::{
     suggested_download_file_name, validate_credential_ref, validate_sha256_text,
 };
 use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
-use futures_util::{StreamExt, stream};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use librqbit::{
     AddTorrent, AddTorrentOptions, Session, SessionOptions, TorrentStatsState, limits::LimitsConfig,
 };
@@ -814,6 +814,7 @@ impl DownloadEngine {
         options: DownloadOptions,
     ) -> Result<DownloadSummary, DownloadError> {
         let _output_guards = claim_output_paths(&request, options.restart_existing).await?;
+        let ownership_source = request.source.clone();
         let validation_cancel = cancel.clone();
         // 作者: long
         // 凭据引用只在本次运行期间解析并注入 URL，队列和任务对象仍只保留引用名，避免把密码写入磁盘。
@@ -856,7 +857,7 @@ impl DownloadEngine {
                 self.download_ftp(request, progress, cancel, options).await
             }
             Protocol::Torrent | Protocol::Magnet => {
-                self.download_torrent(request, progress, cancel, options)
+                self.download_torrent(request, progress, cancel, options, ownership_source)
                     .await
             }
             Protocol::M3u8 => {
@@ -1497,6 +1498,7 @@ impl DownloadEngine {
         progress: Option<ProgressCallback>,
         cancel: Option<CancelToken>,
         options: DownloadOptions,
+        ownership_source: String,
     ) -> Result<DownloadSummary, DownloadError> {
         fs::create_dir_all(&request.output_dir).await?;
         let protocol = request.protocol();
@@ -1558,7 +1560,10 @@ impl DownloadEngine {
                 .into_iter()
                 .map(|path| listed.output_folder.join(path))
                 .collect::<Vec<_>>();
-            let guards = claim_paths(&request, paths.clone(), options.restart_existing).await?;
+            // 作者: long。远程种子请求可注入临时密码，但产物身份仍绑定队列中的原始来源。
+            let mut ownership = request.clone();
+            ownership.source = ownership_source;
+            let guards = claim_paths(&ownership, paths.clone(), options.restart_existing).await?;
             if options.restart_existing {
                 for (index, path) in paths.iter().enumerate() {
                     if (request.torrent_file_indices.is_empty()
@@ -1887,7 +1892,7 @@ impl DownloadEngine {
             .await?
             .error_for_status()?;
         // 作者: long。重定向后的播放列表才是相对 URI 的基准，分片、密钥和 MAP 都沿用该地址。
-        let playlist_url = response.url().clone();
+        let playlist_url = hls_authenticated_url(&playlist_url, response.url().clone());
         let playlist_text =
             String::from_utf8(read_bounded_response(response, MAX_METADATA_BYTES).await?)
                 .map_err(|_| DownloadError::InvalidM3u8)?;
@@ -1920,8 +1925,7 @@ impl DownloadEngine {
                 }) {
                     return Err(DownloadError::UnsupportedHlsAudio);
                 }
-                let variant_url = playlist_url
-                    .join(&variant.uri)
+                let variant_url = hls_resource_url(&playlist_url, &variant.uri)
                     .map_err(|_| DownloadError::InvalidM3u8)?;
                 let response = self
                     .client
@@ -1929,7 +1933,7 @@ impl DownloadEngine {
                     .send()
                     .await?
                     .error_for_status()?;
-                let variant_url = response.url().clone();
+                let variant_url = hls_authenticated_url(&variant_url, response.url().clone());
                 let variant_text =
                     String::from_utf8(read_bounded_response(response, MAX_METADATA_BYTES).await?)
                         .map_err(|_| DownloadError::InvalidM3u8)?;
@@ -1981,8 +1985,7 @@ impl DownloadEngine {
         let mut current_hls_key = None;
         let mut next_implicit_byte_range = None;
         for (index, segment) in media_playlist.segments.iter().enumerate() {
-            let segment_url = media_playlist_url
-                .join(&segment.uri)
+            let segment_url = hls_resource_url(&media_playlist_url, &segment.uri)
                 .map_err(|_| DownloadError::InvalidM3u8)?;
             let segment_sequence = media_playlist.media_sequence + index as u64;
             if let Some(key) = &segment.key {
@@ -2031,8 +2034,7 @@ impl DownloadEngine {
                 permit = HLS_MEMORY.acquire_many((MAX_HLS_SEGMENT_BYTES * 2) as u32) => permit.map_err(|error| std::io::Error::other(error.to_string()))?,
                 _ = wait_for_cancellation(&cancel) => return Err(DownloadError::Paused),
             };
-            let init_url = media_playlist_url
-                .join(&map.uri)
+            let init_url = hls_resource_url(&media_playlist_url, &map.uri)
                 .map_err(|_| DownloadError::InvalidM3u8)?;
             let init_range = hls_map_byte_range(map.byte_range.as_ref())?;
             let bytes = self
@@ -2052,8 +2054,14 @@ impl DownloadEngine {
                     "加密初始化段缺少显式 IV".into(),
                 ));
             }
-            self.decode_hls_segment(&media_playlist_url, key, &bytes, 0, &mut HashMap::new())
-                .await?
+            self.decode_hls_segment(
+                &media_playlist_url,
+                key,
+                &bytes.bytes,
+                0,
+                &mut HashMap::new(),
+            )
+            .await?
         } else {
             Vec::new()
         };
@@ -2083,8 +2091,7 @@ impl DownloadEngine {
                 let segment_cache_dir = segment_cache_dir.clone();
                 let cache_manifest = Arc::clone(&cache_manifest);
                 let cache_metadata = cache_segments
-                    .iter()
-                    .find(|metadata| metadata.index == segment.index)
+                    .get(segment.index)
                     .cloned();
                 async move {
                     if is_cancelled(&cancel) {
@@ -2100,6 +2107,8 @@ impl DownloadEngine {
                     if let Some(cached_length) =
                         validate_hls_cached_segment(&segment_cache_path, cache_metadata.as_ref())
                             .await?
+                        && segment.key.as_ref().is_none_or(|key| key.method == KeyMethod::None)
+                        && engine.hls_cached_entity_is_current(&segment.url, cache_metadata.as_ref(), &cancel).await?
                     {
                         let total =
                             downloaded.fetch_add(cached_length, Ordering::SeqCst) + cached_length;
@@ -2120,7 +2129,7 @@ impl DownloadEngine {
                         .decode_hls_segment(
                             &playlist_url,
                             segment.key.as_ref(),
-                            bytes.as_slice(),
+                            bytes.bytes.as_slice(),
                             segment.media_sequence,
                             &mut key_cache,
                         )
@@ -2135,13 +2144,12 @@ impl DownloadEngine {
                     {
                         let mut checkpoint = cache_manifest.lock().await;
                         let (manifest, last_persist) = &mut *checkpoint;
-                        if let Some(metadata) = manifest
-                            .segments
-                            .iter_mut()
-                            .find(|metadata| metadata.index == segment.index)
+                        if let Some(metadata) = manifest.segments.get_mut(segment.index)
                         {
                             metadata.cached_length = Some(segment_bytes.len() as u64);
                             metadata.cached_sha256 = Some(cached_sha256);
+                            metadata.remote_etag = bytes.etag;
+                            metadata.final_url_sha256 = Some(bytes.final_url_sha256);
                         }
                         // 作者: long
                         // 完整索引按秒合并落盘，避免长视频每完成一片就序列化并 fsync 数千条记录。
@@ -2159,13 +2167,12 @@ impl DownloadEngine {
             })
             // 作者: long。每片最多 32 MiB，限制并发解密输入，避免手机内存随线程设置无界增长。
             .buffer_unordered(options.thread_count.min(4))
-            .collect::<Vec<_>>()
+            .try_collect::<Vec<_>>()
             .await;
 
         write_hls_cache_manifest(&segment_cache_dir, &cache_manifest.lock().await.0).await?;
         let mut segment_lengths = vec![0_u64; segment_count];
-        for result in segment_results {
-            let (index, length) = result?;
+        for (index, length) in segment_results? {
             segment_lengths[index] = length;
         }
 
@@ -2254,7 +2261,7 @@ impl DownloadEngine {
         limiter: DownloadSpeedLimiter,
         cancel: Option<CancelToken>,
         attempts: usize,
-    ) -> Result<Vec<u8>, DownloadError> {
+    ) -> Result<HlsFetchedSegment, DownloadError> {
         let attempts = attempts.max(1);
         let mut last_error = None;
         for attempt in 0..attempts {
@@ -2262,7 +2269,7 @@ impl DownloadEngine {
                 return Err(DownloadError::Paused);
             }
             match self
-                .fetch_hls_segment_bytes(url.clone(), byte_range, limiter.clone(), cancel.clone())
+                .fetch_hls_segment(url.clone(), byte_range, limiter.clone(), cancel.clone())
                 .await
             {
                 Ok(bytes) => return Ok(bytes),
@@ -2287,6 +2294,7 @@ impl DownloadEngine {
         Err(last_error.expect("at least one HLS segment attempt has run"))
     }
 
+    #[cfg(test)]
     async fn fetch_hls_segment_bytes(
         &self,
         url: Url,
@@ -2294,6 +2302,47 @@ impl DownloadEngine {
         limiter: DownloadSpeedLimiter,
         cancel: Option<CancelToken>,
     ) -> Result<Vec<u8>, DownloadError> {
+        Ok(self
+            .fetch_hls_segment(url, byte_range, limiter, cancel)
+            .await?
+            .bytes)
+    }
+
+    async fn hls_cached_entity_is_current(
+        &self,
+        url: &Url,
+        cached: Option<&HlsCacheSegmentMetadata>,
+        cancel: &Option<CancelToken>,
+    ) -> Result<bool, DownloadError> {
+        let Some(cached) = cached else {
+            return Ok(false);
+        };
+        let Some(etag) = &cached.remote_etag else {
+            return Ok(false);
+        };
+        // 作者: long。本地摘要只能证明缓存未损坏；恢复前还要向同一实体核对强 ETag，无可靠身份就重新下载。
+        let response = match send_http(self.client.head(url.clone()), cancel).await {
+            Ok(response) => response,
+            Err(DownloadError::Paused) => return Err(DownloadError::Paused),
+            // 作者: long。HEAD 只是缓存优化；源站不支持时重新 GET，不能阻断原本可下载的资源。
+            Err(_) => return Ok(false),
+        };
+        Ok(response.status() == StatusCode::OK
+            && response
+                .headers()
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                == Some(etag.as_str())
+            && cached.final_url_sha256.as_ref() == Some(&sha256_bytes(response.url().as_str())))
+    }
+
+    async fn fetch_hls_segment(
+        &self,
+        url: Url,
+        byte_range: Option<HlsByteRange>,
+        limiter: DownloadSpeedLimiter,
+        cancel: Option<CancelToken>,
+    ) -> Result<HlsFetchedSegment, DownloadError> {
         let mut request = self.client.get(url.clone());
         if let Some(range) = byte_range {
             if range.length > MAX_HLS_SEGMENT_BYTES as u64 {
@@ -2308,6 +2357,10 @@ impl DownloadEngine {
         }
         let response = send_http(request, &cancel).await?.error_for_status()?;
         let status = response.status();
+        let etag = http_validator(response.headers())
+            .filter(|validator| validator.kind == "etag")
+            .map(|validator| validator.value);
+        let final_url_sha256 = sha256_bytes(response.url().as_str());
         if status == StatusCode::PARTIAL_CONTENT {
             let range = byte_range
                 .ok_or_else(|| DownloadError::InvalidHlsByteRange("未请求范围却收到 206".into()))?;
@@ -2370,7 +2423,11 @@ impl DownloadEngine {
                 "分片响应长度不足或超出范围".into(),
             ));
         }
-        Ok(bytes)
+        Ok(HlsFetchedSegment {
+            bytes,
+            etag,
+            final_url_sha256,
+        })
     }
 
     async fn decode_hls_segment(
@@ -2417,8 +2474,7 @@ impl DownloadEngine {
             .uri
             .as_ref()
             .ok_or_else(|| DownloadError::InvalidHlsKey("missing URI".to_string()))?;
-        let key_url = playlist_url
-            .join(key_uri)
+        let key_url = hls_resource_url(playlist_url, key_uri)
             .map_err(|_| DownloadError::InvalidHlsKey(format!("invalid URI {key_uri}")))?;
         let cache_key = key_url.to_string();
         if let Some(cached) = key_cache.get(&cache_key) {
@@ -2480,22 +2536,25 @@ impl DownloadEngine {
             .map_err(|_| DownloadError::InvalidSmbUrl(request.source.clone()))?;
         let spec = SmbDownloadSpec::from_url(&url, request.file_name.clone())?;
         let output_path = request.output_dir.join(&spec.file_name);
-        let mut client = SmbClient::connect(spec.client_config()).await?;
-        let share = client.connect_share(&spec.share).await?;
-        let mut download = client.download(&share, &spec.remote_path).await?;
+        let mut client = network_step(SmbClient::connect(spec.client_config()), &cancel).await?;
+        let share = network_step(client.connect_share(&spec.share), &cancel).await?;
+        let mut download =
+            network_step(client.download(&share, &spec.remote_path), &cancel).await?;
         let total_bytes = Some(download.size());
         let mut file = crate::safe_output::open_async(&output_path, true, true).await?;
         let mut bytes_written = 0;
         let limiter = DownloadSpeedLimiter::new(options.speed_limit_bps);
         emit_progress(&progress, bytes_written, total_bytes);
 
-        while let Some(chunk) = download.next_chunk().await {
+        // 作者: long。SMB 库仅限制 TCP 连接时间，握手和 READ 也必须能在暂停时释放等待。
+        while let Some(chunk) =
+            network_step(async { download.next_chunk().await.transpose() }, &cancel).await?
+        {
             if is_cancelled(&cancel) {
                 file.flush().await?;
                 return Err(DownloadError::Paused);
             }
 
-            let chunk = chunk?;
             limiter
                 .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
                 .await?;
@@ -2546,6 +2605,16 @@ struct HlsCacheSegmentMetadata {
     byte_range: Option<HlsByteRange>,
     cached_length: Option<u64>,
     cached_sha256: Option<String>,
+    #[serde(default)]
+    remote_etag: Option<String>,
+    #[serde(default)]
+    final_url_sha256: Option<String>,
+}
+
+struct HlsFetchedSegment {
+    bytes: Vec<u8>,
+    etag: Option<String>,
+    final_url_sha256: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -2555,6 +2624,22 @@ struct HlsByteRange {
 }
 
 const HLS_CACHE_MANIFEST_VERSION: u8 = 1;
+
+fn hls_resource_url(base: &Url, reference: &str) -> Result<Url, url::ParseError> {
+    Ok(hls_authenticated_url(base, base.join(reference)?))
+}
+
+fn hls_authenticated_url(source: &Url, mut target: Url) -> Url {
+    // 作者: long。HTTP 库会把 URL 凭据转换为请求头并移除 userinfo；只给同源子资源恢复认证，跨域不传播。
+    if source.origin() == target.origin()
+        && target.username().is_empty()
+        && target.password().is_none()
+    {
+        let _ = target.set_username(source.username());
+        let _ = target.set_password(source.password());
+    }
+    target
+}
 
 fn sha256_bytes(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", Sha256::digest(bytes.as_ref()))
@@ -2580,6 +2665,8 @@ fn hls_cache_manifest(
                 byte_range: segment.byte_range,
                 cached_length: None,
                 cached_sha256: None,
+                remote_etag: None,
+                final_url_sha256: None,
             })
             .collect(),
     }
@@ -3246,6 +3333,10 @@ async fn claim_paths(
             {
                 return Err(DownloadError::OutputConflict(path.display().to_string()));
             }
+            // 作者: long。Torrent 由外部引擎打开文件，也要在交接前拒绝硬链接和非普通目标。
+            if existing.as_ref().is_some_and(|metadata| !metadata.is_dir()) {
+                crate::safe_output::open(&path, false, false)?;
+            }
             guard.rewind()?;
             guard.set_len(0)?;
             guard.write_all(owner.as_bytes())?;
@@ -3382,6 +3473,16 @@ fn output_file_candidates_for_request(request: &DownloadRequest) -> Vec<PathBuf>
         .clone()
         .map(|name| sanitize_download_file_name(&name, "download.bin"))
         .unwrap_or_else(|| inferred_file_name_from_source(&request.source));
+    // 作者: long。SMB 会忽略 URL 尾部空段，锁定名称必须与真正写入的文件一致。
+    let file_name = if request.protocol() == Protocol::Smb {
+        Url::parse(&request.source)
+            .ok()
+            .and_then(|url| SmbDownloadSpec::from_url(&url, request.file_name.clone()).ok())
+            .map(|spec| spec.file_name)
+            .unwrap_or(file_name)
+    } else {
+        file_name
+    };
     let primary = request.output_dir.join(&file_name);
     let mut candidates = Vec::new();
 
@@ -6348,7 +6449,7 @@ fn main() {{
     }
 
     #[tokio::test]
-    async fn hls_segment_cache_skips_network_for_cached_segments() {
+    async fn hls_segment_cache_revalidates_entity_before_reusing_bytes() {
         let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let source = format!("http://{}/playlist.m3u8", server.local_addr().unwrap());
         let playlist_text = "#EXTM3U\n#EXT-X-VERSION:3\n#EXTINF:1,\nseg-1.ts\n#EXTINF:1,\nseg-2.ts\n#EXT-X-ENDLIST\n";
@@ -6375,14 +6476,16 @@ fn main() {{
                         playlist_text_for_server.as_bytes().to_vec(),
                     ),
                     // 作者: long
-                    // 断点恢复断言：seg-1 已在缓存目录，服务器不再提供该分片；
-                    // 只有 seg-2 走网络。
+                    // 强 ETag 证明缓存仍是远端同一内容，只有 HEAD 可用也无需重复下载正文。
+                    "/seg-1.ts" if request.starts_with("HEAD ") => {
+                        ("200 OK", "video/mp2t", Vec::new())
+                    }
                     "/seg-1.ts" => ("404 Not Found", "text/plain", b"gone".to_vec()),
                     "/seg-2.ts" => ("200 OK", "video/mp2t", b"second segment".to_vec()),
                     _ => ("404 Not Found", "text/plain", b"not found".to_vec()),
                 };
                 let header = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {status}\r\nETag: \"v1\"\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                     body.len()
                 );
                 let _ = stream.write_all(header.as_bytes()).await;
@@ -6420,6 +6523,9 @@ fn main() {{
         let mut cache_manifest = hls_cache_manifest(&playlist_url, playlist_text, &segment_specs);
         cache_manifest.segments[0].cached_length = Some("first segment".len() as u64);
         cache_manifest.segments[0].cached_sha256 = Some(sha256_bytes(b"first segment"));
+        cache_manifest.segments[0].remote_etag = Some("\"v1\"".into());
+        cache_manifest.segments[0].final_url_sha256 =
+            Some(sha256_bytes(segment_specs[0].url.as_str()));
         write_hls_cache_manifest(&cache_dir, &cache_manifest)
             .await
             .unwrap();
@@ -6478,6 +6584,8 @@ fn main() {{
             byte_range: None,
             cached_length: Some(expected.len() as u64),
             cached_sha256: Some(sha256_bytes(expected)),
+            remote_etag: None,
+            final_url_sha256: None,
         };
 
         assert_eq!(

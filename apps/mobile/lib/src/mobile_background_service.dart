@@ -7,6 +7,16 @@ import 'package:flutter/services.dart';
 class MobileBackgroundService {
   static const _channel = MethodChannel('dev.fluxdown.mobile/background');
 
+  void setExpirationHandler(Future<void> Function()? onExpired) {
+    _channel.setMethodCallHandler(
+      onExpired == null
+          ? null
+          : (call) async {
+              if (call.method == 'backgroundExpired') await onExpired();
+            },
+    );
+  }
+
   Future<void> start({int runningTasks = 0}) async {
     try {
       await _channel.invokeMethod<void>('startForegroundDownload', {

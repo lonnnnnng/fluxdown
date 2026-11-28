@@ -935,6 +935,8 @@ function App() {
   const confirmedQueue = useRef<QueueSnapshot<DownloadTask>>({ cursor: null, tasks: [] });
   const useLegacyList = useRef(false);
   const listRefresh = useRef<Promise<void> | null>(null);
+  const [queueReadError, setQueueReadError] = useState<string | null>(null);
+  const taskOperations = useRef(new Map<string, number>());
   const updateGeneration = useRef(0);
 
   const counts = useMemo(() => taskCounts(tasks), [tasks]);
@@ -1010,6 +1012,7 @@ function App() {
         const generation = listGeneration.current;
         const previous = confirmedQueue.current;
         let next: QueueSnapshot<DownloadTask> | null = null;
+        let readError: string | null = null;
         try {
           if (!useLegacyList.current) {
             const delta = await invoke<QueueDelta<DownloadTask> | null>("list_downloads_delta", { cursor: previous.cursor });
@@ -1018,18 +1021,23 @@ function App() {
           }
         } catch (error) {
           if (/command.*(?:not found|unknown)|unknown.*command/i.test(String(error))) useLegacyList.current = true;
-          else confirmedQueue.current = { cursor: null, tasks: [] };
+          else readError = safeErrorText(error);
         }
         if (useLegacyList.current) {
-          const result = await invoke<DownloadTask[]>("list_downloads").catch(() => null);
+          const result = await invoke<DownloadTask[]>("list_downloads").catch((error) => { readError = safeErrorText(error); return null; });
           if (result) next = { cursor: null, tasks: result };
         }
         if (generation !== listGeneration.current) {
           continue;
         } else if (next) {
+          setQueueReadError(null);
           confirmedQueue.current = next;
           setTasks(next.tasks);
           if (next.tasks !== previous.tasks) void notifyFinishedTasks(next.tasks);
+        } else if (readError) {
+          // 作者: long。读取失败保留最后可信列表并显示错误；空队列也会重试，不能把损坏误当作无任务。
+          confirmedQueue.current = { cursor: null, tasks: previous.tasks };
+          setQueueReadError(readError);
         }
         // 作者: long。普通定时轮询只复用在途结果，不反复续订循环，否则慢查询会让手动操作永久等待刷新结束。
         return;
@@ -1239,7 +1247,7 @@ function App() {
   }, [refreshTasks]);
 
   useEffect(() => {
-    if (!queueActive && !tasks.some((task) => task.state === "running")) return;
+    if (!queueActive && !queueReadError && !tasks.some((task) => task.state === "running")) return;
     let lastHiddenRefresh = 0;
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -1247,14 +1255,14 @@ function App() {
         lastHiddenRefresh = now;
         void refreshTasks();
       }
-    }, settings.refreshIntervalMs);
+    }, queueReadError ? Math.max(2000, settings.refreshIntervalMs) : settings.refreshIntervalMs);
     const onVisible = () => { if (document.visibilityState === "visible") void refreshTasks(); };
     document.addEventListener("visibilitychange", onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
     };
-  }, [queueActive, refreshTasks, settings.refreshIntervalMs, tasks]);
+  }, [queueActive, queueReadError, refreshTasks, settings.refreshIntervalMs, tasks]);
 
   // 作者: long
   // 新建任务里输入 m3u8 源时，拉取 master playlist 的清晰度列表供用户选择；
@@ -1723,6 +1731,7 @@ function App() {
       return;
     }
     setAction("start");
+    taskOperations.current.set(task.id, (taskOperations.current.get(task.id) ?? 0) + 1);
     setActiveTaskId(task.id);
     listGeneration.current++;
     confirmedQueue.current = { cursor: null, tasks: [] };
@@ -1763,10 +1772,14 @@ function App() {
 
   async function pauseTask(task: DownloadTask) {
     setAction("pause");
+    const operation = (taskOperations.current.get(task.id) ?? 0) + 1;
+    taskOperations.current.set(task.id, operation);
+    listGeneration.current++;
     try {
       const updated = await invoke<DownloadTask>("pause_download", {
         id: task.id,
       });
+      if (taskOperations.current.get(task.id) !== operation) return;
       listGeneration.current++;
       confirmedQueue.current = { cursor: null, tasks: [] };
       setTasks((current) =>
@@ -1782,6 +1795,7 @@ function App() {
 
   async function removeTask(task: DownloadTask) {
     setAction("remove");
+    taskOperations.current.set(task.id, (taskOperations.current.get(task.id) ?? 0) + 1);
     try {
       await invoke<DownloadTask>("remove_download", { id: task.id });
       listGeneration.current++;
@@ -2054,6 +2068,7 @@ function App() {
                 ))}
               </nav>
 
+              {queueReadError ? <div role="alert" className="emptyNote"><span>任务读取失败：{queueReadError}</span><button onClick={() => void refreshTasks()}>重试</button></div> : null}
               <DownloadList
                 activeTaskId={activeTaskId}
                 action={action}
@@ -2657,9 +2672,14 @@ function UpdateDialog({
   onStartUpdate: () => void;
   report: UpdateCheckReport | null;
 }) {
-  const busy = dialogState === "checking" || dialogState === "downloading";
   const currentVersion = report?.current_version ?? "";
   const latestVersion = report?.latest_version ?? "";
+  const closeRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    const previous = document.activeElement as HTMLElement | null;
+    closeRef.current?.focus();
+    return () => previous?.focus();
+  }, []);
 
   return (
     <div
@@ -2670,6 +2690,10 @@ function UpdateDialog({
       <section
         className="taskDialog updateDialog"
         data-testid="update-dialog"
+        role="dialog"
+        aria-modal="true"
+        aria-label="检查更新"
+        onKeyDown={(event) => handleDialogKeys(event, onClose)}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="dialogHeader">
@@ -2681,6 +2705,7 @@ function UpdateDialog({
             <button
               aria-label="关闭"
               data-testid="update-header-close"
+              ref={closeRef}
               title="关闭"
               onClick={onClose}
             >
@@ -2737,7 +2762,7 @@ function UpdateDialog({
         ) : null}
 
         <footer className="dialogFooter">
-          <button data-testid="update-close" disabled={busy} onClick={onClose}>
+          <button data-testid="update-close" onClick={onClose}>
             关闭
           </button>
           {dialogState === "available" ? (

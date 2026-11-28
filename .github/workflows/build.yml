@@ -554,6 +554,12 @@ jobs:
         run: node scripts/prepare-github-release-assets.mjs dist/github-release/raw dist/github-release/assets
       - name: Verify public assets and checksums
         run: npm run verify:github-release
+      - name: Preserve release provenance manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: fluxdown-release-provenance
+          path: dist/github-release/release-manifest.json
+          if-no-files-found: error
       - name: Verify release tag version
         shell: bash
         run: |

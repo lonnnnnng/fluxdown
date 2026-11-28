@@ -1,12 +1,91 @@
 import 'dart:io';
+import 'dart:async';
+import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+class TsRemuxCancelled implements Exception {
+  const TsRemuxCancelled();
+}
+
+class TsRemuxLimit extends FormatException {
+  const TsRemuxLimit() : super('当前本地转封装支持 64 MiB 以内的 TS，请选择保留 TS；原始文件已保留。');
+}
+
+const maxDartTsRemuxBytes = 64 * 1024 * 1024;
 
 Future<int> remuxTsFileToFragmentedMp4({
   required File sourceTs,
   required File outputMp4,
+  bool Function()? isCancelled,
 }) async {
-  final bytes = await sourceTs.readAsBytes();
+  // 作者: long。同步媒体解析放到可终止的 isolate，暂停不会被 UI 线程上的整片解析阻塞。
+  if (isCancelled?.call() == true) throw const TsRemuxCancelled();
+  final result = ReceivePort();
+  final completion = Completer<int>();
+  final subscription = result.listen((message) {
+    if (completion.isCompleted) return;
+    if (message is int) {
+      completion.complete(message);
+    } else if (message is Map && message['limit'] == true) {
+      completion.completeError(const TsRemuxLimit());
+    } else if (message is String) {
+      completion.completeError(FormatException(message));
+    } else if (message is List) {
+      completion.completeError(StateError(message.first.toString()));
+    } else {
+      completion.completeError(StateError('媒体转封装意外中断'));
+    }
+  });
+  Isolate? worker;
+  Timer? timer;
+  try {
+    worker = await Isolate.spawn(
+      _remuxWorker,
+      [result.sendPort, sourceTs.path, outputMp4.path],
+      onError: result.sendPort,
+      onExit: result.sendPort,
+    );
+    timer = Timer.periodic(const Duration(milliseconds: 25), (_) {
+      if (isCancelled?.call() == true && !completion.isCompleted) {
+        completion.completeError(const TsRemuxCancelled());
+      }
+    });
+    return await completion.future;
+  } finally {
+    timer?.cancel();
+    worker?.kill(priority: Isolate.immediate);
+    await subscription.cancel();
+    result.close();
+  }
+}
+
+Future<void> _remuxWorker(List<Object> args) async {
+  final reply = args[0] as SendPort;
+  try {
+    reply.send(
+      await _remuxBounded(File(args[1] as String), File(args[2] as String)),
+    );
+  } on TsRemuxLimit {
+    reply.send({'limit': true});
+  } catch (error) {
+    reply.send(error.toString());
+  }
+}
+
+Future<int> _remuxBounded(File sourceTs, File outputMp4) async {
+  // 作者: long。当前解析器仍保留样本内存，大 TS 明确保留原始流，不能让多份媒体副本耗尽移动堆。
+  if (await sourceTs.length() > maxDartTsRemuxBytes) {
+    throw const TsRemuxLimit();
+  }
+  final buffer = BytesBuilder(copy: false);
+  await for (final chunk in sourceTs.openRead(0, maxDartTsRemuxBytes + 1)) {
+    buffer.add(chunk);
+    if (buffer.length > maxDartTsRemuxBytes) {
+      throw const TsRemuxLimit();
+    }
+  }
+  final bytes = buffer.takeBytes();
   final program = _TsProgramParser(bytes).parse();
   final movie = _Mp4Movie.fromProgram(program);
   final output = movie.writeFragmentedMp4();

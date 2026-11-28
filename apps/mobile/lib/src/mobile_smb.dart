@@ -2,11 +2,12 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:dart_smb2/dart_smb2.dart';
-import 'package:path/path.dart' as p;
 
 import 'download_failure.dart';
 import 'download_task.dart';
 import 'transfer_metrics.dart';
+import 'safe_download_output.dart';
+import 'connection_guard.dart';
 
 class SmbDownloadCancelled implements Exception {
   const SmbDownloadCancelled();
@@ -98,17 +99,23 @@ class MobileSmbClient {
     required bool Function() isCancelled,
     FutureOr<void> Function(int byteCount)? throttleBytes,
     required FutureOr<void> Function(int downloaded, int total) onProgress,
+    required ConnectionGuard guard,
   }) async {
     final sink = outputFile.openWrite();
     var downloaded = 0;
     var total = 0;
     try {
-      await for (final chunk in _pool.streamFile(
-        remotePath,
-        chunkSize: 64 * 1024,
-        onProgress: (_, remoteTotal) => total = remoteTotal,
-        isCanceled: isCancelled,
-      )) {
+      final chunks = StreamIterator(
+        _pool.streamFile(
+          remotePath,
+          chunkSize: 64 * 1024,
+          onProgress: (_, remoteTotal) => total = remoteTotal,
+          isCanceled: isCancelled,
+        ),
+      );
+      guard.own(() => unawaited(chunks.cancel()));
+      while (await guard.wait(chunks.moveNext())) {
+        final chunk = chunks.current;
         if (isCancelled()) {
           throw const SmbDownloadCancelled();
         }
@@ -140,10 +147,9 @@ Future<DownloadTask> downloadSmbTask(
     Uri.parse(task.source),
     fileName: task.fileName,
   );
-  final outputDir = Directory(task.outputFolder);
-  await outputDir.create(recursive: true);
-  final outputFile = File(p.join(outputDir.path, spec.fileName));
-  final client = await MobileSmbClient.connect(spec);
+  // 作者: long。先保护目标，再连接共享；失败或暂停只留下暂存数据，不能截断用户已有文件。
+  final output = await SafeDownloadOutput.claim(task);
+  final guard = ConnectionGuard(isCancelled);
   final speedLimiter = DownloadSpeedLimiter.fromKbps(speedLimitKbps);
 
   var current = task.copyWith(
@@ -153,14 +159,23 @@ Future<DownloadTask> downloadSmbTask(
     clearTotalBytes: true,
     clearError: true,
   );
-  await onProgress(current);
   final speedSampler = TransferSpeedSampler();
 
   try {
+    final client = await guard.wait<MobileSmbClient>(
+      MobileSmbClient.connect(spec),
+      disposeLate: (lateClient) => unawaited(lateClient.close()),
+    );
+    final connectedClient = client;
+    guard.own(
+      () => unawaited(connectedClient.close().catchError((Object _) {})),
+    );
+    await onProgress(current);
     final downloaded = await client.download(
       remotePath: spec.remotePath,
-      outputFile: outputFile,
+      outputFile: output.staging,
       isCancelled: isCancelled,
+      guard: guard,
       throttleBytes: (bytes) =>
           speedLimiter.throttle(bytes, isCancelled: isCancelled),
       onProgress: (bytes, total) async {
@@ -183,6 +198,8 @@ Future<DownloadTask> downloadSmbTask(
         actualBytes: downloaded,
       );
     }
+    if (isCancelled()) throw const SmbDownloadCancelled();
+    await output.publish();
     return current.copyWith(
       state: DownloadState.finished,
       downloadedBytes: downloaded,
@@ -195,7 +212,11 @@ Future<DownloadTask> downloadSmbTask(
       throw const SmbDownloadCancelled();
     }
     rethrow;
+  } on Object {
+    if (isCancelled()) throw const SmbDownloadCancelled();
+    rethrow;
   } finally {
-    await client.close();
+    guard.close();
+    await output.close();
   }
 }

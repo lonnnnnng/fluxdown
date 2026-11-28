@@ -69,6 +69,7 @@ test('publishes exactly 10 files and leaves development artifacts out', (t) => {
   assert.equal(readdirSync(data.assets).some((name) => name.endsWith('release-manifest.json')), false)
   const manifest = JSON.parse(readFileSync(resolve(data.assets, '../release-manifest.json'), 'utf8'))
   assert.equal(manifest.assets.length, 10)
+  assert.match(manifest.sourceCommit, /^[0-9a-f]{40}$/)
   for (const asset of manifest.assets) {
     assert.equal(typeof asset.bytes, 'number')
     assert.match(asset.sha256, /^[0-9a-f]{64}$/)

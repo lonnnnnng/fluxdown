@@ -522,7 +522,10 @@ class DownloadController {
       _emit();
 
       try {
-        final activeTask = _taskById(id).copyWith(source: runtimeTask.source);
+        final activeTask = _taskById(id).copyWith(
+          source: runtimeTask.source,
+          outputIdentitySource: _taskById(id).source,
+        );
         final finished = await _runner.download(
           activeTask,
           speedLimitKbps: speedLimitKbps,
@@ -561,10 +564,14 @@ class DownloadController {
           restartPending: false,
           revision: latestAfterDownload.revision,
           updatedAt: latestAfterDownload.copyWith().updatedAt,
-          finishedAt: finished.state == DownloadState.finished
+          finishedAt:
+              finished.state == DownloadState.finished ||
+                  finished.state == DownloadState.failed
               ? DateTime.now().toUtc()
               : null,
-          clearFinishedAt: finished.state != DownloadState.finished,
+          clearFinishedAt:
+              finished.state != DownloadState.finished &&
+              finished.state != DownloadState.failed,
           clearPausedAt: true,
           currentSpeedBytesPerSecond: 0,
         );

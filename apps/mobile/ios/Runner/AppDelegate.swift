@@ -1,13 +1,18 @@
 import AVFoundation
 import Flutter
 import UIKit
+import UniformTypeIdentifiers
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, UIDocumentPickerDelegate {
   private var nativeChannelsRegistered = false
   private var storageChannel: FlutterMethodChannel?
   private var mediaChannel: FlutterMethodChannel?
+  private var backgroundChannel: FlutterMethodChannel?
   private var backgroundTask: UIBackgroundTaskIdentifier = .invalid
+  private var directoryPickerResult: FlutterResult?
+  private var directoryScopes: [String: URL] = [:]
+  private let directoryBookmarkKey = "FluxDown.directoryBookmarks"
 
   override func application(
     _ application: UIApplication,
@@ -62,11 +67,11 @@ import UIKit
       self?.handleMediaMethod(call, result: result)
     }
 
-    let backgroundChannel = FlutterMethodChannel(
+    backgroundChannel = FlutterMethodChannel(
       name: "dev.fluxdown.mobile/background",
       binaryMessenger: binaryMessenger
     )
-    backgroundChannel.setMethodCallHandler { [weak self] call, result in
+    backgroundChannel?.setMethodCallHandler { [weak self] call, result in
       self?.handleBackgroundMethod(call, result: result)
     }
   }
@@ -79,6 +84,8 @@ import UIKit
     case "beginBackgroundWindow":
       if backgroundTask == .invalid {
         backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "FluxDownDownload") { [weak self] in
+          // 作者: long。系统到期后把暂停交接给 Flutter；仍保留启动恢复，应对系统来不及回调就终止的情形。
+          self?.backgroundChannel?.invokeMethod("backgroundExpired", arguments: nil)
           self?.endBackgroundWindow()
         }
       }
@@ -101,6 +108,37 @@ import UIKit
   }
 
   private func handleStorageMethod(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+    if call.method == "restoreOutputDirectories" {
+      // 作者: long。路径字符串不携带沙盒授权，重启时先恢复 bookmark，再允许 Rust/Dart 访问外部目录。
+      let bookmarks = UserDefaults.standard.dictionary(forKey: directoryBookmarkKey) as? [String: Data] ?? [:]
+      for (path, data) in bookmarks {
+        if directoryScopes[path] != nil { continue }
+        var stale = false
+        if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &stale),
+           url.startAccessingSecurityScopedResource() {
+          directoryScopes[path] = url
+          if stale, let refreshed = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+            var saved = UserDefaults.standard.dictionary(forKey: directoryBookmarkKey) ?? [:]
+            saved[path] = refreshed
+            UserDefaults.standard.set(saved, forKey: directoryBookmarkKey)
+          }
+        }
+      }
+      result(nil)
+      return
+    }
+    if call.method == "pickOutputDirectory" {
+      guard directoryPickerResult == nil, let controller = window?.rootViewController else {
+        result(FlutterError(code: "directory_picker_unavailable", message: "目录选择暂不可用", details: nil))
+        return
+      }
+      let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder], asCopy: false)
+      picker.delegate = self
+      picker.allowsMultipleSelection = false
+      directoryPickerResult = result
+      controller.present(picker, animated: true)
+      return
+    }
     if call.method == "getAllocatedFileBytes" {
       let arguments = call.arguments as? [String: Any]
       let paths = arguments?["paths"] as? [String] ?? []
@@ -158,6 +196,35 @@ import UIKit
       return -1
     }
     return -1
+  }
+
+  func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+    guard let callback = directoryPickerResult else { return }
+    directoryPickerResult = nil
+    guard let url = urls.first else { callback(nil); return }
+    let path = url.path
+    let started = directoryScopes[path] == nil && url.startAccessingSecurityScopedResource()
+    do {
+      // 作者: long。保留用户选择时取得的作用域及书签，下载可能在选择器关闭或应用重启后继续。
+      let bookmark = try url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil)
+      var bookmarks = UserDefaults.standard.dictionary(forKey: directoryBookmarkKey) ?? [:]
+      bookmarks[path] = bookmark
+      UserDefaults.standard.set(bookmarks, forKey: directoryBookmarkKey)
+      if started { directoryScopes[path] = url }
+      callback(path)
+    } catch {
+      if started { url.stopAccessingSecurityScopedResource() }
+      callback(FlutterError(code: "directory_access_failed", message: error.localizedDescription, details: nil))
+    }
+  }
+
+  func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+    directoryPickerResult?(nil)
+    directoryPickerResult = nil
+  }
+
+  deinit {
+    for url in directoryScopes.values { url.stopAccessingSecurityScopedResource() }
   }
 
   private func handleMediaMethod(_ call: FlutterMethodCall, result: @escaping FlutterResult) {

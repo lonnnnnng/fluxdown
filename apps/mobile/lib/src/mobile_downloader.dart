@@ -768,7 +768,13 @@ class MobileDownloadRunner {
     final lease = await SafeDownloadOutput.claim(
       task.copyWith(fileName: outputName),
     );
+    SafeDownloadOutput? transportLease;
     try {
+      if (!keepTransportStream && hlsParts.initSegment == null) {
+        transportLease = await SafeDownloadOutput.claim(
+          task.copyWith(fileName: p.setExtension(outputName, '.ts')),
+        );
+      }
       final outputFile = lease.staging;
       final tempTsFile = File(p.join(lease.directory.path, 'transport.ts'));
       final segmentDir = Directory('${tempTsFile.path}.segments');
@@ -915,17 +921,37 @@ class MobileDownloadRunner {
         rethrow;
       }
 
-      final outputBytes =
-          fragmentedOutputBytes ??
-          (keepTransportStream
-              ? await tempTsFile
-                    .rename(outputFile.path)
-                    .then((_) => outputFile.length())
-              : await _remuxHlsTransportStream(
-                  sourceTs: tempTsFile,
-                  outputMp4: outputFile,
-                  playlistUri: mediaPlaylistUri,
-                ));
+      late final int outputBytes;
+      try {
+        outputBytes =
+            fragmentedOutputBytes ??
+            (keepTransportStream
+                ? await tempTsFile
+                      .rename(outputFile.path)
+                      .then((_) => outputFile.length())
+                : await _remuxHlsTransportStream(
+                    sourceTs: tempTsFile,
+                    outputMp4: outputFile,
+                    playlistUri: mediaPlaylistUri,
+                    taskId: task.id,
+                  ));
+      } on TsRemuxLimit catch (error) {
+        // 作者: long。不能封装的大 TS 仍是完整可用下载；保留产物与待收尾阶段，重试只处理本地文件。
+        if (transportLease == null) rethrow;
+        if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+        await tempTsFile.rename(transportLease.staging.path);
+        final bytes = await transportLease.staging.length();
+        await transportLease.publish();
+        return current.copyWith(
+          fileName: p.basename(transportLease.target.path),
+          downloadedBytes: bytes,
+          totalBytes: bytes,
+          state: DownloadState.failed,
+          hlsPendingFinalize: true,
+          error: error.message,
+          currentSpeedBytesPerSecond: 0,
+        );
+      }
       try {
         if (await tempTsFile.exists()) {
           await tempTsFile.delete();
@@ -948,7 +974,11 @@ class MobileDownloadRunner {
         clearError: true,
       );
     } finally {
-      await lease.close();
+      try {
+        await transportLease?.close();
+      } finally {
+        await lease.close();
+      }
     }
   }
 
@@ -1349,6 +1379,7 @@ class MobileDownloadRunner {
     required File sourceTs,
     required File outputMp4,
     required Uri playlistUri,
+    required String taskId,
   }) async {
     try {
       // 作者: long
@@ -1356,7 +1387,12 @@ class MobileDownloadRunner {
       return await remuxTsFileToFragmentedMp4(
         sourceTs: sourceTs,
         outputMp4: outputMp4,
+        isCancelled: () => _cancelled.contains(taskId),
       );
+    } on TsRemuxCancelled {
+      throw const DownloadCancelled();
+    } on TsRemuxLimit {
+      if (!Platform.isAndroid) rethrow;
     } catch (_) {
       if (await outputMp4.exists()) {
         await outputMp4.delete();

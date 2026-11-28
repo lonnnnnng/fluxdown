@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, watch};
 use tokio::task::JoinSet;
 
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
@@ -249,7 +249,10 @@ impl QueueRunner {
         } else {
             let task = self.store.get(id).await?;
             if task.state == DownloadState::Failed {
-                self.store.set_state(id, DownloadState::Queued).await?
+                // 作者: long。另一个执行器可能已领取或完成重试，锁内检查避免旧失败快照把它重新排队。
+                self.store
+                    .transition(id, &[DownloadState::Failed], DownloadState::Queued)
+                    .await?
             } else {
                 task
             }
@@ -401,7 +404,8 @@ async fn run_one(
     download_options: DownloadOptions,
 ) -> Result<RunAttemptReport, QueueRunnerError> {
     let cancel = CancelToken::default();
-    let (progress_tx, mut progress_rx) = mpsc::unbounded_channel::<DownloadProgress>();
+    // 作者: long。慢盘时只保留最新进度，避免每个网络块排队累积无界内存。
+    let (progress_tx, mut progress_rx) = watch::channel::<Option<DownloadProgress>>(None);
     let progress_task = {
         let store = store.clone();
         let write_lock = Arc::clone(&write_lock);
@@ -411,23 +415,22 @@ async fn run_one(
             let mut last_persist = Instant::now() - Duration::from_millis(500);
             let mut last_speed_sample_at = Instant::now();
             let mut last_speed_sample_bytes = 0_u64;
-            while let Some(progress) = progress_rx.recv().await {
-                progress_task.set_progress(progress.downloaded_bytes, progress.total_bytes);
+            while progress_rx.changed().await.is_ok() {
                 // 作者: long
                 // Torrent/Magnet 在等待首个 Peer 时通常会先拿到总大小但仍是 0 字节；
                 // 这次快照也要落盘，否则移动端只能显示“0 B/未知”，用户无法区分
                 // 正在等待节点和元数据尚未解析完成。
-                if last_persist.elapsed() < Duration::from_millis(250) {
+                tokio::time::sleep(
+                    Duration::from_millis(250).saturating_sub(last_persist.elapsed()),
+                )
+                .await;
+                let Some(progress) = progress_rx.borrow_and_update().clone() else {
                     continue;
-                }
+                };
+                progress_task.set_progress(progress.downloaded_bytes, progress.total_bytes);
                 last_persist = Instant::now();
                 let _guard = write_lock.lock().await;
-                if let Ok(current) = store.get(&progress_task.id).await
-                    && current.state == DownloadState::Paused
-                {
-                    cancel.cancel();
-                    continue;
-                }
+                // 作者: long。set_progress_if_running 已在锁内检查状态，不必为每次进度重复读取整库。
                 let speed_elapsed = last_speed_sample_at.elapsed();
                 let current_speed = if speed_elapsed.is_zero() {
                     0
@@ -491,7 +494,7 @@ async fn run_one(
     let progress_callback = {
         let progress_tx = progress_tx.clone();
         Arc::new(move |progress: DownloadProgress| {
-            let _ = progress_tx.send(progress);
+            progress_tx.send_replace(Some(progress));
         }) as Arc<dyn Fn(DownloadProgress) + Send + Sync>
     };
 

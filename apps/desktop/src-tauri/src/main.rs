@@ -680,23 +680,24 @@ fn existing_task_output_path(task: &DownloadTask) -> PathBuf {
 
 fn resolve_task_output_path(task: &DownloadTask) -> PathBuf {
     let output_dir = resolve_stored_output_dir(&task.output_dir);
-    if matches!(task.protocol, Protocol::Torrent | Protocol::Magnet) {
-        if let Some(relative) = task.completed_output_path.as_ref() {
-            if relative.components().all(|part| {
-                matches!(
-                    part,
-                    std::path::Component::Normal(_) | std::path::Component::CurDir
-                )
-            }) {
-                let candidate = output_dir.join(relative);
-                if let (Ok(base), Ok(resolved)) =
-                    (output_dir.canonicalize(), candidate.canonicalize())
-                    && resolved.starts_with(base)
-                {
-                    return candidate;
-                }
+    // 作者: long。所有协议优先使用实际完成路径；HLS 保留 TS 时不能误打开同名旧 MP4。
+    if let Some(relative) = task.completed_output_path.as_ref() {
+        if relative.components().all(|part| {
+            matches!(
+                part,
+                std::path::Component::Normal(_) | std::path::Component::CurDir
+            )
+        }) {
+            let candidate = output_dir.join(relative);
+            if let (Ok(base), Ok(resolved)) = (output_dir.canonicalize(), candidate.canonicalize())
+                && resolved.starts_with(base)
+            {
+                return candidate;
             }
         }
+        return output_dir;
+    }
+    if matches!(task.protocol, Protocol::Torrent | Protocol::Magnet) {
         // 作者: long。只使用该任务保存的元数据定位，不能在公共下载目录按 basename 猜测其他任务文件。
         let root = if task.torrent_files.len() > 1 {
             task.torrent_name
@@ -748,6 +749,9 @@ fn resolve_task_output_path(task: &DownloadTask) -> PathBuf {
         .unwrap_or_else(|| inferred_file_name_from_source(&task.source));
     if task.protocol == Protocol::M3u8 {
         let base = PathBuf::from(&file_name);
+        if task.hls_keep_transport_stream {
+            return output_dir.join(base.with_extension("ts"));
+        }
         let mp4 = output_dir.join(base.with_extension("mp4"));
         if mp4.exists() {
             return mp4;
@@ -994,7 +998,11 @@ async fn download_and_install_update(
     if UPDATE_GENERATION.load(Ordering::SeqCst) != generation {
         return Err("已取消更新".into());
     }
-    if spawn_platform_installer(&installer.path)? {
+    let installer_path = installer.path.clone();
+    let launched = tokio::task::spawn_blocking(move || spawn_platform_installer(&installer_path))
+        .await
+        .map_err(|error| error.to_string())??;
+    if launched {
         // 作者: long
         // 安装器已接管后，桌面应用延迟退出，避免退出太早导致安装器提示文件被占用。
         let app_for_exit = app.clone();
@@ -1221,10 +1229,10 @@ fn spawn_platform_installer(path: &Path) -> Result<bool, String> {
             .map(|_| true)
             .map_err(|error| format!("启动安装器失败: {error}")),
         "dmg" | "deb" | "rpm" => {
-            // 作者: long
-            // open::that_in_background 返回 JoinHandle，交给系统后台打开即可，无需等待。
-            open::that_in_background(path);
-            Ok(true)
+            // 作者: long。只有系统确认接收安装包才退出，默认处理程序缺失时保留应用并显示错误。
+            open::that(path)
+                .map(|_| true)
+                .map_err(|error| format!("启动安装器失败: {error}"))
         }
         _ => Ok(false),
     }
@@ -2170,6 +2178,28 @@ mod tests {
         );
         task.completed_output_path = Some(PathBuf::from("../file.bin"));
         assert_eq!(resolve_task_output_path(&task), temp.path());
+    }
+
+    #[test]
+    fn hls_open_uses_completed_ts_instead_of_unrelated_mp4() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("movie.mp4"), b"other task").unwrap();
+        std::fs::write(temp.path().join("movie.ts"), b"downloaded").unwrap();
+        let mut task = DownloadTask::from_request(DownloadRequest::new(
+            "http://example.test/movie.m3u8",
+            temp.path(),
+        ));
+        task.completed_output_path = Some(PathBuf::from("movie.ts"));
+        assert_eq!(
+            resolve_task_output_path(&task),
+            temp.path().join("movie.ts")
+        );
+        task.completed_output_path = None;
+        task.hls_keep_transport_stream = true;
+        assert_eq!(
+            resolve_task_output_path(&task),
+            temp.path().join("movie.ts")
+        );
     }
 
     #[tokio::test]

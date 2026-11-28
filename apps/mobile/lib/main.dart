@@ -22,6 +22,7 @@ import 'src/mobile_torrent.dart';
 import 'src/mobile_credential_store.dart';
 import 'src/mobile_background_service.dart';
 import 'src/download_run_tracker.dart';
+import 'src/download_location.dart';
 import 'src/mobile_sftp_host_key.dart';
 import 'src/mobile_update.dart';
 import 'src/protocol_e2e_runner.dart';
@@ -784,6 +785,7 @@ class _DownloadHomeState extends State<DownloadHome>
   var currentTab = MobileHomeTab.tasks;
   var updateChecking = false;
   var _exitDialogShowing = false;
+  var _backgroundExpired = false;
   final backgroundService = MobileBackgroundService();
   late final _runTracker = DownloadRunTracker(backgroundService);
 
@@ -793,12 +795,29 @@ class _DownloadHomeState extends State<DownloadHome>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    backgroundService.setExpirationHandler(() async {
+      _backgroundExpired = true;
+      if (loading) return;
+      // 作者: long。系统即将挂起时先停止后续调度，再持久化排队/运行任务为暂停，避免界面长期显示假运行。
+      final pending = controller.tasks
+          .where(
+            (task) =>
+                task.state == DownloadState.queued ||
+                task.state == DownloadState.running,
+          )
+          .map((task) => task.id)
+          .toList();
+      for (final id in pending) {
+        await controller.pause(id);
+      }
+    });
     _load();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    backgroundService.setExpirationHandler(null);
     unawaited(backgroundService.stop());
     outputController.dispose();
     super.dispose();
@@ -812,6 +831,7 @@ class _DownloadHomeState extends State<DownloadHome>
       return;
     }
     if (state == AppLifecycleState.resumed) {
+      _backgroundExpired = false;
       unawaited(backgroundService.endIosBackgroundWindow());
       _scheduleQueue();
     }
@@ -835,6 +855,7 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> _loadState() async {
+    await DownloadLocation.restoreAccess();
     final documents = await getApplicationDocumentsDirectory();
     credentialVault = MobileCredentialStore();
     RustQueueBackend? rustBackend;
@@ -974,7 +995,7 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   void _scheduleQueue() {
-    if (loading) return;
+    if (loading || _backgroundExpired) return;
     unawaited(
       _runTracker
           .run(
@@ -1163,9 +1184,7 @@ class _DownloadHomeState extends State<DownloadHome>
 
   Future<String?> pickOutputFolderForNewTask() async {
     try {
-      return await FilePicker.getDirectoryPath(
-        dialogTitle: strings.chooseFolder,
-      );
+      return await DownloadLocation.pick(strings.chooseFolder);
     } catch (_) {
       if (mounted) {
         _showSnack(strings.folderSelectionFailed);
@@ -1176,18 +1195,16 @@ class _DownloadHomeState extends State<DownloadHome>
 
   Future<void> pickOutputFolder() async {
     try {
-      final selected = await FilePicker.getDirectoryPath(
-        dialogTitle: strings.chooseFolder,
-      );
+      final selected = await DownloadLocation.pick(strings.chooseFolder);
       if (!mounted) return;
       if (selected == null || selected.trim().isEmpty) {
         _showSnack(strings.folderSelectionCancelled);
         return;
       }
       final normalized = selected.trim();
-      outputController.text = normalized;
       final preferences = await SharedPreferences.getInstance();
       await preferences.setString(_outputFolderPreferenceKey, normalized);
+      outputController.text = normalized;
       await refreshSettingsStorageStats();
       _showSnack(strings.folderSelected);
     } catch (_) {

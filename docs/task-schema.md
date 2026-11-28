@@ -74,6 +74,8 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 
 当前 FFI 队列接口会读取并映射 Torrent metadata、`hlsVariantIndex` 与 `hlsKeepTransportStream`；另有 `fluxdown_torrent_details_async` 提供 metadata 预览。移动端下载器同时通过自己的 camelCase 队列字段执行这些选项。移动正式入口在 native 库可用时优先将 HTTP/HTTPS/WebDAV(S)/HLS，以及已经完成 metadata 选择的 Torrent/Magnet 交给 Rust 队列；metadata 调用失败时新建 Torrent/Magnet 任务直接报错，ed2k 外部移交仍由 Dart/原生适配器执行。库缺失、私钥凭据或初始化失败时普通下载自动回退 Dart，metadata 不回退。
 
+`torrentFileIndices` 的 `null` 保留历史“未指定”语义；非数组、负数、字符串和小数编号明确拒绝，不能过滤成空数组后意外下载全部文件。Dart 运行时的 `outputIdentitySource` 仅用于注入凭据前后的文件归属一致性，不序列化到队列或 FFI JSON。
+
 `fluxdown_queue_upsert(store_path, task_json)` 用于移动端迁移已有任务。已有 ID 只有在传入 `revision` 与当前记录相同、更新时间严格更新时才能提交，成功返回递增后的版本；冲突返回完整当前记录，调用方必须接受其状态和进度，不能只复制版本号重试旧数据。新建重复 ID 明确报错，已有队列中检测到重复 ID 也保留原文件并报错。
 
 `fluxdown_queue_upsert_many(store_path, tasks_json)` 接受相同字段的数组，一次锁定、解析和原子写入队列；返回与输入顺序对应的保存结果。批量中重复 ID 整批拒绝。Flutter 只传变化项，Rust 自己已保存的进度不再逐项写回。新增符号为 ABI 1 的兼容扩展，旧库没有该符号时使用逐项兼容路径。`handedOff` 仍属于端侧例外投影。

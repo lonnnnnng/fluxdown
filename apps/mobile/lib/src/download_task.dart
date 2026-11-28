@@ -71,6 +71,7 @@ class DownloadTask {
     this.hlsKeepTransportStream = false,
     this.hlsPendingFinalize = false,
     this.restartPending = false,
+    this.outputIdentitySource,
   });
 
   factory DownloadTask.create({
@@ -200,6 +201,8 @@ class DownloadTask {
   final bool hlsKeepTransportStream;
   final bool hlsPendingFinalize;
   final bool restartPending;
+  // 作者: long。仅运行期保留凭据注入前的原始来源，跨引擎文件归属一致且不写入持久化 JSON。
+  final String? outputIdentitySource;
 
   double? get progress {
     final total = totalBytes;
@@ -288,6 +291,7 @@ class DownloadTask {
 
   DownloadTask copyWith({
     String? source,
+    String? outputIdentitySource,
     String? outputFolder,
     String? fileName,
     String? protocol,
@@ -332,6 +336,7 @@ class DownloadTask {
     return DownloadTask(
       id: id,
       source: source ?? this.source,
+      outputIdentitySource: outputIdentitySource ?? this.outputIdentitySource,
       outputFolder: outputFolder ?? this.outputFolder,
       fileName: fileName ?? this.fileName,
       protocol: protocol ?? this.protocol,

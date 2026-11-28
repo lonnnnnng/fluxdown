@@ -4,12 +4,13 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart';
 import 'download_task.dart';
+import 'output_file_lock.dart';
 
 class SafeDownloadOutput {
   SafeDownloadOutput._(this.target, this.directory, this.guard, this.key);
   final File target;
   final Directory directory;
-  final RandomAccessFile guard;
+  final OutputFileLock guard;
   final String key;
   static final _active = <String>{};
   File get staging => File(p.join(directory.path, 'payload'));
@@ -22,7 +23,7 @@ class SafeDownloadOutput {
       p.basename(target.path),
     );
     if (!_active.add(key)) throw const FileSystemException('其他任务正在写入同名文件');
-    RandomAccessFile? guard;
+    OutputFileLock? guard;
     try {
       final type = await FileSystemEntity.type(target.path, followLinks: false);
       if (type != FileSystemEntityType.notFound &&
@@ -39,25 +40,44 @@ class SafeDownloadOutput {
           FileSystemEntityType.link) {
         throw const FileSystemException('下载归属标记无效');
       }
+      if (!await owner.exists()) {
+        try {
+          await owner.create(exclusive: true);
+        } on FileSystemException {
+          if (!await owner.exists()) rethrow;
+        }
+      }
+      // 作者: long。身份读取和写入都在输出锁内，不能先读旧归属再等待另一个任务写完。
+      guard = await OutputFileLock.acquire(owner);
+      final lockedType = await FileSystemEntity.type(
+        target.path,
+        followLinks: false,
+      );
+      if (lockedType != FileSystemEntityType.notFound &&
+          lockedType != FileSystemEntityType.file) {
+        throw const FileSystemException('下载目标不是普通文件');
+      }
       final identity = SHA256Digest()
           .process(
-            Uint8List.fromList(utf8.encode('${task.id}\n${task.source}')),
+            Uint8List.fromList(
+              utf8.encode(
+                '${task.id}\n${task.outputIdentitySource ?? task.source}',
+              ),
+            ),
           )
           .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
           .join();
-      if (await owner.exists()) {
-        if (await owner.readAsString() != identity) {
+      final previous = await guard.readIdentity(owner);
+      if (previous.isNotEmpty) {
+        if (previous != identity) {
           throw const FileSystemException('同名文件属于其他任务');
         }
       } else {
-        if (type != FileSystemEntityType.notFound) {
+        if (lockedType != FileSystemEntityType.notFound) {
           throw const FileSystemException('同名文件已存在，请修改文件名');
         }
-        await owner.create(exclusive: true);
-        await owner.writeAsString(identity, flush: true);
+        await guard.writeIdentity(owner, identity);
       }
-      guard = await owner.open(mode: FileMode.append);
-      await guard.lock(FileLock.exclusive);
       return SafeDownloadOutput._(
         target,
         await target.parent.createTemp('.fluxdown-transfer-'),

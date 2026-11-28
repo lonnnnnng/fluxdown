@@ -8,6 +8,9 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import android.net.Uri
 import android.os.StatFs
 import android.os.Handler
 import android.os.Looper
@@ -21,6 +24,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
+    private var storagePermissionResult: MethodChannel.Result? = null
     private val remuxOperations = ConcurrentHashMap<String, AtomicBoolean>()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -38,6 +42,30 @@ class MainActivity : FlutterActivity() {
             "dev.fluxdown.mobile/storage"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
+                "requestStorageAccess" -> {
+                    if (storagePermissionResult != null) {
+                        result.error("storage_request_active", "目录授权正在进行", null)
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        if (Environment.isExternalStorageManager()) {
+                            result.success(true)
+                        } else {
+                            storagePermissionResult = result
+                            try {
+                                // 作者: long。SAF 返回的路径没有普通文件写权限，只有用户在系统页授权后才能交给 Rust。
+                                startActivityForResult(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")), 4104)
+                            } catch (error: Exception) {
+                                storagePermissionResult = null
+                                result.error("storage_permission_failed", error.message, null)
+                            }
+                        }
+                    } else if (checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED) {
+                        result.success(true)
+                    } else {
+                        storagePermissionResult = result
+                        requestPermissions(arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE), 4104)
+                    }
+                }
+
                 "getStorageStats" -> {
                     val requestedPath = call.argument<String>("path") ?: filesDir.absolutePath
                     val target = resolveExistingPath(File(requestedPath))
@@ -177,6 +205,22 @@ class MainActivity : FlutterActivity() {
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4103)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4104 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            storagePermissionResult?.success(Environment.isExternalStorageManager())
+            storagePermissionResult = null
+        }
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 4104) {
+            storagePermissionResult?.success(grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED)
+            storagePermissionResult = null
         }
     }
 

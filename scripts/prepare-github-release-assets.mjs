@@ -101,7 +101,12 @@ function recordAsset(name) {
 }
 
 function writeInternalManifest() {
-  const manifest = { product: 'FluxDown', version, generatedAt: new Date().toISOString(), assets: [...preparedAssets].sort((a, b) => a.name.localeCompare(b.name)) }
+  // 作者: long。内部清单记录实际构建提交与 run，附件摘要之外还能追溯打包来源；不出现在公开下载区。
+  const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim()
+  if (process.env.GITHUB_SHA && process.env.GITHUB_SHA !== sourceCommit) throw new Error('Release checkout does not match workflow source commit')
+  const manifest = { product: 'FluxDown', version, sourceCommit,
+    workflowRun: process.env.GITHUB_RUN_ID ?? null, workflowAttempt: process.env.GITHUB_RUN_ATTEMPT ?? null,
+    generatedAt: new Date().toISOString(), assets: [...preparedAssets].sort((a, b) => a.name.localeCompare(b.name)) }
   const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)
   // 作者: long
   // 清单只服务于上传前完整性校验，放在 assets 外即可避免成为用户下载项；公开页面不展示校验表格。

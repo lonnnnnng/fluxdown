@@ -93,4 +93,24 @@ void main() {
       'endBackgroundWindow',
     ]);
   });
+
+  test('iOS expiration notifies the queue owner', () async {
+    final service = MobileBackgroundService();
+    var expired = false;
+    service.setExpirationHandler(() async {
+      expired = true;
+    });
+    final reply = Completer<void>();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .handlePlatformMessage(
+          'dev.fluxdown.mobile/background',
+          const StandardMethodCodec().encodeMethodCall(
+            const MethodCall('backgroundExpired'),
+          ),
+          (_) => reply.complete(),
+        );
+    await reply.future;
+    expect(expired, isTrue);
+    service.setExpirationHandler(null);
+  });
 }

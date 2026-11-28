@@ -621,13 +621,20 @@ fn request_from_payload(payload: &serde_json::Value) -> Result<DownloadRequest, 
     if let Some(indices) = payload
         .get("torrentFileIndices")
         .or_else(|| payload.get("torrent_file_indices"))
-        .and_then(serde_json::Value::as_array)
+        .filter(|value| !value.is_null())
     {
+        // 作者: long。非法选择不能被过滤成空数组；空数组代表全选，会意外扩大下载范围。
         request.torrent_file_indices = indices
+            .as_array()
+            .ok_or("Torrent 文件选择必须为数组")?
             .iter()
-            .filter_map(serde_json::Value::as_u64)
-            .map(|value| value as usize)
-            .collect();
+            .map(|value| {
+                value
+                    .as_u64()
+                    .and_then(|value| usize::try_from(value).ok())
+                    .ok_or("Torrent 文件编号必须为非负整数")
+            })
+            .collect::<Result<Vec<_>, _>>()?;
     }
     if let Some(name) = payload
         .get("torrentName")
@@ -911,6 +918,27 @@ mod tests {
         expire_completed_run(&state);
         drop(state);
         assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    fn invalid_file_selection_is_rejected_instead_of_becoming_select_all() {
+        for indices in [json!([-1]), json!(["1"]), json!("1"), json!([1.5])] {
+            assert!(request_from_payload(&json!({"source":"magnet:?xt=urn:btih:0123456789012345678901234567890123456789", "torrentFileIndices":indices})).is_err());
+        }
+        assert!(
+            request_from_payload(
+                &json!({"source":"https://example.test/a", "torrentFileIndices":null})
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            request_from_payload(
+                &json!({"source":"https://example.test/a.torrent", "torrentFileIndices":[0,2]})
+            )
+            .unwrap()
+            .torrent_file_indices,
+            vec![0, 2]
+        );
     }
 
     #[test]

@@ -2,6 +2,243 @@ use super::*;
 use crate::{DownloadState, QueueRunner, QueueRunnerOptions, TaskStore};
 use tokio::net::TcpListener;
 
+#[test]
+fn hls_credentials_are_not_forwarded_to_other_origins() {
+    let base = Url::parse("https://user:secret@example.test/master.m3u8").unwrap();
+    assert_eq!(
+        hls_resource_url(&base, "https://example.test/segment")
+            .unwrap()
+            .username(),
+        "user"
+    );
+    assert_eq!(
+        hls_resource_url(&base, "https://other.test/segment")
+            .unwrap()
+            .username(),
+        ""
+    );
+    assert_eq!(
+        hls_resource_url(&base, "http://example.test/segment")
+            .unwrap()
+            .username(),
+        ""
+    );
+}
+
+#[tokio::test]
+async fn hls_cache_head_transport_failure_falls_back_to_get() {
+    let (base, server) = serve(|request| {
+        if request.starts_with("HEAD ") {
+            String::new()
+        } else {
+            response("200 OK", "", "BODY")
+        }
+    })
+    .await;
+    let url = Url::parse(&format!("{base}/segment")).unwrap();
+    let cached = HlsCacheSegmentMetadata {
+        index: 0,
+        url_sha256: sha256_bytes(url.as_str()),
+        media_sequence: 0,
+        byte_range: None,
+        cached_length: Some(4),
+        cached_sha256: Some(sha256_bytes(b"OLD!")),
+        remote_etag: Some("\"v1\"".into()),
+        final_url_sha256: Some(sha256_bytes(url.as_str())),
+    };
+    let engine = DownloadEngine::new();
+    assert!(
+        !engine
+            .hls_cached_entity_is_current(&url, Some(&cached), &None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        engine
+            .fetch_hls_segment_bytes(url, None, DownloadSpeedLimiter::new(None), None)
+            .await
+            .unwrap(),
+        b"BODY"
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_cached_bytes_are_refetched_after_remote_entity_change() {
+    let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment\n#EXT-X-ENDLIST\n";
+    let (base, server) = serve(move |request| {
+        if request.starts_with("GET /movie.m3u8 ") {
+            response("200 OK", "", playlist)
+        } else if request.starts_with("HEAD ") {
+            response("200 OK", "ETag: \"v2\"\r\n", "")
+        } else {
+            response("200 OK", "ETag: \"v2\"\r\n", "NEW!")
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut request = DownloadRequest::new(format!("{base}/movie.m3u8"), dir.path());
+    request.hls_keep_transport_stream = Some(true);
+    drop(claim_output_paths(&request, false).await.unwrap());
+    let cache = hls_segment_cache_dir(&dir.path().join("movie.mp4"));
+    fs::create_dir_all(&cache).await.unwrap();
+    fs::write(hls_segment_cache_file(&cache, 0), b"OLD!")
+        .await
+        .unwrap();
+    let url = Url::parse(&request.source).unwrap();
+    let specs = vec![HlsSegmentSpec {
+        index: 0,
+        url: url.join("segment").unwrap(),
+        media_sequence: 0,
+        key: None,
+        byte_range: None,
+    }];
+    let mut manifest = hls_cache_manifest(&url, playlist, &specs);
+    manifest.segments[0].cached_length = Some(4);
+    manifest.segments[0].cached_sha256 = Some(sha256_bytes(b"OLD!"));
+    manifest.segments[0].remote_etag = Some("\"v1\"".into());
+    manifest.segments[0].final_url_sha256 = Some(sha256_bytes(specs[0].url.as_str()));
+    write_hls_cache_manifest(&cache, &manifest).await.unwrap();
+    let result = DownloadEngine::new().download(request).await.unwrap();
+    assert_eq!(fs::read(result.output_path).await.unwrap(), b"NEW!");
+    server.abort();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn torrent_output_claim_rejects_owned_hardlink_before_engine_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let request = DownloadRequest::new(
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        dir.path(),
+    );
+    let path = dir.path().join("selected.bin");
+    drop(
+        claim_paths(&request, vec![path.clone()], false)
+            .await
+            .unwrap(),
+    );
+    let victim = dir.path().join("victim");
+    fs::write(&victim, b"KEEP").await.unwrap();
+    std::fs::hard_link(&victim, &path).unwrap();
+    assert!(claim_paths(&request, vec![path], false).await.is_err());
+    assert_eq!(fs::read(victim).await.unwrap(), b"KEEP");
+}
+
+#[tokio::test]
+async fn smb_stalled_handshake_can_be_cancelled() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = format!("smb://{}/share/file.bin", listener.local_addr().unwrap());
+    let (connected, accepted) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (_socket, _) = listener.accept().await.unwrap();
+        let _ = connected.send(());
+        std::future::pending::<()>().await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = CancelToken::default();
+    let operation = tokio::spawn({
+        let cancel = cancel.clone();
+        let request = DownloadRequest::new(source, dir.path());
+        async move {
+            DownloadEngine::new()
+                .download_with_control(request, None, Some(cancel))
+                .await
+        }
+    });
+    accepted.await.unwrap();
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(2), operation).await;
+    server.abort();
+    assert!(matches!(
+        result.unwrap().unwrap(),
+        Err(DownloadError::Paused)
+    ));
+}
+
+#[tokio::test]
+async fn smb_trailing_slash_locks_actual_output() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("file.bin"), b"KEEP")
+        .await
+        .unwrap();
+    let request = DownloadRequest::new("smb://nas/share/file.bin/", dir.path());
+    assert!(claim_output_paths(&request, false).await.is_err());
+}
+
+#[tokio::test]
+async fn failed_attempt_preserves_persisted_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::new(dir.path().join("queue.json"));
+    let task = store
+        .enqueue(DownloadRequest::new("http://example.test/a", dir.path()))
+        .await
+        .unwrap();
+    let mut attempt = store
+        .set_state(&task.id, DownloadState::Running)
+        .await
+        .unwrap();
+    store
+        .set_progress_if_running(&task.id, 64, Some(128), 12)
+        .await
+        .unwrap();
+    attempt.fail("broken connection");
+    let failed = store.finish_attempt(attempt, None).await.unwrap();
+    assert_eq!(
+        (failed.downloaded_bytes, failed.total_bytes),
+        (64, Some(128))
+    );
+    assert_eq!(failed.current_speed_bytes_per_second, 0);
+}
+
+#[tokio::test]
+async fn empty_existing_store_is_corruption_not_an_empty_queue() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("queue.json");
+    fs::write(&path, []).await.unwrap();
+    let store = TaskStore::new(&path);
+    assert!(store.list().await.is_err());
+    assert!(
+        store
+            .enqueue(DownloadRequest::new("http://example.test/a", dir.path()))
+            .await
+            .is_err()
+    );
+    assert!(fs::read(path).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn hls_same_origin_subresources_keep_authentication() {
+    let (base, server) = serve(|request| {
+        if !request
+            .to_ascii_lowercase()
+            .contains("authorization: basic dxnlcjpwyxnz")
+        {
+            return response("401 Unauthorized", "", "");
+        }
+        if request.starts_with("GET /segment ") {
+            response("200 OK", "", "MEDIA")
+        } else {
+            response(
+                "200 OK",
+                "",
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nsegment\n#EXT-X-ENDLIST\n",
+            )
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = base.replacen("http://", "http://user:pass@", 1) + "/movie.m3u8";
+    let mut request = DownloadRequest::new(source, dir.path());
+    request.hls_keep_transport_stream = Some(true);
+    let result = DownloadEngine::new().download(request).await;
+    server.abort();
+    assert_eq!(
+        fs::read(result.unwrap().output_path).await.unwrap(),
+        b"MEDIA"
+    );
+}
+
 #[tokio::test]
 async fn unowned_outputs_and_symlinks_are_never_overwritten() {
     let dir = tempfile::tempdir().unwrap();
