@@ -33,6 +33,9 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MIN_CONCURRENCY: usize = 1;
 const MAX_CONCURRENCY: usize = 30;
+mod queue_snapshot;
+static QUEUE_SNAPSHOT: tokio::sync::Mutex<Option<(PathBuf, queue_snapshot::QueueSnapshotCache)>> =
+    tokio::sync::Mutex::const_new(None);
 static UPDATE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default, Deserialize)]
@@ -143,6 +146,29 @@ async fn list_downloads() -> Result<Vec<DownloadTask>, String> {
     let store = TaskStore::new(default_store_path());
     migrate_download_paths(&store)
         .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn list_downloads_delta(
+    cursor: Option<String>,
+) -> Result<queue_snapshot::QueueDelta, String> {
+    // 作者: long。缓存只保存最新快照指纹；过期游标返回全量，禁止把不连续差量合并到用户界面。
+    // 锁覆盖读取，防止并发查询按相反顺序发布；仍执行原有恢复与路径迁移，不缓存磁盘任务本身。
+    let mut cached = QUEUE_SNAPSHOT.lock().await;
+    let path = default_store_path();
+    if cached
+        .as_ref()
+        .is_none_or(|(previous, _)| previous != &path)
+    {
+        *cached = Some((path, queue_snapshot::QueueSnapshotCache::default()));
+    }
+    let tasks = list_downloads().await?;
+    cached
+        .as_mut()
+        .expect("initialized snapshot")
+        .1
+        .diff(cursor.as_deref(), tasks)
         .map_err(|error| error.to_string())
 }
 
@@ -1414,6 +1440,7 @@ fn main() {
             plan_download,
             enqueue_download,
             list_downloads,
+            list_downloads_delta,
             pause_download,
             resume_download,
             remove_download,
@@ -3605,6 +3632,34 @@ mod tests {
                 home.join("FluxDownTest")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn desktop_delta_preserves_recovery_migration_and_deletions() {
+        let _guard = DESKTOP_COMMAND_ENV_LOCK.lock().await;
+        let temp = tempfile::tempdir().unwrap();
+        let _xdg = EnvVarGuard::set("XDG_DATA_HOME", temp.path().join("xdg"));
+        let store = TaskStore::new(default_store_path());
+        let mut stale = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/stale",
+                "./downloads",
+            ))
+            .await
+            .unwrap();
+        stale.set_state(DownloadState::Running);
+        stale.updated_at_ms = 0;
+        store.update(stale.clone()).await.unwrap();
+        let first = list_downloads_delta(None).await.unwrap();
+        assert!(first.reset);
+        assert_eq!(first.changed[0].state, DownloadState::Paused);
+        assert_eq!(first.changed[0].output_dir, default_output_dir_path());
+        let unchanged = list_downloads_delta(Some(first.cursor)).await.unwrap();
+        assert!(unchanged.changed.is_empty());
+        store.remove(&stale.id).await.unwrap();
+        let removed = list_downloads_delta(Some(unchanged.cursor)).await.unwrap();
+        assert_eq!(removed.removed, vec![stale.id]);
+        assert_eq!(removed.order, Some(vec![]));
     }
 
     #[tokio::test]

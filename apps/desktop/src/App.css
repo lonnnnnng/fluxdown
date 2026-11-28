@@ -619,8 +619,6 @@ textarea:focus-visible,
 
 .taskRow {
   position: relative;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 78px;
   min-height: 64px;
   overflow: hidden;
   padding: 9px 14px;
@@ -629,9 +627,13 @@ textarea:focus-visible,
   cursor: pointer;
 }
 
-.taskRow:last-child {
+.virtualTaskItem.lastTask .taskRow {
   border-bottom: 0;
 }
+
+.virtualTaskList { overflow-anchor: none; }
+.virtualTaskCanvas { position: relative; width: 100%; }
+.virtualTaskItem { position: absolute; top: 0; left: 0; width: 100%; }
 
 .taskRow::before {
   position: absolute;

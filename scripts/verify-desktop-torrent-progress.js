@@ -115,7 +115,7 @@ async (page) => {
   await page.getByRole('button', { name: '刷新列表', exact: true }).click();
   await open();
   check(await page.locator('[data-file-index="0"] button').isEnabled()
-    && await page.locator('[data-file-index="1"] button').isDisabled(), 'finished selected files can open but unselected files cannot');
+    && await page.locator('[data-file-index="1"]').count() === 0, 'finished details show only selected files and allow opening');
   await page.locator('[data-file-index="0"] button').click();
   check(await page.evaluate(() => window.__torrentProgressTest.opened.fileIndex) === 0, 'file open passes the metadata index');
   await page.getByTestId('torrent-details-close').click();
@@ -123,23 +123,27 @@ async (page) => {
   await page.getByTestId('new-task-button').click();
   await page.getByTestId('new-task-source').fill('https://example.com/selection.torrent');
   await page.getByTestId('new-task-torrent-files').waitFor();
-  check(await page.getByTestId('new-task-torrent-file-0').isChecked()
-    && await page.getByTestId('new-task-torrent-file-1').isChecked(), 'metadata files initially selected');
   await page.getByTestId('new-task-dialog').screenshot({ path: 'output/playwright/torrent-new-task-compact.png' });
-  await page.getByTestId('new-task-torrent-file-1').uncheck();
+  await page.getByTestId('new-task-create').click();
+  check(await page.getByTestId('torrent-selection-file-0').isChecked()
+    && await page.getByTestId('torrent-selection-file-1').isChecked(), 'metadata files initially selected');
+  await page.getByTestId('torrent-selection-file-1').uncheck();
+  await page.getByTestId('torrent-selection-cancel').click();
   const callsBeforeRename = await page.evaluate(() => window.__torrentProgressTest.calls);
   await page.getByTestId('new-task-file-name').fill('手工命名');
   await page.waitForTimeout(400);
-  check(!await page.getByTestId('new-task-torrent-file-1').isChecked()
+  await page.getByTestId('new-task-create').click();
+  check(!await page.getByTestId('torrent-selection-file-1').isChecked()
     && await page.evaluate(() => window.__torrentProgressTest.calls) === callsBeforeRename,
   'renaming preserves selection without refetch');
-  await page.getByTestId('new-task-torrent-file-0').uncheck();
-  await page.getByTestId('new-task-create').click();
+  await page.getByTestId('torrent-selection-file-0').uncheck();
   check(await page.getByTestId('new-task-dialog').isVisible()
+    && await page.getByTestId('torrent-selection-confirm').isDisabled()
     && await page.evaluate(() => window.__torrentProgressTest.enqueued) === null,
   'empty explicit selection cannot become download all');
-  await page.getByTestId('new-task-torrent-file-1').check();
-  await page.getByTestId('new-task-create').click();
+  await page.getByTestId('torrent-selection-file-1').check();
+  await page.getByTestId('torrent-selection-confirm').click();
+  await page.waitForFunction(() => window.__torrentProgressTest.enqueued !== null);
   check(await page.evaluate(() => JSON.stringify(window.__torrentProgressTest.enqueued.torrent_file_indices)) === '[1]',
     'selected file indices reach enqueue payload');
   return { passed: results.length, checks: results };

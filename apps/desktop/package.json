@@ -7,12 +7,14 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
+    "test:queue": "node --test ../../scripts/queue-snapshot.test.mjs",
     "preview": "vite preview",
     "tauri:dev": "tauri dev",
     "tauri:build": "node ../../scripts/clean-tauri-temp.mjs && node ../../scripts/tauri-build.mjs",
     "tauri:dmg": "npm run tauri:build && node ../../scripts/create-macos-dmg.mjs"
   },
   "dependencies": {
+    "@tanstack/react-virtual": "3.14.28",
     "@tauri-apps/api": "^2.9.1",
     "@tauri-apps/plugin-dialog": "2.7.3",
     "lucide-react": "^1.27.0",

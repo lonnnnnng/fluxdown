@@ -32,6 +32,9 @@ import {
 } from "lucide-react";
 import appMark from "../src-tauri/icons/source.svg";
 import packageInfo from "../package.json";
+import { VirtualTaskList } from "./VirtualTaskList";
+import { applyQueueDelta } from "./queueSnapshot";
+import type { QueueDelta, QueueSnapshot } from "./queueSnapshot";
 import "./App.css";
 
 type Protocol =
@@ -929,8 +932,9 @@ function App() {
   const dismissedClipboardRef = useRef<Set<string>>(new Set());
   const autoRunKeyRef = useRef("");
   const listGeneration = useRef(0);
+  const confirmedQueue = useRef<QueueSnapshot<DownloadTask>>({ cursor: null, tasks: [] });
+  const useLegacyList = useRef(false);
   const listRefresh = useRef<Promise<void> | null>(null);
-  const listRefreshAgain = useRef(false);
   const updateGeneration = useRef(0);
 
   const counts = useMemo(() => taskCounts(tasks), [tasks]);
@@ -999,21 +1003,37 @@ function App() {
   }, [settings.notifyOnFinish]);
 
   const refreshTasks = useCallback(async () => {
-    listRefreshAgain.current = true;
     if (listRefresh.current) return listRefresh.current;
     // 作者: long。慢查询只保留一个在途请求；操作变更后再查询，避免旧结果回滚或轮询持续饿死刷新。
     const running = (async () => {
-      do {
-        listRefreshAgain.current = false;
+      while (true) {
         const generation = listGeneration.current;
-        const result = await invoke<DownloadTask[]>("list_downloads").catch(() => null);
-        if (generation !== listGeneration.current) {
-          listRefreshAgain.current = true;
-        } else if (result) {
-          setTasks(result);
-          void notifyFinishedTasks(result);
+        const previous = confirmedQueue.current;
+        let next: QueueSnapshot<DownloadTask> | null = null;
+        try {
+          if (!useLegacyList.current) {
+            const delta = await invoke<QueueDelta<DownloadTask> | null>("list_downloads_delta", { cursor: previous.cursor });
+            if (delta && typeof delta.cursor === "string") next = applyQueueDelta(previous, delta);
+            else useLegacyList.current = true;
+          }
+        } catch (error) {
+          if (/command.*(?:not found|unknown)|unknown.*command/i.test(String(error))) useLegacyList.current = true;
+          else confirmedQueue.current = { cursor: null, tasks: [] };
         }
-      } while (listRefreshAgain.current);
+        if (useLegacyList.current) {
+          const result = await invoke<DownloadTask[]>("list_downloads").catch(() => null);
+          if (result) next = { cursor: null, tasks: result };
+        }
+        if (generation !== listGeneration.current) {
+          continue;
+        } else if (next) {
+          confirmedQueue.current = next;
+          setTasks(next.tasks);
+          if (next.tasks !== previous.tasks) void notifyFinishedTasks(next.tasks);
+        }
+        // 作者: long。普通定时轮询只复用在途结果，不反复续订循环，否则慢查询会让手动操作永久等待刷新结束。
+        return;
+      }
     })();
     listRefresh.current = running;
     try { await running; } finally { listRefresh.current = null; }
@@ -1606,6 +1626,7 @@ function App() {
       setCreatingTask(false);
     }
     listGeneration.current++;
+    confirmedQueue.current = { cursor: null, tasks: [] };
     setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
     setNewDialogOpen(false);
     updateNewTaskSource("");
@@ -1704,6 +1725,7 @@ function App() {
     setAction("start");
     setActiveTaskId(task.id);
     listGeneration.current++;
+    confirmedQueue.current = { cursor: null, tasks: [] };
     setTasks((current) =>
       current.map((item) =>
         item.id === task.id ? { ...item, state: "running" } : item,
@@ -1746,6 +1768,7 @@ function App() {
         id: task.id,
       });
       listGeneration.current++;
+      confirmedQueue.current = { cursor: null, tasks: [] };
       setTasks((current) =>
         current.map((item) => (item.id === task.id ? updated : item)),
       );
@@ -1762,6 +1785,7 @@ function App() {
     try {
       await invoke<DownloadTask>("remove_download", { id: task.id });
       listGeneration.current++;
+      confirmedQueue.current = { cursor: null, tasks: [] };
       setTasks((current) => current.filter((item) => item.id !== task.id));
       setMessage(`${taskTitle(task)} 已删除`);
     } catch (error) {
@@ -2227,8 +2251,8 @@ function DownloadList({
         <span>指标</span>
         <span aria-hidden="true" />
       </div>
-      <div className="taskList" data-testid="task-list">
-        {tasks.length === 0 ? (
+      <VirtualTaskList key={`${filter}:${searchQuery}`} items={tasks} pinnedId={menuTaskId}
+        empty={
           <div className="emptyNote">
             <span className="emptyGlyph" aria-hidden="true">
               <Icon name="download" />
@@ -2236,8 +2260,8 @@ function DownloadList({
             <span>{emptyTitle}</span>
             <strong>{emptySubtitle}</strong>
           </div>
-        ) : (
-          tasks.map((task) => (
+        }
+        renderItem={(task) => (
             <TaskRow
               action={activeTaskId === task.id ? action : "idle"}
               key={task.id}
@@ -2247,9 +2271,8 @@ function DownloadList({
               onToggle={onToggle}
               task={task}
             />
-          ))
-        )}
-      </div>
+          )}
+      />
     </section>
   );
 }
@@ -2295,6 +2318,10 @@ function TaskRow({
   const width = `${Math.round(progress * 100)}%`;
   const longPressTimerRef = useRef<number | null>(null);
   const longPressTriggeredRef = useRef(false);
+
+  useEffect(() => () => {
+    if (longPressTimerRef.current !== null) window.clearTimeout(longPressTimerRef.current);
+  }, []);
 
   function cancelLongPress() {
     if (longPressTimerRef.current !== null) {
@@ -3172,8 +3199,12 @@ function TaskMenu({
   useEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
     menu.current?.querySelector('button')?.focus();
-    return () => previous?.focus();
-  }, []);
+    return () => {
+      if (previous?.isConnected) previous.focus();
+      else Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]'))
+        .find((row) => row.dataset.taskId === task.id)?.querySelector('button')?.focus();
+    };
+  }, [task.id]);
   return (
     <div className="menuBackdrop" onMouseDown={onClose}>
       <section ref={menu} className="taskMenu" role="dialog" aria-modal="true" aria-label="任务操作"
