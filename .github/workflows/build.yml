@@ -234,7 +234,15 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk --version 4.1.2 --locked
       - name: Install pinned Android NDK
-        run: sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0"
+        shell: bash
+        run: |
+          # 作者: long。runner 已安装 SDK，但 cmdline-tools 未必进入 PATH，使用 SDK 根目录定位工具。
+          sdk_manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$sdk_manager" ]; then
+            echo "Android SDK manager is missing: $sdk_manager"
+            exit 1
+          fi
+          "$sdk_manager" "ndk;28.2.13676358" "build-tools;36.0.0"
       - name: Build Rust FFI library for Android
         shell: bash
         run: |

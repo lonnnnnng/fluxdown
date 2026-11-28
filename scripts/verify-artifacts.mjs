@@ -304,7 +304,8 @@ function verifyCiConfig() {
     'Verify Android release certificate',
     'test "$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)" = true',
     'cargo install cargo-ndk --version 4.1.2 --locked',
-    'sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0"',
+    'sdk_manager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"',
+    '"$sdk_manager" "ndk;28.2.13676358" "build-tools;36.0.0"',
   ]) {
     if (!workflow.includes(required)) fail(`Release guard missing: ${required}`)
   }

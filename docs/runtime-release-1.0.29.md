@@ -57,6 +57,8 @@ Android 使用 Flutter 3.41.9，在 `apps/mobile` 执行 `flutter test --no-pub 
 
 ## 验证边界
 
+首次远端构建 `46167534054` 在 Android 安装 NDK 阶段因 `sdkmanager: command not found` 退出；尚未编译应用或创建 Release。已将安装命令改为使用 `ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager` 并检查可执行性，避免依赖 runner PATH。
+
 - 两端定向回归不等于 12 类协议全量 Release 验收，也不能证明任意公网 P2P 资源可下载。
 - Windows/Linux/iPhone 当前版本真运行、长期后台、16 KB 内核设备、大媒体与更多编码未覆盖。
 - HLS 外置音轨和多初始化段切换明确拒绝，尚不支持合并。
