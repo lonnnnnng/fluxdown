@@ -8,6 +8,8 @@ Development update (2026-11-28): the Kotlin rewrite is now the independent [KDow
 
 ### 1.0.28-alpha.1 Mobile Alpha (2026-09-28)
 
+Development verification (2026-11-28, unreleased): Flutter now passes SFTP host verification to Rust, retains legacy Torrent/Magnet tasks during migration, and completes HLS remuxing and final SHA-256 validation before reporting success. Targeted macOS GUI and Redmi Note 8 Pro regressions passed; see the [verification report](docs/flutter-mainline-verification-20261128.md) (Chinese). Android libtorrent has been rebuilt with 16 KB alignment. Debug/Release APK and AAB native-library checks passed, the Redmi startup warning is gone, and native Torrent/Magnet selection and pause/resume tests passed. Runtime verification on a 16 KB kernel remains pending; see the [alignment report](docs/android-16kb-verification-20261128.md) (Chinese).
+
 Moves Torrent/Magnet metadata retrieval and file selection on Android/iOS to Rust FFI. Rust failures now surface directly instead of falling back to Dart metadata parsing. This release publishes only the Android arm64-v8a mobile package; desktop artifacts are not republished. See the [release notes](docs/releases/1.0.28-alpha.1.md) (Chinese).
 
 ### 1.0.27 Update (2026-09-27)

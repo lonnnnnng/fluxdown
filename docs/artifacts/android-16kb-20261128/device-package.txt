@@ -1,0 +1,5 @@
+    primaryCpuAbi=arm64-v8a
+    versionCode=2029 minSdk=24 targetSdk=36
+    versionName=1.0.28-alpha.1
+    pageSizeCompat=0
+    lastUpdateTime=2026-11-28 15:31:33

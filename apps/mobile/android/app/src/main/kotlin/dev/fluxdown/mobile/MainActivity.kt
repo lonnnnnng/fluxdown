@@ -17,8 +17,11 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.nio.ByteBuffer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
+    private val remuxOperations = ConcurrentHashMap<String, AtomicBoolean>()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
@@ -82,9 +85,13 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
 
+                    val operationId = call.argument<String>("operationId") ?: java.util.UUID.randomUUID().toString()
+                    val cancelled = AtomicBoolean(false)
+                    remuxOperations[operationId] = cancelled
+
                     Thread {
                         try {
-                            val outputBytes = remuxTsToMp4(File(sourcePath), File(outputPath))
+                            val outputBytes = remuxTsToMp4(File(sourcePath), File(outputPath), cancelled)
                             mainHandler.post {
                                 result.success(mapOf("outputBytes" to outputBytes))
                             }
@@ -92,9 +99,16 @@ class MainActivity : FlutterActivity() {
                             mainHandler.post {
                                 result.error("remux_failed", error.message, null)
                             }
+                        } finally {
+                            remuxOperations.remove(operationId)
                         }
                     }.start()
                     return@setMethodCallHandler
+                }
+
+                "cancelRemux" -> {
+                    call.argument<String>("operationId")?.let { remuxOperations[it]?.set(true) }
+                    result.success(null)
                 }
 
                 else -> result.notImplemented()
@@ -168,7 +182,7 @@ class MainActivity : FlutterActivity() {
         return current ?: filesDir
     }
 
-    private fun remuxTsToMp4(source: File, output: File): Long {
+    private fun remuxTsToMp4(source: File, output: File, cancelled: AtomicBoolean): Long {
         if (!source.exists() || source.length() <= 0L) {
             throw IllegalArgumentException("Source TS file does not exist or is empty")
         }
@@ -213,6 +227,7 @@ class MainActivity : FlutterActivity() {
             val buffer = ByteBuffer.allocateDirect(maxInputSize)
             val bufferInfo = MediaCodec.BufferInfo()
             while (true) {
+                if (cancelled.get()) throw IllegalStateException("Media finalization cancelled")
                 buffer.clear()
                 val sampleSize = extractor.readSampleData(buffer, 0)
                 if (sampleSize < 0) {
@@ -235,6 +250,13 @@ class MainActivity : FlutterActivity() {
                 }
             }
 
+            // 作者: long
+            // stop 写入 MP4 索引与尾部，失败必须上报；不能先改名再吞掉 stop 异常，留下看似完成的损坏文件。
+            muxer.stop()
+            muxerStarted = false
+            muxer.release()
+            muxer = null
+            if (cancelled.get()) throw IllegalStateException("Media finalization cancelled")
             if (output.exists()) {
                 output.delete()
             }

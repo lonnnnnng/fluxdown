@@ -57,6 +57,8 @@ Tracker 失败后的退避由 librqbit 管理，不能将 30 秒刷新描述成�
 
 ## 下一步
 
+2026-11-28 后续进展：下列 Flutter 三项已修复，并完成 macOS GUI 与红米定向回归，见 [Flutter 主线报告](flutter-mainline-verification-20261128.md)。本页保留共享 Rust 回迁当时的范围和证据。
+
 1. Flutter Rust SFTP 的 known_hosts 透传及错误指纹拒绝验证。
 2. 无 metadata 的旧 Torrent/Magnet 队列迁移和重启持久化回归。
 3. Rust HLS 与移动原生 TS→MP4 转封装衔接。

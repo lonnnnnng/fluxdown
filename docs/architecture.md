@@ -78,7 +78,7 @@ flowchart TD
 - 错误：`error`。
 - 时间：`created_at_ms`、`updated_at_ms`、`started_at_ms`、`finished_at_ms`。
 
-这个模型被 CLI、桌面 GUI 和桌面队列运行器共享。移动端有独立 Dart `DownloadTask`，FFI 的 `FluxDownCoreTask` 只是 Rust 任务的字段子集投影。native 可用时 Rust `rust-queue.json` 是移动活动任务的 canonical 文件，Flutter `queue.json` 只保留 `handedOff` 投影；旧双队列通过任务 ID、时间戳和迁移事务快照一次性收敛。字段和边界见 [任务模型与 FFI](task-schema.md)。
+这个模型被 CLI、桌面 GUI 和桌面队列运行器共享。移动端有独立 Dart `DownloadTask`，FFI 的 `FluxDownCoreTask` 是 Rust 任务的字段投影。native 可用时 Rust `rust-queue.json` 管理支持执行的任务，Flutter `queue.json` 保留 `handedOff`、无 metadata 的旧 Torrent/Magnet 等例外任务及删除 tombstone；旧双队列通过任务 ID、时间戳和迁移事务快照收敛。字段和边界见 [任务模型与 FFI](task-schema.md)。
 
 ### 队列存储
 
@@ -172,7 +172,7 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 - `protocol.dart`：协议识别和移动端支持说明。
 - `core_bridge.dart` / `ffi/fluxdown_ffi.dart`：加载 ABI 1、UTF-8 JSON 信封解码与结果释放。Android 打包 `.so`；iOS Runner 构建时静态链接，使用 `DynamicLibrary.process()`。
 - `download_task.dart`：任务模型、文件名推断、格式化。
-- `task_store.dart`：App documents 目录下的 `fluxdown/queue.json`，native 可用时只保存 `handedOff` 投影；Rust canonical `rust-queue.json` 通过 `deleted_task_ids` 保存删除 tombstone。两侧原子写入都使用长期保留的旁路锁，旧双队列迁移在同级 `.queue-migration/` 写入可恢复快照和事务 marker。
+- `task_store.dart`：App documents 目录下的 `fluxdown/queue.json`，native 可用时保存移动例外任务及 tombstone；Rust canonical `rust-queue.json` 通过 `deleted_task_ids` 保存删除 tombstone。两侧原子写入都使用长期保留的旁路锁，旧双队列迁移在同级 `.queue-migration/` 写入可恢复快照和事务 marker。
 - `download_controller.dart`：添加、删除、暂停、启动和有界并发队列运行。
 - `mobile_downloader.dart`：移动端协议分发。
 - `mobile_ftp.dart`、`mobile_sftp.dart`、`mobile_smb.dart`、`mobile_torrent.dart`、`mobile_ed2k.dart`：协议适配。
@@ -186,7 +186,9 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 - 移动端 torrent 依赖 `libtorrent_flutter` 原生组件。
 - 移动端已接入新建弹框扫码/剪切板与可选 SHA-256 文件校验；这些 UI 能力不依赖 Rust 下载控制器。
 
-FFI 保留同步 `queueRun` 兼容旧测试，同时新增非阻塞单任务/队列运行、状态轮询、暂停、继续、重置、删除、句柄回收、Torrent/Magnet metadata 异步读取和队列设置透传接口；实时进度、速度、错误、真实文件名和 Rust 时间戳通过 `queueList` 读取 canonical 快照。Flutter 的 `RustQueueBackend` 在迁移提交后停止双写，仅把 `handedOff` 保存到移动投影；初始化/入队失败时旧任务仍可回退 Dart，新建 Torrent/Magnet metadata 失败则直接报错。Torrent/Magnet 的下载执行回退、ed2k 外部移交和 SFTP 私钥属于明确的移动适配边界；metadata 预览已统一到 Rust，不冒充所有端均已去除 libtorrent；构建细节见 [移动端 Rust FFI](build-release.md#移动端-rust-ffi)。
+FFI 保留同步 `queueRun` 兼容旧测试，同时提供非阻塞单任务/队列运行、状态轮询、暂停、继续、重置、删除、句柄回收、Torrent/Magnet metadata 异步读取和队列设置透传接口；实时指标与时间戳通过 `queueList` 读取 canonical 快照。迁移提交后仅在 Flutter 保留移动例外任务；初始化/入队失败时旧任务仍可回退 Dart，新建 Torrent/Magnet metadata 失败则直接报错。SFTP known_hosts 正文在每个句柄启动前物化为独立 OpenSSH 文件，单任务和队列都传路径，句柄终态后释放。Torrent/Magnet 下载执行回退、ed2k 移交和 SFTP 私钥仍是明确的适配边界；构建见 [移动端 Rust FFI](build-release.md#移动端-rust-ffi)。
+
+移动 HLS 使用 `hlsNativeFinalize` 执行选项：Rust 保存 TS/fMP4 后写入 `hls_pending_finalize`，暂不标完成和校验中间文件。Flutter 的 `MobileHlsFinalizer` 使用独立临时产物完成封装和最终 SHA-256，成功后写 canonical 的文件名、大小与完成时间，再清理 TS。Android 使用 MediaExtractor/MediaMuxer 并可按 operationId 取消，iOS 保留现有 Dart 本地封装路径；不向原 playlist 再发一次下载。收尾 Future 不阻塞其他任务进度轮询，暂停/删除/重置丢弃迟到结果，重启保留待收尾或失败状态。
 
 ## 数据流
 

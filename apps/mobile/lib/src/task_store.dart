@@ -230,11 +230,20 @@ class TaskStore {
   }
 
   /// native canonical 队列启用后，Flutter 文件只保存 handedOff 等移动端专属投影。
-  Future<void> saveMobileProjection(Iterable<DownloadTask> tasks) async {
+  Future<void> saveMobileProjection(
+    Iterable<DownloadTask> tasks, {
+    bool Function(DownloadTask)? keepTask,
+    Map<String, int> deletedTaskIds = const {},
+  }) async {
     await save(
       tasks
-          .where((task) => task.state == DownloadState.handedOff)
+          .where(
+            (task) =>
+                task.state == DownloadState.handedOff ||
+                keepTask?.call(task) == true,
+          )
           .toList(growable: false),
+      deletedTaskIds: deletedTaskIds,
     );
   }
 

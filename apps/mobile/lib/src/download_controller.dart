@@ -10,6 +10,7 @@ import 'download_failure.dart';
 import 'download_task.dart';
 import 'ffi/fluxdown_ffi.dart';
 import 'mobile_downloader.dart';
+import 'mobile_hls_finalizer.dart';
 import 'mobile_credential_store.dart';
 import 'mobile_torrent.dart';
 import 'protocol.dart';
@@ -38,19 +39,25 @@ class DownloadController {
     MobileCredentialVault? credentialVault,
     String? sftpKnownHosts,
     String? rustQueuePath,
+    MobileHlsFinalizer? hlsFinalizer,
     void Function()? onChanged,
   }) : _store = store ?? TaskStore(),
        _runner = runner ?? MobileDownloadRunner(),
        _rustBackend = rustBackend,
+       _hlsFinalizer = hlsFinalizer ?? MobileHlsFinalizer(),
        _credentialVault = credentialVault ?? MobileCredentialStore(),
        _sftpKnownHosts = sftpKnownHosts,
        _rustQueuePath = rustQueuePath ?? rustBackend?.storePath,
        _onChanged = onChanged {
     _runner.setSftpKnownHosts(_sftpKnownHosts);
+    _rustBackend?.setSftpKnownHosts(_sftpKnownHosts);
   }
 
   final TaskStore _store;
   final MobileDownloadRunner _runner;
+  final MobileHlsFinalizer _hlsFinalizer;
+  final Map<String, Future<void>> _hlsFinalizations = {};
+  final Set<String> _heldHlsFinalizations = {};
   final RustQueueBackend? _rustBackend;
   final MobileCredentialVault _credentialVault;
   String? _sftpKnownHosts;
@@ -76,6 +83,7 @@ class DownloadController {
         ? null
         : normalized;
     _runner.setSftpKnownHosts(_sftpKnownHosts);
+    _rustBackend?.setSftpKnownHosts(_sftpKnownHosts);
   }
 
   bool get hasRunnableTasks => _tasks.any((task) => task.canRun);
@@ -104,17 +112,23 @@ class DownloadController {
         rustFallbackSnapshot = null;
       }
     }
-    final initialTasks = rustFallbackSnapshot == null
-        ? flutterSnapshot.tasks
-        : [
-            ...rustFallbackSnapshot.tasks,
-            ...flutterSnapshot.tasks.where(
-              (task) => task.state == DownloadState.handedOff,
-            ),
-          ];
+    final initialTasks = {
+      for (final task in flutterSnapshot.tasks) task.id: task,
+    };
+    for (final native in rustFallbackSnapshot?.tasks ?? <DownloadTask>[]) {
+      final local = initialTasks[native.id];
+      if (local == null ||
+          _nativeTaskWins(
+            local,
+            native,
+            localWasInterrupted: local.state == DownloadState.running,
+          )) {
+        initialTasks[native.id] = native;
+      }
+    }
     _tasks
       ..clear()
-      ..addAll(initialTasks);
+      ..addAll(initialTasks.values);
     _deletedTaskIds
       ..clear()
       ..addAll(rustFallbackSnapshot?.deletedTaskIds ?? const {})
@@ -180,18 +194,18 @@ class DownloadController {
         // native 孤儿或较新的运行态则先导入 Flutter，避免双文件各自继续分叉。
         backend.upsertTasks(merged);
         final synchronizedNativeTasks = backend.list();
+        // 作者: long
+        // 合并读取依赖现有 Flutter 例外任务，必须先算结果再 clear；级联调用先清空会把无 metadata 的旧任务丢掉。
+        final synchronized = _mergeRustTasks(
+          synchronizedNativeTasks,
+          interruptedTaskIds: interruptedTaskIds,
+        );
         _tasks
           ..clear()
-          ..addAll(
-            _mergeRustTasks(
-              synchronizedNativeTasks,
-              interruptedTaskIds: interruptedTaskIds,
-            ),
-          );
+          ..addAll(synchronized);
         _tasks.sort((a, b) => b.createdAt.compareTo(a.createdAt));
         // 作者: long
-        // 成功完成首次合并后，Rust 文件成为活动任务的唯一来源；Flutter 文件只保留
-        // handedOff 投影。forceCanonical 确保本次迁移不会先写回旧的双队列格式。
+        // Rust 管理支持的任务；旧版无 metadata 资源和外部移交保留在 Flutter 例外投影，避免迁移后重启丢失。
         await _save(forceCanonical: true);
         await migrationBackup.commit();
         _canonicalPersistenceReady = true;
@@ -216,6 +230,30 @@ class DownloadController {
     if (!migrationFailed && !reconciledRustQueue && recoveredInterruptedTask) {
       await _save();
     }
+    // 作者: long
+    // 旧版 Rust 曾将默认 MP4 请求降级为 TS 并标为完成；重启后改为待收尾，用户继续即可封装现有文件。
+    var recoveredHls = false;
+    for (var index = 0; index < _tasks.length; index++) {
+      final task = _tasks[index];
+      if (task.protocol == 'm3u8' &&
+          !task.hlsKeepTransportStream &&
+          (task.hlsPendingFinalize ||
+              (task.state == DownloadState.finished &&
+                  p.extension(task.fileName).toLowerCase() == '.ts'))) {
+        _heldHlsFinalizations.add(task.id);
+        if (task.hlsPendingFinalize && task.state == DownloadState.failed)
+          continue;
+        _tasks[index] = task.copyWith(
+          hlsPendingFinalize: true,
+          state: DownloadState.paused,
+          clearFinishedAt: true,
+          currentSpeedBytesPerSecond: 0,
+          error: '媒体待完成转封装，点击继续。',
+        );
+        recoveredHls = true;
+      }
+    }
+    if (recoveredHls) await _save();
     _emit();
   }
 
@@ -250,6 +288,8 @@ class DownloadController {
   }
 
   Future<void> remove(String id) async {
+    _heldHlsFinalizations.add(id);
+    _hlsFinalizer.cancel(id);
     _runner.cancel(id);
     _runner.discardTorrent(id);
     // 作者: long
@@ -270,6 +310,8 @@ class DownloadController {
   }
 
   Future<void> pause(String id) async {
+    _heldHlsFinalizations.add(id);
+    _hlsFinalizer.cancel(id);
     _runner.cancel(id);
     try {
       _rustBackend?.pause(id);
@@ -291,6 +333,8 @@ class DownloadController {
   }
 
   Future<void> resetForRedownload(String id) async {
+    _heldHlsFinalizations.add(id);
+    _hlsFinalizer.cancel(id);
     _runner.cancel(id);
     _runner.discardTorrent(id);
     try {
@@ -312,6 +356,7 @@ class DownloadController {
         clearHandoffBackend: true,
         clearHandedOffAt: true,
         currentSpeedBytesPerSecond: 0,
+        hlsPendingFinalize: false,
       ),
     );
     await _save();
@@ -378,6 +423,11 @@ class DownloadController {
     TorrentMetadataSelector? onTorrentMetadata,
   }) async {
     final task = _taskById(id);
+    _heldHlsFinalizations.remove(id);
+    if (task.hlsPendingFinalize) {
+      await _finalizeHls(id);
+      return;
+    }
     final runtime = await _resolveRuntimeTask(task);
     if (runtime == null) return;
     final runtimeTask = runtime.task;
@@ -637,11 +687,13 @@ class DownloadController {
               },
         onProgress: (nativeTasks) async {
           _applyRustTasks(nativeTasks);
+          await _finalizePendingHls(nativeTasks, waitForCompletion: false);
           await _save();
           _emit();
         },
       );
       _applyRustTasks(backend.list());
+      await _finalizePendingHls(backend.list());
       if (result.failed) {
         _replace(
           task.id,
@@ -797,7 +849,7 @@ class DownloadController {
     for (final task in _tasks.where(
       (task) => task.state == DownloadState.queued,
     )) {
-      if (!backend.supportsTask(task)) continue;
+      if (!backend.supportsTask(task) || task.hlsPendingFinalize) continue;
       final reference = task.credentialRef?.trim();
       if (reference != null && reference.isNotEmpty) {
         final credential = await _loadPasswordCredentialForRust(task);
@@ -831,6 +883,7 @@ class DownloadController {
         runtimeCredentials: runtimeCredentials,
         onProgress: (nativeTasks) async {
           _applyRustTasks(nativeTasks);
+          await _finalizePendingHls(nativeTasks, waitForCompletion: false);
           await _save();
           _emit();
         },
@@ -858,6 +911,7 @@ class DownloadController {
       );
     }
     _applyRustTasks(backend.list());
+    await _finalizePendingHls(backend.list());
     if (result.failed) {
       final message = result.error?.trim().isNotEmpty == true
           ? result.error!.trim()
@@ -890,25 +944,140 @@ class DownloadController {
     return MobileQueueRunReport(
       totalQueued: (report?['total_queued'] as num?)?.toInt() ?? queued.length,
       started: (report?['started'] as num?)?.toInt() ?? 0,
-      finished: (report?['finished'] as num?)?.toInt() ?? 0,
-      failed:
-          (report?['failed'] as num?)?.toInt() ??
-          (result.failed
-              ? queued
-                    .where(
-                      (task) =>
-                          _maybeTaskById(task.id)?.state ==
-                          DownloadState.failed,
-                    )
-                    .length
-              : 0),
+      finished: queued
+          .where(
+            (task) => _maybeTaskById(task.id)?.state == DownloadState.finished,
+          )
+          .length,
+      failed: queued
+          .where(
+            (task) => _maybeTaskById(task.id)?.state == DownloadState.failed,
+          )
+          .length,
     );
+  }
+
+  Future<void> _finalizePendingHls(
+    List<FluxDownCoreTask> nativeTasks, {
+    bool waitForCompletion = true,
+  }) async {
+    final work = <Future<void>>[..._hlsFinalizations.values];
+    for (final native in nativeTasks) {
+      final task = _maybeTaskById(native.id);
+      if (native.hlsPendingFinalize &&
+          task?.hlsPendingFinalize == true &&
+          task!.state == DownloadState.paused &&
+          !_heldHlsFinalizations.contains(task.id)) {
+        work.add(_finalizeHls(task.id));
+      }
+    }
+    if (waitForCompletion) {
+      await Future.wait(work);
+    } else {
+      // 作者: long
+      // 转封装和最终哈希独立推进，不能阻塞其他下载任务的轮询；运行句柄收尾时再等待全部收尾结果。
+      for (final future in work) {
+        unawaited(
+          future.then<void>(
+            (_) {},
+            onError: (Object error, StackTrace stack) {},
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _finalizeHls(String id) async {
+    final existing = _hlsFinalizations[id];
+    if (existing != null) return existing;
+    final owned = _activeTaskIds.add(id);
+    final future = _finishHls(id);
+    _hlsFinalizations[id] = future;
+    try {
+      await future;
+    } finally {
+      _hlsFinalizations.remove(id);
+      if (owned) {
+        _activeTaskIds.remove(id);
+        final pending = _pendingStarts.remove(id);
+        if (pending != null && _maybeTaskById(id)?.canRun == true) {
+          unawaited(
+            start(
+              id,
+              maxRetries: pending.maxRetries,
+              speedLimitKbps: pending.speedLimitKbps,
+              threadCount: pending.threadCount,
+              onTorrentMetadata: pending.onTorrentMetadata,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  Future<void> _finishHls(String id) async {
+    final original = _taskById(id);
+    _replace(
+      id,
+      (task) => task.copyWith(
+        state: DownloadState.running,
+        clearFinishedAt: true,
+        clearPausedAt: true,
+        clearError: true,
+        currentSpeedBytesPerSecond: 0,
+      ),
+    );
+    await _save();
+    _emit();
+    bool stillActive() =>
+        _maybeTaskById(id)?.state == DownloadState.running &&
+        _maybeTaskById(id)?.hlsPendingFinalize == true &&
+        !_heldHlsFinalizations.contains(id);
+    try {
+      final completed = await _hlsFinalizer.finish(
+        original,
+        verify: _verifyExpectedSha256,
+        stillActive: stillActive,
+      );
+      if (stillActive()) _replace(id, (_) => completed);
+    } on DownloadCancelled {
+      // 作者: long
+      // 暂停/删除/重置已经保存了用户状态；原生回调迟到时只丢弃临时文件，不覆盖新状态。
+    } on Object catch (error) {
+      if (stillActive()) {
+        _replace(
+          id,
+          (task) => task.copyWith(
+            state: DownloadState.failed,
+            error: 'HLS 收尾失败：$error',
+            finishedAt: DateTime.now().toUtc(),
+            currentSpeedBytesPerSecond: 0,
+          ),
+        );
+      }
+    }
+    await _save();
+    _emit();
+    final persisted = _maybeTaskById(id);
+    if (persisted?.state == DownloadState.finished &&
+        !persisted!.hlsPendingFinalize &&
+        original.fileName != persisted.fileName &&
+        p.extension(original.fileName).toLowerCase() == '.ts') {
+      // 作者: long
+      // 先持久化 MP4 完成状态再清理中间 TS；失败或暂停保留源文件以便重试，清理失败不回滚成功产物。
+      try {
+        await File(p.join(original.outputFolder, original.fileName)).delete();
+      } on FileSystemException {
+        /* 保留可用 MP4。 */
+      }
+    }
   }
 
   void _applyRustTasks(List<FluxDownCoreTask> nativeTasks) {
     final byId = {for (final task in nativeTasks) task.id: task};
     for (var index = 0; index < _tasks.length; index += 1) {
       final current = _tasks[index];
+      if (_hlsFinalizations.containsKey(current.id)) continue;
       final native = byId[current.id];
       if (native == null) continue;
       final candidate = native.toDownloadTask();
@@ -928,9 +1097,7 @@ class DownloadController {
     };
     for (final native in nativeTasks) {
       final candidate = native.toDownloadTask();
-      if (candidate == null ||
-          _deletedTaskIds.containsKey(candidate.id) ||
-          !_rustBackend!.supportsTask(candidate)) {
+      if (candidate == null || _deletedTaskIds.containsKey(candidate.id)) {
         continue;
       }
       final current = merged[candidate.id];
@@ -1083,7 +1250,11 @@ class DownloadController {
           // native 任务可能正处于终态写回；tombstone 会在下一次投影继续尝试。
         }
       }
-      await _store.saveMobileProjection(snapshot);
+      await _store.saveMobileProjection(
+        snapshot,
+        keepTask: (task) => !backend.supportsTask(task),
+        deletedTaskIds: Map<String, int>.of(_deletedTaskIds),
+      );
     });
     return _saveQueue;
   }

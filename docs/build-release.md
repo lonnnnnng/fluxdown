@@ -17,7 +17,7 @@
 
 - Rust stable toolchain。
 - Node.js 22 和 npm。
-- Flutter stable。
+- Flutter 3.41.9 / Dart 3.11.5（2026-11-28 与当前锁文件、AGP 8.11.1 实测匹配）；不要直接用更新的 stable 替代项目工具链。
 - Android JDK 17 和 Android SDK。
 - Xcode 与 CocoaPods，用于 iOS/macOS 构建。
 - Docker，用于 Linux/Windows 交叉构建辅助脚本。
@@ -178,6 +178,23 @@ CI 的 Windows CLI 与桌面产物支持 Authenticode 签名（SHA-256 摘要 + 
 签名依赖 Windows runner 自带的 Windows Kits `signtool`；签名逻辑在 `scripts/sign-windows-artifacts.mjs`。未签名分发的现状是用户首次运行会触发 SmartScreen 提示——正式对外分发前强烈建议启用签名。
 
 ## 移动端 Rust FFI
+
+2026-11-28：Flutter 3.50 的本机 Android 构建出现 `ApplicationExtension.getDefaultConfig()` 不兼容，已使用仓库外独立 Flutter 3.41.9 SDK 完成 `pub get --enforce-lockfile`、真机集成、Debug/Release APK 和 AAB 构建，不修改全局 SDK。旧 libtorrent 的 4 KB ELF 已重编替换，产物 16 KB 对齐检查和红米启动通过；16 KB 内核运行与全协议 Release 验收仍未完成。
+
+Android `libtorrent_flutter` 的 JNI 输入由 `apps/mobile/android/libtorrent-16kb.gradle` 指向仓库内 `vendor/libtorrent_flutter_android/arm64-v8a`。普通 Flutter 构建会在 `preBuild` 检查库的 ELF；不要改回 Pub 缓存内的旧 `.so`。需要重建时执行 `bash scripts/build-android-libtorrent.sh`，固定源码、依赖和许可证见 [构建来源](../vendor/libtorrent_flutter_android/README.md)。
+
+最终产物还须分别检查 ELF 和 APK ZIP 对齐（npm Android 构建入口与手动 CI 已接入）：
+
+```sh
+python3 scripts/test-android-16kb.py
+python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/bundle/release/app-release.aab
+```
+
+AAB 的检查仅覆盖 ELF，其 ZIP 不直接用于安装；APK 未压缩 `.so` 的数据偏移必须同时满足 16 KB 对齐。通过这些静态检查不等于在 16 KB 内核上验证了全部运行行为，详见 [本轮报告](android-16kb-verification-20261128.md)。
+
+新增移动 HLS 执行选项 `hlsNativeFinalize` 后必须重编 Rust `.so`；仅构建 Flutter 不会更新旧库。指纹配置按每次运行生成 `known_hosts` 文件，在句柄终态后释放。HLS 下载传输与最终封装/哈希之间通过 `hls_pending_finalize` 持久化衔接，详见 [任务模型](task-schema.md) 与 [回归报告](flutter-mainline-verification-20261128.md)。
 
 `crates/fluxdown-ffi` 提供 ABI 1 的协议识别、支持状态、Torrent/Magnet metadata 异步读取与队列 C 接口。Flutter 下载控制器在 native 库可用时已将 HTTP/HTTPS/WebDAV(S)/HLS，以及完成 metadata 文件选择的 Torrent/Magnet 优先交给 Rust；密码凭据从 Android Keystore/iOS Keychain 取出后只通过本次 FFI 运行参数临时注入，不写入 Rust queue JSON。SFTP 私钥和 ed2k 外部移交仍由 Dart/移动原生适配器负责；native metadata 调用失败会直接阻止新建 Torrent/Magnet 任务。请求字段与返回值见 [任务模型与 FFI](task-schema.md)。
 

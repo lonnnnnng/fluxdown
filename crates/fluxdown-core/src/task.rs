@@ -119,6 +119,9 @@ pub struct DownloadTask {
     pub hls_variant_index: Option<usize>,
     #[serde(default)]
     pub hls_keep_transport_stream: bool,
+    /// 作者: long。移动平台封装/最终哈希尚未完成，重启后继续收尾，不能重新下载或提前显示完成。
+    #[serde(default)]
+    pub hls_pending_finalize: bool,
     pub error: Option<String>,
     pub created_at_ms: u128,
     pub updated_at_ms: u128,
@@ -169,6 +172,7 @@ impl DownloadTask {
             speed_limit_mbps: normalize_speed_limit_mbps(request.speed_limit_mbps),
             hls_variant_index: request.hls_variant_index,
             hls_keep_transport_stream: request.hls_keep_transport_stream.unwrap_or(false),
+            hls_pending_finalize: false,
             total_bytes: None,
             downloaded_bytes: 0,
             current_speed_bytes_per_second: 0,
@@ -287,6 +291,7 @@ impl DownloadTask {
     }
 
     pub fn reset_for_restart(&mut self) {
+        self.hls_pending_finalize = false;
         self.downloaded_bytes = 0;
         self.total_bytes = None;
         self.current_speed_bytes_per_second = 0;
@@ -625,6 +630,7 @@ mod tests {
         object.remove("speed_limit_mbps");
         object.remove("hls_variant_index");
         object.remove("hls_keep_transport_stream");
+        object.remove("hls_pending_finalize");
         object.remove("credential_ref");
 
         let restored: DownloadTask = serde_json::from_value(value).unwrap();
@@ -632,6 +638,7 @@ mod tests {
         assert_eq!(restored.speed_limit_mbps, None);
         assert_eq!(restored.hls_variant_index, None);
         assert!(!restored.hls_keep_transport_stream);
+        assert!(!restored.hls_pending_finalize);
         assert_eq!(restored.credential_ref, None);
         // 请求重建时新字段随任务字段回填，task_id 用于运行时状态关联。
         assert_eq!(restored.request().task_id, Some(restored.id.clone()));

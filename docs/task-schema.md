@@ -3,7 +3,7 @@
 本文记录当前 Rust serde 任务格式、FFI 接口以及 Flutter 模型的对应关系，依据
 `crates/fluxdown-core/src/task.rs`、`crates/fluxdown-ffi/src/lib.rs` 和移动端源码。
 Rust core、CLI、桌面 GUI 共用同一模型；移动端 native 可用时以 Rust `rust-queue.json` 作为活动任务的
-canonical 文件，Flutter `queue.json` 只保存 `handedOff` 等移动端专属投影。旧版双队列会在首次启动时
+canonical 文件，Flutter `queue.json` 保留 `handedOff` 以及 Rust 暂不执行的旧任务例外投影（例如无 metadata 的 Torrent/Magnet）。旧版双队列会在首次启动时
 按任务时间戳合并，迁移事务失败会恢复原始快照；普通 HTTP、HLS 和已经完成 metadata 选择的 Torrent/Magnet 会进入 Rust 下载引擎，Torrent/Magnet metadata 预览统一走 Rust FFI，metadata 失败直接阻止新建任务，ed2k 外部移交仍保留在移动端适配层。
 
 ## 队列文件版本
@@ -33,6 +33,7 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | `speed_limit_mbps` | number \| null | 每任务限速，界面单位为 MB/s（字节）；缺省/null=跟随全局；有限正数才生效。字段名中的 `mbps` 是历史兼容命名，当前按值 × 1024² 字节/秒执行，不是兆比特/秒 |
 | `hls_variant_index` | number \| null | HLS master 的清晰度下标；null=第一个 variant |
 | `hls_keep_transport_stream` | bool | true=保留 TS 原始流，跳过转封装 |
+| `hls_pending_finalize` | bool | 默认 false；移动 HLS 传输已结束、平台封装或最终哈希待完成。任务保持 paused/running/failed，不提前 finished；显式重下清除标记 |
 | `total_bytes` | number \| null | 已知总字节数 |
 | `downloaded_bytes` | number | 已完成字节数 |
 | `current_speed_bytes_per_second` | number | 实时速率采样（B/s） |
@@ -82,6 +83,8 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 - `fluxdown_queue_run(store_path, task_id)` 保留为同步兼容接口；`fluxdown_queue_run_async` 使用默认设置返回单任务运行句柄，`fluxdown_queue_run_with_options_async(store_path, task_id, options_json)` 按移动端设置启动单任务，`fluxdown_queue_run_queued_async(store_path, options_json)` 按队列设置异步调度全部 queued 任务。`fluxdown_queue_run_status` 查询完成/失败结果，任务实时进度继续从 `fluxdown_queue_list` 读取。
 - `fluxdown_queue_upsert(store_path, task_json)` 按任务 ID 幂等导入移动端任务；只用于迁移，不改变普通 `queue_add` 的新建语义。
 - `options_json` 支持 `concurrency`（1-30）、`threadCount`（1-32）、`retryAttempts`（0-10）和 `speedLimitKbps`（KiB/s 字节限速，0/缺省不限速），边界由 Rust 核心统一收敛。
+- `sftpKnownHosts` 是 OpenSSH 文件路径，不是正文。Flutter 导入的正文在每次运行前写入独立策略快照，单任务/队列入口都透传，清空配置后不再传旧路径；任务 JSON 不保存策略路径或正文。
+- `hlsNativeFinalize` 是本次执行选项，默认 false。Flutter 设置 true 时，未选保留 TS 的 HLS 先由 Rust 落盘 TS/fMP4，并跳过中间产物哈希；runner 保存 `hls_pending_finalize=true` 和 paused。Flutter 独立执行平台封装/最终哈希，再 upsert 正确文件名、大小、完成时间并清除标记。`hlsPendingFinalize`/`hls_pending_finalize` 都可由 upsert 导入；C ABI 仍为 1，schema 仍为 2，旧数据缺字段按 false。
 - `fluxdown_queue_pause` / `fluxdown_queue_resume` 通过任务状态控制运行器，`fluxdown_queue_reset` 清理断点并重新进入 `queued`，`fluxdown_queue_remove` 删除 native 任务，`fluxdown_queue_run_forget` 回收完成句柄。异步运行不持有 FFI 全局锁，暂停请求可以在下载期间落盘。
 - 同一个 Rust 队列文件同时只允许一个 `fluxdown_queue_run_queued_async` 调度句柄，避免两个调用方重复启动同一批 queued 任务；单任务句柄仍由核心状态机防止 running 任务重复执行。
 - `RustQueueBackend` 已接入移动正式入口的 HTTP/HTTPS/WebDAV(S)/HLS，以及已完成 metadata 选择的 Torrent/Magnet，按任务 ID、完整任务字段、进度、速度、错误和 Rust 毫秒时间戳回写 Flutter；已覆盖幂等 upsert、单任务 start/pause/resume/reset/remove、队列运行和初始化/入队失败回退 Dart。Torrent/Magnet 的 metadata 预览已由 Rust FFI 统一提供，失败时新建任务直接报错；ed2k 的 `handedOff` 由移动原生适配器维护。
@@ -102,6 +105,7 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 | `current_speed_bytes_per_second` | `currentSpeedBytesPerSecond` | 命名差异 |
 | `hls_variant_index` | `hlsVariantIndex` | 移动端新建任务可选，null 使用第一个 master variant |
 | `hls_keep_transport_stream` | `hlsKeepTransportStream` | 移动端新建任务可选，默认 false；true 时保留 TS |
+| `hls_pending_finalize` | `hlsPendingFinalize` | 完整读写保留待收尾阶段；暂停/失败重试只处理已有媒体，成功持久化 MP4 后清理 TS |
 | `created_at_ms` 等 | `createdAt` 等 `DateTime` | Rust FFI 投影会将毫秒字段转为 UTC `DateTime`；移动端持久化仍使用 ISO-8601，迁移通过任务级 upsert 完成 |
 | 无 | `pausedAt` | 移动端专属暂停时间 |
 | `torrent_name` / `torrent_files` | `torrentName` / `torrentFiles` | 桌面与移动端均保存 metadata 目录名和完整文件描述；选择结果仍由 `torrent_file_indices` / `selectedTorrentFileIndexes` 保存 |
@@ -122,8 +126,8 @@ Rust canonical 队列文件为 `{"schema_version":2,"tasks":[...],"deleted_task_
 - `committed` 表示本轮同步已完成；`recovered` 表示已回滚，不会再次覆盖后续新写入。
 - 快照覆盖 Flutter `queue.json` 和 Rust `rust-queue.json` 的存在性与原始字节；迁移失败时会恢复缺失文件状态，避免新建的半套队列复活已删除任务。
 - Flutter `queue.json` 的原子写入使用同级长期存在的 `queue.json.lock` 旁路锁；Rust 队列沿用 `rust-queue.json.lock`，两侧均在替换 JSON 前取得独占系统锁，避免跨进程写入产生半套或互相覆盖的快照。
-- 合并按任务 ID 和 `updatedAt` 选择较新记录；时间相同则保留更大已下载量或完成态，`handedOff` 永远保留在 Flutter 投影。迁移提交后 Rust 文件成为活动任务唯一来源。
-- Flutter 删除支持 Rust 的任务会调用 native remove 并在 `deleted_task_ids` 写入 tombstone；迟到的 upsert 只有时间戳晚于 tombstone 才能复用 ID。移动专属 `handedOff` 仍由 Flutter 投影直接覆盖保存。
+- 合并按任务 ID 和 `updatedAt` 选择较新记录；时间相同则保留更大已下载量或完成态，FFI 不可用的 fallback 合并也遵循同一规则。`handedOff` 和 Rust 不支持执行的旧任务保留在 Flutter 投影，其他任务以 Rust canonical 为主。
+- Flutter 删除任务同时在例外投影保存 tombstone，并调用 native remove；迟到的 native upsert 只有时间戳晚于 tombstone 才能复用 ID。合并必须在清空内存列表前完成，不能因级联 clear 丢弃例外任务。
 
 ## 后续演进约束
 

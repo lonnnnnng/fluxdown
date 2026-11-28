@@ -1116,6 +1116,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--work-dir", type=pathlib.Path)
     parser.add_argument("--keep-work-dir", action="store_true")
     parser.add_argument("--skip-docker", action="store_true")
+    parser.add_argument("--protocols", help="Comma-separated protocol subset for targeted GUI regression")
     return parser.parse_args()
 
 
@@ -1123,6 +1124,7 @@ def main() -> int:
     if sys.platform != "darwin":
         raise VerifyError("this verifier requires macOS")
     args = parse_args()
+    selected = set(args.protocols.split(',')) if args.protocols else None
     app = args.app.resolve()
     fluxdown = args.fluxdown.resolve()
     if not app.exists():
@@ -1168,7 +1170,15 @@ def main() -> int:
             )
         )
 
-        close_thunder_before_test()
+        if selected is not None:
+            cases = [case for case in cases if case.protocol in selected]
+            missing = selected - {case.protocol for case in cases}
+            if missing:
+                raise VerifyError(f"requested protocols unavailable: {sorted(missing)}")
+        # 作者: long
+        # 定向下载回归不应干扰其他下载器，只有明确包含 ed2k 移交时才处理对应外部客户端。
+        if any(case.protocol == "ed2k" for case in cases):
+            close_thunder_before_test()
         driver = launch_app(ctx)
         for case in cases:
             print(f"[GUI] {case.id} {case.protocol} {case.source}")
@@ -1195,6 +1205,8 @@ def main() -> int:
         }
         if args.skip_docker:
             expected -= {"sftp", "smb", "torrent", "magnet"}
+        if selected is not None:
+            expected = selected
         passed = {result.protocol for result in ctx.results if result.status == "passed"}
         missing = sorted(expected - passed)
         if missing:

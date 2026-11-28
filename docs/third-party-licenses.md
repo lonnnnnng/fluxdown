@@ -37,6 +37,8 @@
 | `uuid` | 下载任务 ID 生成 | Apache-2.0 OR MIT |
 | `webpki-roots` | rustls 根证书集合 | CDLA-Permissive-2.0 |
 | `tempfile` | 测试和验证脚本临时目录 | MIT OR Apache-2.0 |
+| `keyring` | 桌面系统安全凭据存储 | MIT OR Apache-2.0 |
+| `libc` | 系统接口和进程控制 | MIT OR Apache-2.0 |
 
 ### 桌面前端
 
@@ -66,6 +68,7 @@
 | `file_picker` | 下载保存位置选择 | 发布前需随锁文件生成完整许可证文本。 |
 | `open_filex` / `share_plus` | 打开和分享下载文件 | 发布前需随锁文件生成完整许可证文本。 |
 | `shared_preferences` | 设置项持久化 | 发布前需随锁文件生成完整许可证文本。 |
+| `flutter_secure_storage` | Android Keystore/iOS Keychain 安全凭据存储 | BSD-3-Clause |
 | `url_launcher` | ed2k 外部 App 移交 | 发布前需随锁文件生成完整许可证文本。 |
 
 ## 发布前必须处理
@@ -77,6 +80,7 @@
 
 ## 当前验证边界
 
+- 2026-11-28：Android 的 libtorrent 桥接以相同源码重新构建为 16 KB 对齐，来源、固定依赖、GPL 桥接及静态依赖的原始许可证收录于 [vendor/libtorrent_flutter_android](../vendor/libtorrent_flutter_android/README.md)。这不代表已完成全部 Flutter 传递依赖审计。
 - 已补齐项目自有 MIT License 文本。
 - 已列出当前主要直接依赖和移动端 GPL 风险点。
 - 2026-09-08 补齐 `librqbit-bencode`、四个 Tauri 插件和 Dart `ffi`；许可证分别核对当前锁定版本随包提供的 Cargo `license` 字段及 Dart `LICENSE` 正文，不表示完整传递依赖审计已完成。

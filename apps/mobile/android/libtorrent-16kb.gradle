@@ -1,0 +1,20 @@
+// 作者: long
+// 上游 Pub 插件附带旧 4 KiB ELF；只替换 Android JNI 输入目录，不修改全局缓存、Dart API 或 iOS 库。
+subprojects { pluginProject ->
+    if (pluginProject.name == 'libtorrent_flutter') {
+        pluginProject.ext.libtorrentFlutterSkipDownload = true
+        pluginProject.afterEvaluate {
+            def repoRoot = rootProject.file('../../..')
+            def nativeDir = new File(repoRoot, 'vendor/libtorrent_flutter_android')
+            def nativeLibrary = new File(nativeDir, 'arm64-v8a/liblibtorrent_flutter.so')
+            pluginProject.android.sourceSets.main.jniLibs.setSrcDirs([nativeDir])
+            def verifyTask = pluginProject.tasks.register('verifyFluxDown16KbLibtorrent', Exec) {
+                inputs.file(nativeLibrary)
+                inputs.file(new File(repoRoot, 'scripts/verify-android-16kb.py'))
+                commandLine 'python3', new File(repoRoot, 'scripts/verify-android-16kb.py').absolutePath,
+                    nativeLibrary.absolutePath
+            }
+            pluginProject.tasks.named('preBuild').configure { dependsOn verifyTask }
+        }
+    }
+}

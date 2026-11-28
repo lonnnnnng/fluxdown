@@ -1,0 +1,15 @@
+00:00 +0: loading /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/integration_test/mainline_regression_test.dart
+Running Gradle task 'assembleDebug'...
+libtorrent_flutter: Using PREBUILT native libraries
+Running Gradle task 'assembleDebug'...                             13.5s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+Installing build/app/outputs/flutter-apk/app-debug.apk...           5.1s
+00:00 +0: legacy Torrent and Magnet survive migration restart native fallback and deletion
+00:00 +1: native legacy torrent orphan without metadata is retained in exception projection
+00:00 +2: without native binding newer Rust completion beats stale Flutter duplicate
+00:00 +3: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +4: pending media survives restart pause late remux result and retry without network
+00:05 +5: real SFTP controller enforces correct wrong and cleared host fingerprints for both run entries
+00:07 +6: real Rust TS HLS finishes as playable MP4 and wrong final hash remains failed
+00:08 +7: (tearDownAll)
+00:09 +7: All tests passed!

@@ -666,6 +666,11 @@ fn task_from_import_payload(
     if let Some(value) = payload.get("error").and_then(serde_json::Value::as_str) {
         task.error = Some(value.to_string());
     }
+    task.hls_pending_finalize = payload
+        .get("hlsPendingFinalize")
+        .or_else(|| payload.get("hls_pending_finalize"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     if let Some(value) = payload
         .get("createdAtMs")
         .or_else(|| payload.get("created_at_ms"))
@@ -770,6 +775,12 @@ fn queue_options_from_json(raw: &str) -> Result<(usize, QueueRunnerOptions), Str
         QueueRunnerOptions {
             retry_attempts,
             download: DownloadOptions::new(thread_count, speed_limit_bps)
+                .with_hls_native_finalize(
+                    object
+                        .get("hlsNativeFinalize")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                )
                 .with_sftp_known_hosts(sftp_known_hosts)
                 .with_runtime_credentials(runtime_credentials),
             restart_existing: false,
@@ -1178,6 +1189,17 @@ mod tests {
         let (_, empty) = queue_options_from_json(r#"{"sftpKnownHosts":"  "}"#)
             .expect("empty known_hosts is valid compatibility input");
         assert_eq!(empty.download.sftp_known_hosts, None);
+    }
+
+    #[test]
+    fn native_hls_finalize_is_opt_in_and_pending_phase_survives_import() {
+        let (_, defaults) = queue_options_from_json("{}").unwrap();
+        assert!(!defaults.download.hls_native_finalize);
+        let (_, mobile) = queue_options_from_json(r#"{"hlsNativeFinalize":true}"#).unwrap();
+        assert!(mobile.download.hls_native_finalize);
+        let payload = serde_json::json!({"source":"https://example.test/video.m3u8", "outputDir":"/tmp", "hlsPendingFinalize":true});
+        let task = task_from_import_payload(&payload).unwrap();
+        assert!(task.hls_pending_finalize);
     }
 
     #[test]

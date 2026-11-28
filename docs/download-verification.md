@@ -1,5 +1,15 @@
 # 下载验证状态
 
+## 2026-11-28 Flutter 接入收尾与定向真运行
+
+- Flutter SFTP 指纹透传、旧任务例外投影与 HLS 待收尾阶段已修复。
+- Rust workspace 216 项通过、8 项外部环境用例按原配置跳过；Flutter 125 项通过，analyze 无问题。
+- 红米 Note 8 Pro / Android 16：7 项集成用例全部通过，实际 HTTP 下载中暂停/Range 续传、SFTP 正确/错误/清空指纹、真实 HLS TS→MP4 与最终 SHA-256 失败处理、旧队列迁移/删除/恢复均已覆盖。
+- macOS 原生 GUI：HTTP、HLS 下载通过；4 MiB 任务通过界面点击暂停、关闭本次应用进程、重启后继续，收到 206 并校验 SHA-256 一致。
+- 后续 Android 16 KB 修复：同版本 libtorrent 源码重链后，Debug/Release APK 和 AAB 对齐检查通过，红米启动警告消除；直接调用新库的 Torrent/Magnet 文件选择、暂停恢复、哈希回归 2/2 通过，见 [专门报告](android-16kb-verification-20261128.md)。16 KB 内核、全协议 Release 和 iOS/Windows/Linux 本轮未运行。
+
+详细环境、测试命令及证据见 [Flutter 主线回归报告](flutter-mainline-verification-20261128.md)。
+
 ## 2026-11-28 FluxDown 主线 Rust 回迁
 
 Kotlin 重写版已独立为 KDown。本轮仅回迁共享引擎稳定性修复，验证覆盖 Rust/FFI/CLI、桌面命令层、Flutter 测试与本机下载 fixture；没有重新安装 Android，也没有进行 GUI、Windows/Linux/iPhone 验收。详情见 [回迁范围与验证记录](rust-backport-20261128.md)。下面的 2026-09 记录属于历史结果。

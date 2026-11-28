@@ -597,6 +597,9 @@ pub struct DownloadOptions {
     pub hls_variant_index: Option<usize>,
     #[serde(default)]
     pub hls_keep_transport_stream: bool,
+    /// 作者: long。移动端负责最终封装和哈希校验；只在本次执行中生效，不改变用户的 TS 设置。
+    #[serde(default)]
+    pub hls_native_finalize: bool,
     /// 可选 OpenSSH known_hosts 文件；设置后 SFTP 连接必须匹配主机密钥。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sftp_known_hosts: Option<PathBuf>,
@@ -619,6 +622,7 @@ impl Default for DownloadOptions {
             restart_existing: false,
             hls_variant_index: None,
             hls_keep_transport_stream: false,
+            hls_native_finalize: false,
             sftp_known_hosts: None,
             sftp_jump: None,
             runtime_credential: None,
@@ -635,6 +639,7 @@ impl DownloadOptions {
             restart_existing: false,
             hls_variant_index: None,
             hls_keep_transport_stream: false,
+            hls_native_finalize: false,
             sftp_known_hosts: None,
             sftp_jump: None,
             runtime_credential: None,
@@ -659,6 +664,11 @@ impl DownloadOptions {
 
     pub fn with_sftp_known_hosts(mut self, path: Option<PathBuf>) -> Self {
         self.sftp_known_hosts = path.filter(|path| !path.as_os_str().is_empty());
+        self
+    }
+
+    pub fn with_hls_native_finalize(mut self, enabled: bool) -> Self {
+        self.hls_native_finalize = enabled;
         self
     }
 
@@ -778,7 +788,17 @@ impl DownloadEngine {
     ) -> Result<DownloadSummary, DownloadError> {
         // 作者: long
         // 凭据引用只在本次运行期间解析并注入 URL，队列和任务对象仍只保留引用名，避免把密码写入磁盘。
-        let request = request_with_credentials(request, options.runtime_credential.as_ref())?;
+        let mut request = request_with_credentials(request, options.runtime_credential.as_ref())?;
+        let defer_hls = options.hls_native_finalize
+            && request.protocol() == Protocol::M3u8
+            && !request
+                .hls_keep_transport_stream
+                .unwrap_or(options.hls_keep_transport_stream);
+        if defer_hls {
+            // 作者: long
+            // 手机没有外部 FFmpeg；先交付完整 TS/fMP4，由平台封装后校验最终文件，不能对中间 TS 核对 MP4 哈希。
+            request.hls_keep_transport_stream = Some(true);
+        }
         let options = DownloadOptions::new(options.thread_count, options.speed_limit_bps)
             .with_restart_existing(options.restart_existing)
             .with_hls_options(options.hls_variant_index, options.hls_keep_transport_stream)
@@ -822,7 +842,9 @@ impl DownloadEngine {
             Protocol::Smb => self.download_smb(request, progress, cancel, options).await,
             protocol => Err(DownloadError::UnsupportedProtocol(protocol)),
         }?;
-        validate_summary_sha256(&mut summary, expected_sha256.as_deref()).await?;
+        if !defer_hls {
+            validate_summary_sha256(&mut summary, expected_sha256.as_deref()).await?;
+        }
         Ok(summary)
     }
 

@@ -5,6 +5,8 @@ allprojects {
     }
 }
 
+apply(from = "libtorrent-16kb.gradle")
+
 val newBuildDir: Directory =
     rootProject.layout.buildDirectory
         .dir("../../build")

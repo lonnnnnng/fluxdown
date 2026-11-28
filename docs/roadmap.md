@@ -7,8 +7,10 @@
 - 已回迁：HTTP 416 回退及瞬断重试、HLS 缓存来源/长度/SHA-256 校验和流式合并、全管线取消、Torrent/Magnet 选中文件进度与 metadata 等待、运行中新任务调度和暂停/继续收尾保护。
 - 回迁新增保护：跨进程任务执行锁、原子领取与并发槽位检查、重试等待容量、已有执行不被误判为过期、HLS 转封装取消及缓存原子批量落盘。
 - 暂不引入：KDown UI/JNI/签名/打包、多音轨选择、私钥 FFI、新错误码及 HLS 分片进度字段。新增字段需要另行完成 Flutter/桌面的读取与回写适配。
-- P2-01/03/05 重新保留收尾项：Flutter 的 Rust SFTP known_hosts 透传缺口、无 metadata 旧 Torrent 任务的持久化风险，以及 Rust HLS 在移动端的 TS→MP4 衔接。本轮没有修复这些端侧问题，不应把下面历史“已完成”理解成当前全面验收。
-- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；本轮仅提交和推送源码，不发版。
+- P2-01/03/05 的三项主线缺口已修复并定向验证：SFTP known_hosts 按运行快照透传 Rust；旧无 metadata Torrent/Magnet 留在 Flutter 例外投影；HLS 由 Rust 传输后交移动端封装并校验最终文件。macOS GUI 与红米 Note 8 Pro 的证据见 [本轮报告](flutter-mainline-verification-20261128.md)。
+- Android 16 KB 对齐修复已完成：唯一不对齐的 libtorrent 使用同版本源码重新链接；Debug/Release APK 和 AAB 检查通过，红米普通启动无警告，libtorrent 种子/磁力文件选择、暂停恢复和哈希回归通过，见 [修复报告](android-16kb-verification-20261128.md)。
+- 后续验收：补充 16 KB 内核设备运行、全协议 Release、大媒体/多编码 HLS、iOS 本地封装和长期后台测试。本轮红米是 4 KB 内核，不能替代 16 KB 运行证据。
+- Windows/Linux/iPhone 运行验收及 P2-06 正式签名继续后置；上一轮 Rust 回迁已推送，本轮 Flutter 与 Android 16 KB 修复仅本地提交，尚未推送或发布。
 
 状态口径：**已实现**表示有实际代码和入口；**部分实现**表示仍有端侧差异或功能缺口；**待验证**表示缺少目标版本、目标设备的运行证据；**规划**表示尚未交付。构建成功、模拟数据 UI 测试、历史真机通过不能互相替代。
 
@@ -47,7 +49,7 @@
 ### 工程与发行
 
 - **共享边界已明确**：桌面 GUI/CLI 共用 Rust core。移动端协议识别和 Torrent/Magnet metadata 预览统一走 Rust FFI，metadata 失败直接阻止新建任务；native 库可用时 HTTP/HTTPS/WebDAV(S)/HLS 和已完成 metadata 选择的 Torrent/Magnet 优先走 Rust 队列，SFTP 私钥和 ed2k 外部移交仍由 Dart/移动原生适配器执行。C ABI、JSON 解码、内存释放、iOS Runner 链接和运行时密码凭据透传已落地。
-- **本地数据可靠性**：桌面使用平台原生数据目录，兼容 macOS 旧队列路径；Rust canonical 队列使用跨进程旁路锁、原子替换和 `deleted_task_ids` tombstone，Flutter 仅保存 `handedOff` 投影。旧双队列迁移有前快照、pending journal 恢复和按任务时间戳合并；P2-03 的单一活动队列收敛已完成。
+- **本地数据可靠性**：桌面使用平台原生数据目录，兼容 macOS 旧队列路径；Rust canonical 队列使用跨进程旁路锁、原子替换和 `deleted_task_ids` tombstone，Flutter 保存 `handedOff` 及无 metadata 旧任务等例外投影。旧双队列迁移有前快照、pending journal 恢复和按任务时间戳合并，FFI 不可用时也不让陈旧 Flutter 记录覆盖 native 完成态；2026-11-28 已补红米定向回归。
 - **输出安全**：CLI/桌面已做文件名规范化及 URL 凭据展示脱敏；桌面/CLI 已支持 OS 系统凭据库引用，移动端也已通过 Keystore/Keychain 保存引用对应的凭据。使用引用的任务只在队列保存 `credential_ref`，移动端密码凭据通过 Rust FFI 或 Dart 运行时临时使用，私钥仍只在 Dart SFTP 握手期间加载；旧 URL 凭据任务仍保留真实链接用于下载和复制。
 - **测试基础**：已有 Rust core/CLI 队列与协议测试、Flutter 控制器/UI/FFI 测试、桌面隔离 UI 回归、跨平台 HTTP/Range smoke、可复用协议资源和真机报告。后续按平台与异常场景缺口补充用例。
 - **发行策略**：只有明确打包/发版后才手动运行流水线；后续公开 10 个上传文件，加 GitHub 自动源码包共 12 项。CLI 三平台压缩包和两份许可说明继续保留，manifest 仅用于内部大小及 SHA-256 校验，不在 Release Notes 展示文件校验表格。内部调试、商店和 iOS 验证产物保留 Actions Artifacts；已有资产白名单、缺包、大小及 SHA-256 回验。

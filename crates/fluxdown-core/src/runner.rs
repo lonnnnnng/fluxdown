@@ -477,6 +477,9 @@ async fn run_one(
     let request = request_with_hls_overrides(task.request(), download_options.clone());
 
     let mut retryable = false;
+    let defer_hls = download_options.hls_native_finalize
+        && task.protocol == Protocol::M3u8
+        && !task.hls_keep_transport_stream;
     let mut summary = match engine
         .download_with_control_and_options(
             request,
@@ -493,7 +496,14 @@ async fn run_one(
                 task.file_name = Some(display_name);
             }
             if summary.backend == crate::Backend::BuiltIn {
-                task.set_state(DownloadState::Finished);
+                // 作者: long
+                // 下载句柄结束不代表移动媒体可用；待平台封装的产物落为可恢复的暂停态，保留明确阶段标记。
+                task.hls_pending_finalize = defer_hls;
+                task.set_state(if defer_hls {
+                    DownloadState::Paused
+                } else {
+                    DownloadState::Finished
+                });
                 task.set_progress(summary.bytes_written, summary.total_bytes);
             } else {
                 // 作者: long

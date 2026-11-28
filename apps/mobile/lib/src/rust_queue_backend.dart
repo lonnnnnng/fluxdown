@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'download_task.dart';
 import 'ffi/fluxdown_ffi.dart';
@@ -24,6 +25,27 @@ class RustQueueBackend {
 
   final FluxDownCoreFfi core;
   final String storePath;
+  String? _knownHosts;
+
+  void setSftpKnownHosts(String? content) {
+    _knownHosts = content?.trim().isNotEmpty == true ? content!.trim() : null;
+  }
+
+  Future<Directory?> _knownHostsSnapshot() async {
+    final content = _knownHosts;
+    if (content == null) return null;
+    // 作者: long
+    // FFI 接受 OpenSSH 文件路径而非正文；每个句柄保留独立快照直到终态，避免设置修改覆盖正在认证的连接。
+    final parent = Directory(
+      '${File(storePath).parent.path}/.connection-policy',
+    );
+    await parent.create(recursive: true);
+    final directory = await parent.createTemp('run-');
+    await File(
+      '${directory.path}/known_hosts',
+    ).writeAsString('$content\n', flush: true);
+    return directory;
+  }
 
   bool supportsTask(DownloadTask task) {
     // 作者: long
@@ -88,19 +110,34 @@ class RustQueueBackend {
     Duration pollInterval = const Duration(milliseconds: 200),
     FutureOr<void> Function(List<FluxDownCoreTask> tasks)? onProgress,
   }) async {
-    final handle = core.queueRunQueuedAsync(storePath, {
-      'concurrency': concurrency,
-      'threadCount': threadCount,
-      'retryAttempts': retryAttempts,
-      'speedLimitKbps': speedLimitKbps,
-      'runtimeCredentials': runtimeCredentials,
-    });
-    final runId = handle['runId'];
-    if (runId is! String || runId.isEmpty) {
-      throw const FluxDownCoreException('Rust 队列未返回运行句柄');
+    final policy = await _knownHostsSnapshot();
+    var safeToClean = true;
+    try {
+      final handle = core.queueRunQueuedAsync(storePath, {
+        'concurrency': concurrency,
+        'threadCount': threadCount,
+        'retryAttempts': retryAttempts,
+        'speedLimitKbps': speedLimitKbps,
+        'runtimeCredentials': runtimeCredentials,
+        if (policy != null) 'sftpKnownHosts': '${policy.path}/known_hosts',
+        'hlsNativeFinalize': true,
+      });
+      final runId = handle['runId'];
+      if (runId is! String || runId.isEmpty) {
+        throw const FluxDownCoreException('Rust 队列未返回运行句柄');
+      }
+      safeToClean = false;
+      final result = await _pollRun(
+        runId,
+        pollInterval: pollInterval,
+        onProgress: onProgress,
+      );
+      safeToClean = true;
+      return result;
+    } finally {
+      // 作者: long。句柄终态前路径必须有效；进程异常退出留下的策略文件不会被后续运行复用。
+      if (safeToClean && policy != null) await policy.delete(recursive: true);
     }
-
-    return _pollRun(runId, pollInterval: pollInterval, onProgress: onProgress);
   }
 
   Future<RustQueueRunResult> runTask(
@@ -112,18 +149,33 @@ class RustQueueBackend {
     Duration pollInterval = const Duration(milliseconds: 200),
     FutureOr<void> Function(List<FluxDownCoreTask> tasks)? onProgress,
   }) async {
-    final handle = core.queueRunWithOptionsAsync(storePath, taskId, {
-      'threadCount': threadCount,
-      'retryAttempts': retryAttempts,
-      'speedLimitKbps': speedLimitKbps,
-      if (runtimeCredential != null)
-        'runtimeCredentials': {taskId: runtimeCredential},
-    });
-    final runId = handle['runId'];
-    if (runId is! String || runId.isEmpty) {
-      throw const FluxDownCoreException('Rust 单任务未返回运行句柄');
+    final policy = await _knownHostsSnapshot();
+    var safeToClean = true;
+    try {
+      final handle = core.queueRunWithOptionsAsync(storePath, taskId, {
+        'threadCount': threadCount,
+        'retryAttempts': retryAttempts,
+        'speedLimitKbps': speedLimitKbps,
+        if (policy != null) 'sftpKnownHosts': '${policy.path}/known_hosts',
+        'hlsNativeFinalize': true,
+        if (runtimeCredential != null)
+          'runtimeCredentials': {taskId: runtimeCredential},
+      });
+      final runId = handle['runId'];
+      if (runId is! String || runId.isEmpty) {
+        throw const FluxDownCoreException('Rust 单任务未返回运行句柄');
+      }
+      safeToClean = false;
+      final result = await _pollRun(
+        runId,
+        pollInterval: pollInterval,
+        onProgress: onProgress,
+      );
+      safeToClean = true;
+      return result;
+    } finally {
+      if (safeToClean && policy != null) await policy.delete(recursive: true);
     }
-    return _pollRun(runId, pollInterval: pollInterval, onProgress: onProgress);
   }
 
   Future<RustQueueRunResult> _pollRun(
@@ -180,6 +232,7 @@ class RustQueueBackend {
           .toList(growable: false),
       'hlsVariantIndex': task.hlsVariantIndex,
       'hlsKeepTransportStream': task.hlsKeepTransportStream,
+      'hlsPendingFinalize': task.hlsPendingFinalize,
       'state': task.state.name,
       'downloadedBytes': task.downloadedBytes,
       'totalBytes': task.totalBytes,

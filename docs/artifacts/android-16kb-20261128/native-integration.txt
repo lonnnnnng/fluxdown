@@ -1,0 +1,182 @@
+00:00 +0: loading /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/integration_test/libtorrent_native_test.dart
+Running Gradle task 'assembleDebug'...
+libtorrent_flutter: Using PREBUILT native libraries
+PASS liblibtorrent_flutter.so ELF=['0x4000', '0x4000', '0x4000'] ZIP=True
+SHA-256 d5e6cd8bdfd14c9d74586d0857dbeab768de1a519b99b8a6cb8ddc711272afc0
+Running Gradle task 'assembleDebug'...                             14.1s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+Installing build/app/outputs/flutter-apk/app-debug.apk...           4.5s
+00:00 +0: Torrent native metadata selection pause resume hash
+LibtorrentFlutter Alert: [T-1] listening on 0.0.0.0:0 (device: ) failed: [enum_route] [TCP] Operation not supported on transport endpoint
+LibtorrentFlutter Alert: [T-1] successfully listening on [TCP] 0.0.0.0:46081
+LibtorrentFlutter Alert: [T-1] successfully listening on [uTP] 0.0.0.0:46081
+LibtorrentFlutter Alert: [T-1] added torrent: alignment-bundle
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle checked
+LibtorrentFlutter Alert: [T1] alignment-bundle paused
+LibtorrentFlutter Alert: [T1] alignment-bundle resumed
+LibtorrentFlutter Alert: [T1] alignment-bundle file priorities updated
+LibtorrentFlutter Alert: [T-1] external IP received: 112.65.0.227
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 51 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle paused
+LibtorrentFlutter Alert: [T1] alignment-bundle resumed
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 33 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 29 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 2 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 30 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 34 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 11 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 59 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 9 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 28 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 38 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 18 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 47 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 4 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 6 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 20 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 40 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 49 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 7 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 56 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 52 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 41 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 37 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 24 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 36 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 13 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 25 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 48 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 35 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 55 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 12 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 23 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 43 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 0 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 61 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 58 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 19 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 62 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 32 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 60 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 42 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 57 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 1 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 44 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 22 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 3 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 27 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 53 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 10 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 21 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 5 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 16 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 26 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 15 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 14 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 31 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 46 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 17 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 54 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 45 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 50 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 8 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 63 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 39 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: finished
+LibtorrentFlutter Alert: [T1] alignment-bundle torrent finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle
+Torrent libtorrent=2.0.11.0 bytes=2097152 sha256=91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938 pausedAt=32768
+00:34 +1: Magnet native metadata selection pause resume hash
+LibtorrentFlutter Alert: [T-1] listening on 0.0.0.0:0 (device: ) failed: [enum_route] [TCP] Operation not supported on transport endpoint
+LibtorrentFlutter Alert: [T-1] successfully listening on [TCP] 0.0.0.0:45593
+LibtorrentFlutter Alert: [T-1] successfully listening on [uTP] 0.0.0.0:45593
+LibtorrentFlutter Alert: [T-1] e1716e47e9dd7b962f5717ab7a5059a0f9967277: state changed to: dl metadata
+LibtorrentFlutter Alert: [T-1] e1716e47e9dd7b962f5717ab7a5059a0f9967277 paused
+LibtorrentFlutter Alert: [T-1] added torrent: e1716e47e9dd7b962f5717ab7a5059a0f9967277
+LibtorrentFlutter Alert: [T1] e1716e47e9dd7b962f5717ab7a5059a0f9967277 resumed
+LibtorrentFlutter Alert: [T1] alignment-bundle metadata successfully received
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: checking (r)
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle checked
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: finished
+LibtorrentFlutter Alert: [T1] alignment-bundle torrent finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle file priorities updated
+LibtorrentFlutter Alert: [T1] alignment-bundle paused
+LibtorrentFlutter Alert: [T1] alignment-bundle
+LibtorrentFlutter Alert: [T1] alignment-bundle resumed
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle file priorities updated
+LibtorrentFlutter Alert: [T-1] external IP received: 112.65.0.227
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 59 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle paused
+LibtorrentFlutter Alert: [T1] alignment-bundle resumed
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 53 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 14 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 57 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 45 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 54 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 51 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 6 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 9 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 27 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 49 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 35 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 58 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 55 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 60 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 62 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 16 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 20 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 37 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 47 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 29 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 17 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 63 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 19 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 61 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 7 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 23 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 5 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 31 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 13 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 3 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 40 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 8 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 34 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 56 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 21 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 43 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 0 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 28 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 10 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 22 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 38 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 44 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 39 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 25 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 48 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 30 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 24 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 12 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 46 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 50 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 52 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 18 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 2 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 26 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 33 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 11 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 42 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 32 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 15 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 41 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 4 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 1 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle piece: 36 finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle: state changed to: finished
+LibtorrentFlutter Alert: [T1] alignment-bundle torrent finished downloading
+LibtorrentFlutter Alert: [T1] alignment-bundle
+Magnet libtorrent=2.0.11.0 bytes=2097152 sha256=91d3beb88a9b2f778a6c44a1c53b63d3c79931845a9aef84b3fb414610bd1938 pausedAt=32768
+01:13 +2: (tearDownAll)
+01:14 +2: All tests passed!

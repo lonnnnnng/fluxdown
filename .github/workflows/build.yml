@@ -289,6 +289,12 @@ jobs:
       - name: Build Android App Bundle
         working-directory: apps/mobile
         run: flutter build appbundle --release --split-debug-info=build/symbols/android
+      - name: Verify Android 16 KiB ELF and APK alignment
+        run: |
+          python3 scripts/test-android-16kb.py
+          python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/flutter-apk/app-debug.apk
+          python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/flutter-apk/app-release.apk
+          python3 scripts/verify-android-16kb.py apps/mobile/build/app/outputs/bundle/release/app-release.aab
       - name: Preserve Android symbols and R8 mapping
         uses: actions/upload-artifact@v4
         with:

@@ -1,0 +1,283 @@
+{
+  "file": "apps/mobile/build/app/outputs/bundle/release/app-release.aab",
+  "sha256": "cfc9c0daaf497fc592c12bbd78fa82dd09abc96e4566aef4331bcc6735ebf354",
+  "passed": true,
+  "libraries": [
+    {
+      "name": "base/lib/arm64-v8a/libapp.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 65536,
+          "passed": true
+        },
+        {
+          "offset": 1769472,
+          "address": 1769472,
+          "alignment": 65536,
+          "passed": true
+        },
+        {
+          "offset": 6815744,
+          "address": 6815744,
+          "alignment": 65536,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 17796434,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libbarhopper_v3.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 4866048,
+          "address": 4866048,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 4911488,
+          "address": 4927872,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 20352427,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libdartjni.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 119472,
+          "address": 135856,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 120688,
+          "address": 153456,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 22458162,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libdatastore_shared_counter.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 4544,
+          "address": 20928,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 5160,
+          "address": 37928,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 22481960,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libflutter.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 65536,
+          "passed": true
+        },
+        {
+          "offset": 10946432,
+          "address": 11011968,
+          "alignment": 65536,
+          "passed": true
+        },
+        {
+          "offset": 11306888,
+          "address": 11437960,
+          "alignment": 65536,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 22484652,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libfluxdown_ffi.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 4569600,
+          "address": 4585984,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 12306960,
+          "address": 12339728,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 13092440,
+          "address": 13141592,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 27798927,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libimage_processing_util_jni.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 29488,
+          "address": 45872,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 30480,
+          "address": 63248,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 33744350,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/liblibtorrent_flutter.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 10538448,
+          "address": 10554832,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 11041936,
+          "address": 11074704,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 33760053,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libsmb2.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 106764,
+          "address": 123148,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 276032,
+          "address": 308800,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 279776,
+          "address": 328928,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 38132979,
+      "compression": 8,
+      "zip_passed": true
+    },
+    {
+      "name": "base/lib/arm64-v8a/libsurface_util_jni.so",
+      "load_segments": [
+        {
+          "offset": 0,
+          "address": 0,
+          "alignment": 16384,
+          "passed": true
+        },
+        {
+          "offset": 2480,
+          "address": 18864,
+          "alignment": 16384,
+          "passed": true
+        }
+      ],
+      "elf_passed": true,
+      "zip_data_offset": 38248390,
+      "compression": 8,
+      "zip_passed": true
+    }
+  ]
+}
