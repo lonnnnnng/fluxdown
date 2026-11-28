@@ -1026,7 +1026,9 @@ impl DownloadEngine {
         }
         let mut stream = response.bytes_stream();
         let mut file = if append {
-            let mut file = OpenOptions::new().append(true).open(&output_path).await?;
+            // 作者: long。恢复前要截掉未登记尾部；Windows 的仅追加句柄不能截断，
+            // 因此以可写方式打开，校准长度后显式定位到可信断点继续写入。
+            let mut file = OpenOptions::new().write(true).open(&output_path).await?;
             file.set_len(existing_bytes).await?;
             file.seek(std::io::SeekFrom::End(0)).await?;
             file

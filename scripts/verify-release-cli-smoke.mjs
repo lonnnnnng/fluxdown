@@ -39,6 +39,8 @@ const server = createServer((request, response) => {
   response.writeHead(request.headers.range ? 206 : 200, {
     "Content-Type": "application/octet-stream",
     "Accept-Ranges": "bytes",
+    // 作者: long。Range 并发必须绑定同一实体，所有响应返回相同的强校验标识才会走真实分片路径。
+    "ETag": `"${expectedHash}"`,
     "Content-Length": end - start + 1,
   });
   response.end(request.method === "HEAD" ? undefined : payload.subarray(start, end + 1));
