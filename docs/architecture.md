@@ -213,7 +213,7 @@ FFI 保留同步 `queueRun` 兼容旧测试，同时提供非阻塞单任务/队
 
 Dart HTTP 回退使用来源/最终地址摘要、If-Range、严格 206 与前缀摘要；416 总是重新取完整响应。检查点不保存明文凭据。FTP/SFTP 回退尚无可信断点记录，因此从零写入临时文件，完成后发布；Rust 路径继续支持验证过的续传。Dart HLS 回退对加密 MAP、多 MAP、外置音轨明确报错。队列加载失败显示保留原数据的错误页和重试入口，不持续转圈。
 
-Unix 上 Dart/Rust 共用 flock 输出锁；归属使用凭据注入前的来源，HLS 平台收尾和 Dart SMB 也必须持锁发布。Dart TS 转封装运行于独立 isolate，48 KiB 分块读取，载荷写入磁盘，2048 条样本索引分批排序并两路归并，64 KiB 拷贝写出 MP4；不再限制整片输入为 64 MiB。PES 累计缓冲上限 8 MiB、媒体 PID 最多 8 个，并限制 NAL 数量及 SPS/PPS 大小，异常时不发布 MP4。取消通过 isolate 消息传播，解析/归并/输出定期让出事件循环；关闭句柄并退出后父线程清理独立临时目录。此路径仍只支持既有 H.264/AAC 语义，未新增多音轨、时间戳回绕或 discontinuity 修正。临时磁盘需要容纳样本载荷与成品，降低内存会增加磁盘 I/O。Android 正式收尾仍优先原生 MediaMuxer；iOS/主机 Dart 路径和 Android Dart 回退受益。实现及验证见 [队列与媒体优化](queue-media-optimization-20261129.md)。
+Unix 上 Dart/Rust 共用 flock 输出锁；Android 公共 FUSE 存储明确返回 ENOSYS/EOPNOTSUPP 时，两端统一转为 OFD 句柄锁，仍保持同进程、跨进程互斥，不使用按进程合并的普通 fcntl 锁。归属使用凭据注入前的来源，HLS 平台收尾和 Dart SMB 也必须持锁发布。Dart TS 转封装运行于独立 isolate，48 KiB 分块读取，载荷写入磁盘，2048 条样本索引分批排序并两路归并，64 KiB 拷贝写出 MP4；不再限制整片输入为 64 MiB。PES 累计缓冲上限 8 MiB、媒体 PID 最多 8 个，并限制 NAL 数量及 SPS/PPS 大小，异常时不发布 MP4。取消通过 isolate 消息传播，解析/归并/输出定期让出事件循环；关闭句柄并退出后父线程清理独立临时目录。此路径仍只支持既有 H.264/AAC 语义，未新增多音轨、时间戳回绕或 discontinuity 修正。临时磁盘需要容纳样本载荷与成品，降低内存会增加磁盘 I/O。Android 正式收尾仍优先原生 MediaMuxer；iOS/主机 Dart 路径和 Android Dart 回退受益。实现及验证见 [队列与媒体优化](queue-media-optimization-20261129.md)。
 
 ## 数据流
 

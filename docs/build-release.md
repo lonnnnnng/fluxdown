@@ -10,7 +10,7 @@
 - Rust workspace `Cargo.toml`
 - Flutter `apps/mobile/pubspec.yaml`
 
-当前版本号为 `1.0.29`，Flutter 源版本为 `1.0.29+31`，见 [发行说明](releases/1.0.29.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
+当前版本号为 `1.0.30`，Flutter 源版本为 `1.0.30+32`，见 [发行说明](releases/1.0.30.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
 
 README 只维护产品介绍、当前能力、安装使用和文档入口，不追加版本变更记录。每次发版在 `docs/releases/<version>.md` 编写中文说明，流水线据此生成 Release Notes；内部校验清单不展示到公开页面。Kotlin 重写版属于独立 KDown 仓库，不混入 FluxDown 的发布流程。
 
@@ -152,6 +152,8 @@ flutter build appbundle --release --split-debug-info=build/symbols/android
 - `apps/mobile/build/app/outputs/bundle/release/app-release.aab`
 
 ### Android 签名
+
+设备已安装正式签名版本时，集成测试必须使用独立 Debug 包：在 Flutter 构建/测试命令前设置 `FLUXDOWN_ANDROID_VALIDATION=1`，实际包名为 `dev.fluxdown.mobile.validation`。已核对 Activity 和 FileProvider 都正确隔离。该开关拒绝 Release 构建，不进入公开资产；不要为安装测试证书卸载用户正式包。普通发行构建不设置这个变量。
 
 本地正式签名：
 

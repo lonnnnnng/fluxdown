@@ -21,6 +21,15 @@ class OutputFileLock {
       );
   static final _close = _libc
       .lookupFunction<Int32 Function(Int32), int Function(int)>('close');
+  static final _errno = _libc
+      .lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>(
+        '__errno',
+      );
+  static final _fcntl = _libc
+      .lookupFunction<
+        Int32 Function(Int32, Int32, Pointer<_AndroidFlock>),
+        int Function(int, int, Pointer<_AndroidFlock>)
+      >('fcntl');
 
   static Future<OutputFileLock> acquire(File owner) async {
     if (Platform.isWindows) {
@@ -46,7 +55,21 @@ class OutputFileLock {
       calloc.free(path);
     }
     if (fd < 0) throw FileSystemException('无法安全打开下载归属标记', owner.path);
-    if (_flock(fd, 2 | 4) != 0) {
+    var locked = _flock(fd, 2 | 4) == 0;
+    if (!locked && Platform.isAndroid) {
+      final error = _errno().value;
+      if (error == 38 || error == 95) {
+        // 作者: long。与 Rust 同步：公共 FUSE 不支持 flock 时使用 OFD，不能跳过锁或使用进程级 fcntl。
+        final spec = calloc<_AndroidFlock>();
+        try {
+          spec.ref.type = 1; // F_WRLCK，零长度覆盖整个文件。
+          locked = _fcntl(fd, 37, spec) == 0; // F_OFD_SETLK，句柄关闭即释放。
+        } finally {
+          calloc.free(spec);
+        }
+      }
+    }
+    if (!locked) {
       _close(fd);
       throw FileSystemException('其他任务正在写入同名文件', owner.path);
     }
@@ -74,4 +97,18 @@ class OutputFileLock {
       await _file.flush();
     }
   }
+}
+
+// 作者: long。Android arm64 的 struct flock 布局来自项目 NDK；Apple 路径仍使用 flock，不调用此结构。
+final class _AndroidFlock extends Struct {
+  @Int16()
+  external int type;
+  @Int16()
+  external int whence;
+  @Int64()
+  external int start;
+  @Int64()
+  external int length;
+  @Int32()
+  external int pid;
 }

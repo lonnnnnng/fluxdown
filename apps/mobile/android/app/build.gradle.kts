@@ -18,6 +18,12 @@ val hasReleaseKeystore =
         keystoreProperties["keyAlias"] != null &&
         keystoreProperties["keyPassword"] != null
 
+// 作者: long。真机集成测试使用独立 Debug 包，不能因测试证书不同卸载用户正在使用的正式应用。
+val runtimeValidation = System.getenv("FLUXDOWN_ANDROID_VALIDATION") == "1"
+check(!runtimeValidation || gradle.startParameter.taskNames.none { it.contains("release", ignoreCase = true) }) {
+    "独立验证包仅允许 Debug 构建，禁止作为正式发行包。"
+}
+
 android {
     namespace = "dev.fluxdown.mobile"
     compileSdk = flutter.compileSdkVersion
@@ -63,6 +69,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (runtimeValidation) applicationIdSuffix = ".validation"
+        }
         release {
             signingConfig = if (hasReleaseKeystore) {
                 signingConfigs.getByName("release")

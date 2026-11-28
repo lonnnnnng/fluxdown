@@ -1,0 +1,70 @@
+{
+  "generated_at": "2026-11-28T19:18:00.263190+00:00",
+  "platform": "macos",
+  "desktop_app": "/Users/long/Documents/CodexProjects/downloader/fluxdown/target/release/bundle/macos/FluxDown.app/Contents/MacOS/fluxdown-desktop",
+  "work_dir": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols",
+  "queue_store": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols/xdg/fluxdown/queue.json",
+  "queue_screenshot": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols.png",
+  "results": [
+    {
+      "id": "macos-gui-http-local",
+      "protocol": "http",
+      "source": "http://192.168.1.11:54047/http.txt",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols/downloads/macos-gui-http-local/macos-gui-http.txt",
+      "bytes_written": 31,
+      "sha256": "d4d10c779f3e248d37248e2cf3afc7a25dd30f80d70b2746349597f17b233d83",
+      "started_at_ms": 1795893449652,
+      "finished_at_ms": 1795893449691,
+      "duration_ms": 9368,
+      "expectation": "macOS 原生 Tauri GUI 通过局域网 HTTP 真实落盘",
+      "detail": ""
+    },
+    {
+      "id": "macos-gui-m3u8-local-vod",
+      "protocol": "m3u8",
+      "source": "http://192.168.1.11:54047/playlist.m3u8",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols/downloads/macos-gui-m3u8-local-vod/macos-gui-hls.mp4",
+      "bytes_written": 24687,
+      "sha256": "67e49ec522816eb691d3d493312cc6692ba342ff9071cdbc175dbd5de4d5f596",
+      "started_at_ms": 1795893456898,
+      "finished_at_ms": 1795893457010,
+      "duration_ms": 7256,
+      "expectation": "macOS 原生 Tauri GUI 下载 2 秒 H.264/AAC VOD m3u8，按顺序合并并通过 ffprobe 校验",
+      "detail": "ffprobe format=mov,mp4,m4a,3gp,3g2,mj2 duration=2.043s"
+    },
+    {
+      "id": "macos-gui-sftp-local-docker",
+      "protocol": "sftp",
+      "source": "sftp://flux:fluxpass@192.168.1.11:54070/upload/macos-gui-sftp-sample.txt",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols/downloads/macos-gui-sftp-local-docker/macos-gui-sftp.txt",
+      "bytes_written": 31,
+      "sha256": "2dc777f7c4506497c25075725e249a8fed1ba069d743bf0dc0ed2421873e09d3",
+      "started_at_ms": 1795893468149,
+      "finished_at_ms": 1795893468721,
+      "duration_ms": 11157,
+      "expectation": "macOS 原生 Tauri GUI 通过 Docker SFTP 密码认证真实落盘",
+      "detail": ""
+    },
+    {
+      "id": "macos-gui-smb-local-docker",
+      "protocol": "smb",
+      "source": "smb://flux:fluxpass@192.168.1.11:56253/flux/macos-gui-smb-sample.txt",
+      "status": "passed",
+      "gui_state": "finished",
+      "output_path": "/Users/long/Documents/CodexProjects/downloader/fluxdown/artifacts/runtime-1.0.30/mac-protocols/downloads/macos-gui-smb-local-docker/macos-gui-smb.txt",
+      "bytes_written": 30,
+      "sha256": "1641d420d25b7f31317938c4158c1bebe90136d56adb01c6cf31af2a6e9eb4d5",
+      "started_at_ms": 1795893477377,
+      "finished_at_ms": 1795893477423,
+      "duration_ms": 9239,
+      "expectation": "macOS 原生 Tauri GUI 通过 Docker Samba SMB2/3 共享真实落盘",
+      "detail": ""
+    }
+  ]
+}

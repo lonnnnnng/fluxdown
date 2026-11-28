@@ -1,5 +1,11 @@
 # 下载验证状态
 
+## 2026-11-29 / 1.0.30 两端定向运行
+
+- 红米 Note 8 Pro：独立 Debug 包 24 项集成回归及新增公共存储专项 1 项通过，保留原正式应用；超过 64 MiB TS 的 Dart 转封装与取消通过，回传 MP4 全量解码、音画摘要与源文件一致。公共目录 flock 不支持的问题已复现并修复为 OFD 句柄锁。
+- macOS 原生 Release GUI：HTTP/HLS/SFTP/SMB/Torrent/Magnet 真实落盘与哈希通过；暂停、退出重启、可信 Range 继续和完整重下通过；CLI smoke 通过。
+- 此处是发布前运行证据，不等同于 Windows/Linux GUI、iPhone、全协议公网或长期后台验证。完整证据见 [1.0.30 运行报告](runtime-release-1.0.30.md)。
+
 ## 2026-11-29 / 1.0.29 两端定向运行
 
 - 红米 Note 8 Pro：23 项集成测试全部通过，包含 HTTP/FTP/SFTP 完整性与取消、迁移、并发、SFTP 指纹、HLS 原生 MP4，以及 libtorrent/Rust 两套 Torrent/Magnet 文件选择、暂停恢复与 SHA 校验。

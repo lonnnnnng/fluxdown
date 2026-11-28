@@ -561,14 +561,10 @@ impl TaskStore {
 
 #[cfg(target_os = "android")]
 fn lock_store_file(file: &std::fs::File) -> std::io::Result<()> {
-    // 作者: long
-    // Android 的标准库文件锁会返回 Unsupported；用同一个旁路锁文件调用系统 flock，
-    // 保留多进程队列写入互斥，文件关闭时由内核自动释放锁。
-    let result = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) };
-    if result == 0 {
+    if android_lock_file(file, false)? {
         Ok(())
     } else {
-        Err(std::io::Error::last_os_error())
+        Err(std::io::ErrorKind::WouldBlock.into())
     }
 }
 
@@ -588,12 +584,39 @@ pub(crate) fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool>
 
 #[cfg(target_os = "android")]
 pub(crate) fn try_lock_store_file(file: &std::fs::File) -> std::io::Result<bool> {
-    // 作者: long
-    // 与队列写锁使用同一种 Android flock，实现进程退出后自动释放的非阻塞执行锁。
-    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+    android_lock_file(file, true)
+}
+
+#[cfg(target_os = "android")]
+fn android_lock_file(file: &std::fs::File, nonblocking: bool) -> std::io::Result<bool> {
+    let flags = libc::LOCK_EX | if nonblocking { libc::LOCK_NB } else { 0 };
+    if unsafe { libc::flock(file.as_raw_fd(), flags) } == 0 {
         return Ok(true);
     }
-    let error = std::io::Error::last_os_error();
+    let mut error = std::io::Error::last_os_error();
+    if matches!(error.raw_os_error(), Some(libc::ENOSYS | libc::EOPNOTSUPP)) {
+        // 作者: long。Android 公共 FUSE 存储可能拒绝 flock；仅在明确不支持时转为 OFD 锁。
+        // OFD 按打开的句柄互斥，同进程 Rust/Dart 也能相互排斥，不能退回按进程合并的普通 fcntl 锁。
+        let lock = libc::flock {
+            l_type: libc::F_WRLCK as _,
+            l_whence: libc::SEEK_SET as _,
+            l_start: 0,
+            l_len: 0,
+            l_pid: 0,
+        };
+        let command = if nonblocking {
+            libc::F_OFD_SETLK
+        } else {
+            libc::F_OFD_SETLKW
+        };
+        if unsafe { libc::fcntl(file.as_raw_fd(), command, &lock) } == 0 {
+            return Ok(true);
+        }
+        error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EACCES) {
+            return Ok(false);
+        }
+    }
     if error.kind() == std::io::ErrorKind::WouldBlock {
         Ok(false)
     } else {
