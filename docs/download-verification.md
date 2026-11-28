@@ -4,6 +4,7 @@
 
 - 红米 Note 8 Pro：独立 Debug 包 24 项集成回归及新增公共存储专项 1 项通过，保留原正式应用；超过 64 MiB TS 的 Dart 转封装与取消通过，回传 MP4 全量解码、音画摘要与源文件一致。公共目录 flock 不支持的问题已复现并修复为 OFD 句柄锁。
 - macOS 原生 Release GUI：HTTP/HLS/SFTP/SMB/Torrent/Magnet 真实落盘与哈希通过；暂停、退出重启、可信 Range 继续和完整重下通过；CLI smoke 通过。
+- 正式发布已完成：构建 `46182896348` 全部成功，公开 10 个附件逐一回下载核对；正式 APK 保留数据覆盖升级并完成新 HTTP/HLS 任务，CI DMG 实际运行通过，三平台 CLI smoke 通过。
 - 此处是发布前运行证据，不等同于 Windows/Linux GUI、iPhone、全协议公网或长期后台验证。完整证据见 [1.0.30 运行报告](runtime-release-1.0.30.md)。
 
 ## 2026-11-29 / 1.0.29 两端定向运行

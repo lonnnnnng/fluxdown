@@ -24,6 +24,10 @@
 
 Flutter 集成测试结束会卸载其测试包，因此每轮独立测试需重新授权公共存储；曾有一次探针因新测试包未授权而出现 EPERM，重新通过系统页面授权后才得到上述 OFD 结果。正式应用始终未卸载。
 
+修复后普通 Debug 入口再次验证：重装独立包并恢复同一测试包的存储授权，从实际新建弹框输入 HTTP/HLS，输出到上述公共目录。HTTP 44 B 的 SHA-256 为 `abfb9675f6a8c733cc032630fec0ecb2c721de9661a7b5002f902bbacc7587c9`，与源文件一致；HLS 41,412 B MP4 回下载经 ffprobe 确认为 H.264/AAC、3.065034 秒。设置授权界面先前已实际走通，此次复验通过 ADB 恢复测试包授权；不把它写成第二次手工系统授权操作。
+
+![Android 公共目录真实 HTTP/HLS 下载](artifacts/runtime-1.0.30/android-downloads.png)
+
 大媒体源：74,961,052 B，成品 3,305,098 B；测试报告时间 2,022 ms（含上传，不是纯封装耗时），Debug 进程峰值 RSS 471,179,264 B（包含 Flutter/测试运行时，不是 Dart 载荷上限）。MP4 回传主机完整解码，音画分别与源 TS 一致：视频解码 SHA-256 `0669da9aa7cd6af92a499ecbeac7b554ba97e01c255c6e1126a82de5338c2fab`，音频解码 SHA-256 `3b621df5531a7485f91a943591bc488dbf1176cd3c24c08ed199833142befa77`。
 
 Android 正常 HLS 收尾使用 MediaMuxer；新增用例特意直接调用 Dart 路径，避免把系统封装通过误称为新代码验证。原生 HLS 成品为 H.264/AAC、3.065034 秒、41,412 B。
@@ -45,3 +49,17 @@ Android 正常 HLS 收尾使用 MediaMuxer；新增用例特意直接调用 Dart
 Android 示例：在 `apps/mobile` 中用项目 Flutter 3.41.9 执行 `FLUXDOWN_ANDROID_VALIDATION=1 flutter test --no-pub integration_test/mainline_regression_test.dart -d wsvwypiz7xwslvl7 --dart-define=FLUXDOWN_FIXTURE_BASE=<fixture>`。P2P 使用 `FLUXDOWN_LIBTORRENT_FIXTURE`。大媒体用例需要服务根目录提供 H.264/AAC 的 `large.ts`，回传成品小于服务上传限额 32 MiB。
 
 Windows/Linux GUI、iPhone 运行、长期后台、真实磁盘满/系统强杀及 16 KB 内核设备未覆盖。HLS 外置音轨/多 MAP 仍明确拒绝。主机回归与设备定向测试不意味着任意公网 Torrent/Magnet 可完成。
+
+## 正式发布回验
+
+源码 `70390a3cb67477cc2f7d3421fa6211818b94146c` 已推送 `main`，新标签 `v1.0.30` 指向同一提交。手动 [构建 46182896348](https://github.com/lonnnnnng/fluxdown/actions/runs/46182896348) 的 10 个作业全部成功；本次没有改写标签或重跑发布流水线。[v1.0.30](https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.30) 为非草稿、非预发布且已成为 latest。
+
+公开 10 个附件全部回下载，名称、字节数、SHA-256 与 GitHub API digest 和内部 `fluxdown-release-provenance` 清单一致；清单的源码提交、run 和 attempt 已核对，见 [机器结果](artifacts/runtime-1.0.30/published-assets.json)。页面未生成文件校验表格。后续文档补验提交只更新报告，不改变已发布源码或资产。
+
+Android 公开 APK 为 `dev.fluxdown.mobile`、`1.0.30 (2032)`、仅 arm64-v8a，51,327,227 B。证书 SHA-256 `4945a55f7683a1f8876a746f9942be9dd44afbfbe0defd6165acbfee53c96079` 与上一正式版一致，APK 内 10 个原生库 ELF/ZIP 16 KB 对齐全部通过。使用 `adb install -r` 覆盖红米上的 1.0.29，原 firstInstallTime 与两项旧任务保留。正式入口新建 `release-130-http.bin`、`release-130-hls.mp4` 均完成（44 B / 40.4 KB）；此普通私有目录 smoke 以真实界面终态与服务请求为证，不冒充独立文件哈希。进程日志未发现 `FATAL EXCEPTION`、`Fatal signal` 或 `E/flutter`。独立验证包已卸载，手机保留正式 1.0.30。
+
+![正式 APK 升级与下载](artifacts/runtime-1.0.30/android-ci-release.png)
+
+CI macOS DMG（6,886,923 B）镜像校验、严格资源签名和 Applications 安装入口通过；只读挂载后直接运行其中的应用完成 HTTP/HLS，逐项哈希及媒体校验通过，见 [CI DMG 运行结果](artifacts/runtime-1.0.30/mac-ci-smoke.json)。公开 APK/DMG 均与已验证 CI artifact 逐字节一致。测试后退出独立应用、卸载镜像。
+
+三平台 Release CLI 在各自 runner 实际运行 detect/add/pause/resume/run/list/download，均为 1.0.30、passed、262,144 B、8 次 Range，SHA 相同。远端 iOS simulator/unsigned app 构建通过，但没有新增 iPhone 运行证据。本轮 LAN HTTP/SFTP/P2P fixture 和临时容器已停止，文中的动态地址不再保持服务。
