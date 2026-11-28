@@ -96,6 +96,9 @@ pub struct DownloadTask {
     pub state: DownloadState,
     pub output_dir: PathBuf,
     pub file_name: Option<String>,
+    /// 作者: long。核心确认的实际产物相对路径，打开与分享不按 basename 搜索其他任务。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completed_output_path: Option<PathBuf>,
     /// 系统凭据库中的引用名；展示任务时可以保留引用，但绝不展开凭据内容。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credential_ref: Option<String>,
@@ -128,6 +131,9 @@ pub struct DownloadTask {
     pub error: Option<String>,
     pub created_at_ms: u128,
     pub updated_at_ms: u128,
+    /// 作者: long。单调版本用于跨运行时比较并发修改，墙钟时间不能充当唯一状态版本。
+    #[serde(default)]
+    pub revision: u64,
     #[serde(default)]
     pub started_at_ms: Option<u128>,
     #[serde(default)]
@@ -164,6 +170,7 @@ impl DownloadTask {
             state: DownloadState::Queued,
             output_dir: request.output_dir,
             file_name,
+            completed_output_path: None,
             credential_ref: crate::normalize_credential_ref(request.credential_ref),
             expected_sha256: request
                 .expected_sha256
@@ -183,6 +190,7 @@ impl DownloadTask {
             error: None,
             created_at_ms: millis,
             updated_at_ms: millis,
+            revision: 0,
             started_at_ms: None,
             finished_at_ms: None,
             handoff_backend: None,
@@ -211,7 +219,8 @@ impl DownloadTask {
     }
 
     pub fn set_state(&mut self, state: DownloadState) {
-        let millis = now_ms();
+        self.revision = self.revision.saturating_add(1);
+        let millis = now_ms().max(self.updated_at_ms.saturating_add(1));
         self.state = state;
         match state {
             DownloadState::Running => {
@@ -276,10 +285,11 @@ impl DownloadTask {
         total_bytes: Option<u64>,
         current_speed_bytes_per_second: u64,
     ) {
+        self.revision = self.revision.saturating_add(1);
         self.downloaded_bytes = downloaded_bytes;
         self.total_bytes = total_bytes;
         self.current_speed_bytes_per_second = current_speed_bytes_per_second;
-        self.updated_at_ms = now_ms();
+        self.updated_at_ms = now_ms().max(self.updated_at_ms.saturating_add(1));
     }
 
     pub fn fail(&mut self, error: impl Into<String>) {
@@ -295,6 +305,7 @@ impl DownloadTask {
     }
 
     pub fn reset_for_restart(&mut self) {
+        self.completed_output_path = None;
         self.hls_pending_finalize = false;
         self.downloaded_bytes = 0;
         self.total_bytes = None;

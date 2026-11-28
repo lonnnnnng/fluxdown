@@ -928,6 +928,10 @@ function App() {
   const clipboardSeenRef = useRef(false);
   const dismissedClipboardRef = useRef<Set<string>>(new Set());
   const autoRunKeyRef = useRef("");
+  const listGeneration = useRef(0);
+  const listRefresh = useRef<Promise<void> | null>(null);
+  const listRefreshAgain = useRef(false);
+  const updateGeneration = useRef(0);
 
   const counts = useMemo(() => taskCounts(tasks), [tasks]);
   const visibleTasks = useMemo(
@@ -956,47 +960,6 @@ function App() {
         .reduce((total, task) => total + task.downloaded_bytes, 0),
     [tasks],
   );
-
-  const runQueue = useCallback(async () => {
-    setQueueActive(true);
-    try {
-      const report = await invoke<QueueRunReport>("run_queue_with_options", {
-        concurrency: settings.concurrency,
-        retryAttempts: settings.retryAttempts,
-        threadCount: settings.threadCount,
-        speedLimitMbps:
-          settings.speedLimitMbps && settings.speedLimitMbps > 0
-            ? settings.speedLimitMbps
-            : null,
-        restartExisting: false,
-        sftpKnownHosts: settings.sftpKnownHosts.trim() || null,
-        sftpJump: settings.sftpJump.trim() || null,
-        sftpJumpKnownHosts: settings.sftpJumpKnownHosts.trim() || null,
-      });
-      if (report.tasks.length > 0) {
-        setTasks(await invoke<DownloadTask[]>("list_downloads"));
-        setMessage(
-          `队列完成：${report.finished} 个完成，${report.handed_off} 个已移交，${report.failed} 个失败`,
-        );
-      }
-    } catch (error) {
-      setMessage(
-        isMissingTauriBackendError(error)
-          ? "Web 预览模式：任务已加入本地预览队列，运行队列需要桌面后端"
-          : safeErrorText(error),
-      );
-    } finally {
-      setQueueActive(false);
-    }
-  }, [
-    settings.concurrency,
-    settings.retryAttempts,
-    settings.sftpJump,
-    settings.sftpJumpKnownHosts,
-    settings.sftpKnownHosts,
-    settings.speedLimitMbps,
-    settings.threadCount,
-  ]);
 
   // 作者: long
   // 完成通知：对比上一轮任务状态，只有从进行中转为完成/失败的任务才通知，
@@ -1036,24 +999,70 @@ function App() {
   }, [settings.notifyOnFinish]);
 
   const refreshTasks = useCallback(async () => {
-    const result = await invoke<DownloadTask[]>("list_downloads").catch(
-      () => null,
-    );
-    if (result) {
-      setTasks(result);
-      void notifyFinishedTasks(result);
-    }
+    listRefreshAgain.current = true;
+    if (listRefresh.current) return listRefresh.current;
+    // 作者: long。慢查询只保留一个在途请求；操作变更后再查询，避免旧结果回滚或轮询持续饿死刷新。
+    const running = (async () => {
+      do {
+        listRefreshAgain.current = false;
+        const generation = listGeneration.current;
+        const result = await invoke<DownloadTask[]>("list_downloads").catch(() => null);
+        if (generation !== listGeneration.current) {
+          listRefreshAgain.current = true;
+        } else if (result) {
+          setTasks(result);
+          void notifyFinishedTasks(result);
+        }
+      } while (listRefreshAgain.current);
+    })();
+    listRefresh.current = running;
+    try { await running; } finally { listRefresh.current = null; }
   }, [notifyFinishedTasks]);
+
+  const runQueue = useCallback(async () => {
+    setQueueActive(true);
+    try {
+      const report = await invoke<QueueRunReport>("run_queue_with_options", {
+        concurrency: settings.concurrency,
+        retryAttempts: settings.retryAttempts,
+        threadCount: settings.threadCount,
+        speedLimitMbps:
+          settings.speedLimitMbps && settings.speedLimitMbps > 0
+            ? settings.speedLimitMbps
+            : null,
+        restartExisting: false,
+        sftpKnownHosts: settings.sftpKnownHosts.trim() || null,
+        sftpJump: settings.sftpJump.trim() || null,
+        sftpJumpKnownHosts: settings.sftpJumpKnownHosts.trim() || null,
+      });
+      if (report.tasks.length > 0) {
+        await refreshTasks();
+        setMessage(
+          `队列完成：${report.finished} 个完成，${report.handed_off} 个已移交，${report.failed} 个失败`,
+        );
+      }
+    } catch (error) {
+      setMessage(
+        isMissingTauriBackendError(error)
+          ? "Web 预览模式：任务已加入本地预览队列，运行队列需要桌面后端"
+          : safeErrorText(error),
+      );
+    } finally {
+      setQueueActive(false);
+    }
+  }, [settings, refreshTasks]);
 
   useEffect(() => {
     saveSettings(settings);
   }, [settings]);
 
   const runUpdateCheck = useCallback(async () => {
+    const generation = ++updateGeneration.current;
     setUpdateDialogState("checking");
     setUpdateError("");
     try {
       const report = await invoke<UpdateCheckReport>("check_update");
+      if (generation !== updateGeneration.current) return;
       setUpdateReport(report);
       const ignored = loadIgnoredUpdateVersion();
       // 作者: long
@@ -1067,16 +1076,18 @@ function App() {
         setUpdateDialogState("available");
       }
     } catch (error) {
+      if (generation !== updateGeneration.current) return;
       setUpdateError(safeErrorText(error));
       setUpdateDialogState("error");
     }
   }, []);
 
   const closeUpdateDialog = useCallback(() => {
-    if (updateDialogState === "downloading") return;
+    updateGeneration.current++;
+    void invoke("cancel_update").catch(() => null);
     setUpdateDialogState("closed");
     setUpdateError("");
-  }, [updateDialogState]);
+  }, []);
 
   const ignoreUpdateVersion = useCallback(() => {
     if (updateReport?.latest_version) {
@@ -1096,6 +1107,7 @@ function App() {
 
   const startOnlineUpdate = useCallback(async () => {
     if (!updateReport?.download_url || !updateReport.download_file_name) return;
+    const generation = ++updateGeneration.current;
     setUpdateDialogState("downloading");
     setUpdateError("");
     try {
@@ -1103,10 +1115,12 @@ function App() {
         url: updateReport.download_url,
         fileName: updateReport.download_file_name,
       });
+      if (generation !== updateGeneration.current) return;
       // 作者: long
       // Rust 端启动系统安装器后会延迟退出应用；这里只负责提示，不必等待。
       setUpdateDialogState("installReady");
     } catch (error) {
+      if (generation !== updateGeneration.current) return;
       setUpdateError(safeErrorText(error));
       setUpdateDialogState("error");
     }
@@ -1206,8 +1220,20 @@ function App() {
 
   useEffect(() => {
     if (!queueActive && !tasks.some((task) => task.state === "running")) return;
-    const timer = window.setInterval(refreshTasks, settings.refreshIntervalMs);
-    return () => window.clearInterval(timer);
+    let lastHiddenRefresh = 0;
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      if (document.visibilityState === "visible" || now - lastHiddenRefresh >= 5000) {
+        lastHiddenRefresh = now;
+        void refreshTasks();
+      }
+    }, settings.refreshIntervalMs);
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshTasks(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [queueActive, refreshTasks, settings.refreshIntervalMs, tasks]);
 
   // 作者: long
@@ -1579,6 +1605,7 @@ function App() {
       creatingTaskRef.current = false;
       setCreatingTask(false);
     }
+    listGeneration.current++;
     setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
     setNewDialogOpen(false);
     updateNewTaskSource("");
@@ -1676,6 +1703,7 @@ function App() {
     }
     setAction("start");
     setActiveTaskId(task.id);
+    listGeneration.current++;
     setTasks((current) =>
       current.map((item) =>
         item.id === task.id ? { ...item, state: "running" } : item,
@@ -1696,9 +1724,7 @@ function App() {
         sftpJump: settings.sftpJump.trim() || null,
         sftpJumpKnownHosts: settings.sftpJumpKnownHosts.trim() || null,
       });
-      setTasks((current) =>
-        current.map((item) => (item.id === task.id ? report.task : item)),
-      );
+      await refreshTasks();
       setMessage(
         report.summary
           ? `已保存 ${formatBytes(report.summary.bytes_written)}`
@@ -1719,6 +1745,7 @@ function App() {
       const updated = await invoke<DownloadTask>("pause_download", {
         id: task.id,
       });
+      listGeneration.current++;
       setTasks((current) =>
         current.map((item) => (item.id === task.id ? updated : item)),
       );
@@ -1734,6 +1761,7 @@ function App() {
     setAction("remove");
     try {
       await invoke<DownloadTask>("remove_download", { id: task.id });
+      listGeneration.current++;
       setTasks((current) => current.filter((item) => item.id !== task.id));
       setMessage(`${taskTitle(task)} 已删除`);
     } catch (error) {
@@ -2610,7 +2638,7 @@ function UpdateDialog({
     <div
       className="modalBackdrop"
       data-testid="update-backdrop"
-      onMouseDown={busy ? undefined : onClose}
+      onMouseDown={onClose}
     >
       <section
         className="taskDialog updateDialog"
@@ -2626,7 +2654,6 @@ function UpdateDialog({
             <button
               aria-label="关闭"
               data-testid="update-header-close"
-              disabled={busy}
               title="关闭"
               onClick={onClose}
             >

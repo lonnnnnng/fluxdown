@@ -19,7 +19,7 @@ echo "  root: $ROOT_DIR"
 
 # 作者: long
 # release CLI 验证必须先重新构建交付二进制，避免误用上一次构建残留导致报告和当前代码不一致。
-cargo build -p fluxdown-cli --release
+cargo build --locked -p fluxdown-cli --release
 
 npm run verify:macos-cli-release-http-hls
 npm run verify:macos-cli-release-ftp-ftps

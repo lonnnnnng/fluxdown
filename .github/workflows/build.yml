@@ -42,6 +42,15 @@ jobs:
             echo "Release mode must run on a v* tag ref. Current ref: $GITHUB_REF"
             exit 1
           fi
+          # 作者: long。正式和预发布必须采用对应模式，避免更新已有 Release 时意外切换其发布级别。
+          if [[ "${{ inputs.run_mode }}" == "release" && ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Formal release requires a stable vX.Y.Z tag."
+            exit 1
+          fi
+          if [[ "${{ inputs.run_mode }}" == "mobile-release" && "$GITHUB_REF_NAME" != *-* ]]; then
+            echo "Mobile prerelease requires a prerelease tag."
+            exit 1
+          fi
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
@@ -73,14 +82,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.0'
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Test Rust core and CLI
-        run: cargo test -p fluxdown-core -p fluxdown-cli
+        run: cargo test --locked -p fluxdown-core -p fluxdown-cli
       - name: Build CLI
-        run: cargo build -p fluxdown-cli --release
+        run: cargo build --locked -p fluxdown-cli --release
       - name: Sign Windows CLI
         if: runner.os == 'Windows'
         shell: pwsh
@@ -140,6 +151,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: '1.99.0'
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-node@v4
         with:
@@ -210,6 +223,7 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: '1.99.0'
           targets: aarch64-linux-android
       - uses: Swatinem/rust-cache@v2
       - uses: subosito/flutter-action@v2
@@ -218,7 +232,9 @@ jobs:
           flutter-version: '3.41.9'
           cache: true
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+      - name: Install pinned Android NDK
+        run: sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0"
       - name: Build Rust FFI library for Android
         shell: bash
         run: |
@@ -226,9 +242,9 @@ jobs:
           # 只保留 arm64-v8a 动态库，避免同一 APK 重复携带三套 Rust 原生代码；
           # 协议识别经 dart:ffi 走 FFI 优先，其他 ABI 不属于当前 Android 发布边界。
           # runner 预设变量不在 env context 里，直接在 shell 里取。
-          ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-          if [ -z "$ANDROID_NDK_HOME" ]; then
-            echo "ANDROID_NDK_LATEST_HOME is not set; cannot build fluxdown_ffi."
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          if [ ! -f "$ANDROID_NDK_HOME/source.properties" ]; then
+            echo "Pinned Android NDK is missing; cannot build fluxdown_ffi."
             exit 1
           fi
           rm -rf apps/mobile/android/app/src/main/jniLibs/armeabi-v7a \
@@ -237,12 +253,12 @@ jobs:
             --target arm64-v8a \
             --platform 24 \
             -o apps/mobile/android/app/src/main/jniLibs \
-            build --release -p fluxdown-ffi --features fluxdown-core/vendored-openssl
+            build --locked --release -p fluxdown-ffi --features fluxdown-core/vendored-openssl
           node scripts/verify-artifacts.mjs file \
             apps/mobile/android/app/src/main/jniLibs/arm64-v8a/libfluxdown_ffi.so
       - name: Install Flutter dependencies
         working-directory: apps/mobile
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       - name: Analyze mobile app
         working-directory: apps/mobile
         run: flutter analyze
@@ -261,6 +277,10 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            if [ "${{ inputs.run_mode }}" != "package" ]; then
+              echo "正式发布必须配置签名密钥，禁止回退到调试证书。"
+              exit 1
+            fi
             echo "ANDROID_KEYSTORE_BASE64 is not set; release builds will use debug signing for install testing."
             exit 0
           fi
@@ -291,6 +311,13 @@ jobs:
       - name: Build Android App Bundle
         working-directory: apps/mobile
         run: flutter build appbundle --release --split-debug-info=build/symbols/android
+      - name: Verify Android release certificate
+        if: inputs.run_mode != 'package'
+        shell: bash
+        run: |
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" verify --print-certs apps/mobile/build/app/outputs/flutter-apk/app-release.apk > certificate.txt
+          grep -q 'certificate SHA-256 digest: 4945a55f7683a1f8876a746f9942be9dd44afbfbe0defd6165acbfee53c96079' certificate.txt
       - name: Verify Android 16 KiB ELF and APK alignment
         run: |
           python3 scripts/test-android-16kb.py
@@ -338,6 +365,7 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
+          toolchain: '1.99.0'
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
       - uses: subosito/flutter-action@v2
         with:
@@ -359,7 +387,7 @@ jobs:
           path: dist/ffi-ios/libfluxdown_ffi.a
       - name: Install Flutter dependencies
         working-directory: apps/mobile
-        run: flutter pub get
+        run: flutter pub get --enforce-lockfile
       - name: Prepare libtorrent iOS simulator slice
         run: npm run mobile:ios:prepare
       - name: Check iOS signing secrets
@@ -583,8 +611,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
+          if [[ "$version" != *-* ]]; then
+            echo "移动预览发布必须使用预发布版本标签，不能修改正式 Release。"
+            exit 1
+          fi
           apk="dist/mobile-release/FluxDown-${version}-android-arm64-v8a-release.apk"
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            test "$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)" = true
             gh release upload "$GITHUB_REF_NAME" "$apk" --clobber
             gh release edit "$GITHUB_REF_NAME" \
               --title "FluxDown ${version} Android" \

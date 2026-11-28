@@ -25,6 +25,8 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | `state` | string | Rust：`queued`/`running`/`finished`/`failed`/`paused`/`handed-off`；Flutter 使用 `handedOff`。移交态只表示外部客户端已接收链接，不能映射成内建下载完成 |
 | `output_dir` | string | 保存目录 |
 | `file_name` | string \| null | 另存文件名（规范化为单文件名） |
+| `completed_output_path` | string \| null | 核心完成下载时确认的实际产物相对路径；桌面打开/分享校验目录包含关系后使用，不递归搜索同名文件。旧队列缺省为 null |
+| `revision` | number | 单调任务版本，旧队列缺省为 0；状态、进度和终态提交都递增，避免同毫秒快照覆盖新状态 |
 | `credential_ref` | string \| null | 系统凭据库引用名；只保存引用，不保存用户名、密码或私钥。桌面端/CLI 使用系统凭据库，移动端从 Keystore/Keychain 读取密码或 SFTP 私钥 |
 | `expected_sha256` | string \| null | 64 位小写十六进制；下载完成后按此校验产物 |
 | `torrent_file_indices` | number[] | 多文件种子的选择下标（排序去重）；空数组=全部 |
@@ -72,7 +74,9 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 
 当前 FFI 队列接口会读取并映射 Torrent metadata、`hlsVariantIndex` 与 `hlsKeepTransportStream`；另有 `fluxdown_torrent_details_async` 提供 metadata 预览。移动端下载器同时通过自己的 camelCase 队列字段执行这些选项。移动正式入口在 native 库可用时优先将 HTTP/HTTPS/WebDAV(S)/HLS，以及已经完成 metadata 选择的 Torrent/Magnet 交给 Rust 队列；metadata 调用失败时新建 Torrent/Magnet 任务直接报错，ed2k 外部移交仍由 Dart/原生适配器执行。库缺失、私钥凭据或初始化失败时普通下载自动回退 Dart，metadata 不回退。
 
-`fluxdown_queue_upsert(store_path, task_json)` 用于移动端迁移已有任务。它同时接受 camelCase 与 Rust snake_case 字段，按 `taskId`/`id` 幂等插入或更新任务，并保留状态、进度、错误、时间戳、Torrent 文件树、限速、HLS 选项和移交字段。`handedOff` 可以被结构化导入为 Rust 的 `handed-off` 终态，但运行器不会把它当作内建下载完成；移动端仍把外部移交投影保存在 Flutter 侧，避免 native 回写覆盖移交语义。
+`fluxdown_queue_upsert(store_path, task_json)` 用于移动端迁移已有任务。已有 ID 只有在传入 `revision` 与当前记录相同、更新时间严格更新时才能提交，成功返回递增后的版本；冲突返回完整当前记录，调用方必须接受其状态和进度，不能只复制版本号重试旧数据。新建重复 ID 明确报错，已有队列中检测到重复 ID 也保留原文件并报错。
+
+`fluxdown_queue_upsert_many(store_path, tasks_json)` 接受相同字段的数组，一次锁定、解析和原子写入队列；返回与输入顺序对应的保存结果。批量中重复 ID 整批拒绝。Flutter 只传变化项，Rust 自己已保存的进度不再逐项写回。新增符号为 ABI 1 的兼容扩展，旧库没有该符号时使用逐项兼容路径。`handedOff` 仍属于端侧例外投影。
 
 ### 返回值与执行边界
 
@@ -97,6 +101,7 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 | Rust 字段 | 移动端 `DownloadTask` | 当前关系，不代表自动转换 |
 | --- | --- | --- |
 | `id` | `id` | 一致 |
+| `revision` | `revision` | CAS 版本完整透传，默认 0 |
 | `source` | `source` | 一致 |
 | `protocol` | `protocol`（string） | 移动端直接存字符串 |
 | `state` | `state.name` | Rust `handed-off` 映射为 Flutter `handedOff`；仅表示外部 App 已接受移交，不是 `finished` |
@@ -129,7 +134,8 @@ Rust canonical 队列文件为 `{"schema_version":2,"tasks":[...],"deleted_task_
 - `committed` 表示本轮同步已完成；`recovered` 表示已回滚，不会再次覆盖后续新写入。
 - 快照覆盖 Flutter `queue.json` 和 Rust `rust-queue.json` 的存在性与原始字节；迁移失败时会恢复缺失文件状态，避免新建的半套队列复活已删除任务。
 - Flutter `queue.json` 的原子写入使用同级长期存在的 `queue.json.lock` 旁路锁；Rust 队列沿用 `rust-queue.json.lock`，两侧均在替换 JSON 前取得独占系统锁，避免跨进程写入产生半套或互相覆盖的快照。
-- 合并按任务 ID 和 `updatedAt` 选择较新记录；时间相同则保留更大已下载量或完成态，FFI 不可用的 fallback 合并也遵循同一规则。`handedOff` 和 Rust 不支持执行的旧任务保留在 Flutter 投影，其他任务以 Rust canonical 为主。
+- native 合并先比较 `revision`，同版本再比较 `updatedAt`；同时间保留更大已下载量或完成态。Dart 修改时间按毫秒严格递增，不能用微秒较新却序列化成同毫秒的值提交。`handedOff` 和 Rust 不支持执行的旧任务保留在 Flutter 投影，其他任务以 Rust canonical 为主。
+- 异步句柄正常终态后主动 forget；观察者异常时延迟轮询释放，Rust 终态最长保留五分钟。TTL 只持弱引用，不延长已 forget 报告的内存生命周期。
 - Flutter 删除任务同时在例外投影保存 tombstone，并调用 native remove；迟到的 native upsert 只有时间戳晚于 tombstone 才能复用 ID。合并必须在清空内存列表前完成，不能因级联 clear 丢弃例外任务。
 
 ## 后续演进约束

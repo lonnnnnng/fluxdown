@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'connection_guard.dart';
 import 'dart:typed_data';
 
 class FtpTransferSpec {
@@ -92,35 +93,50 @@ class MobileFtpClient {
   final String _host;
   final bool _allowBadCertificate;
   bool _secureDataConnections;
+  late final ConnectionGuard _guard;
 
-  static Future<MobileFtpClient> connect(FtpTransferSpec spec) async {
-    final socket = spec.implicitTls
-        ? await SecureSocket.connect(
-            spec.host,
-            spec.port,
-            timeout: const Duration(seconds: 20),
-            onBadCertificate: spec.allowBadCertificate ? (_) => true : null,
-          )
-        : await Socket.connect(
-            spec.host,
-            spec.port,
-            timeout: const Duration(seconds: 20),
-          );
-    final lines = StreamIterator(
-      utf8.decoder.bind(socket).transform(const LineSplitter()),
-    );
-    final client = MobileFtpClient._(
-      socket,
-      lines,
-      host: spec.host,
-      allowBadCertificate: spec.allowBadCertificate,
-      secureDataConnections: spec.implicitTls,
-    );
-    await client.expect([220]);
-    if (spec.secure && !spec.implicitTls) {
-      await client.upgradeControlToTls();
+  static Future<MobileFtpClient> connect(
+    FtpTransferSpec spec, {
+    bool Function()? isCancelled,
+  }) async {
+    final guard = ConnectionGuard(isCancelled ?? () => false);
+    try {
+      final socket = await guard.wait(
+        spec.implicitTls
+            ? SecureSocket.connect(
+                spec.host,
+                spec.port,
+                timeout: const Duration(seconds: 20),
+                onBadCertificate: spec.allowBadCertificate ? (_) => true : null,
+              )
+            : Socket.connect(
+                spec.host,
+                spec.port,
+                timeout: const Duration(seconds: 20),
+              ),
+        disposeLate: (socket) => socket.destroy(),
+      );
+      guard.own(socket.destroy);
+      final lines = StreamIterator(
+        utf8.decoder.bind(socket).transform(const LineSplitter()),
+      );
+      final client = MobileFtpClient._(
+        socket,
+        lines,
+        host: spec.host,
+        allowBadCertificate: spec.allowBadCertificate,
+        secureDataConnections: spec.implicitTls,
+      );
+      client._guard = guard;
+      await client.expect([220]);
+      if (spec.secure && !spec.implicitTls) {
+        await client.upgradeControlToTls();
+      }
+      return client;
+    } catch (_) {
+      guard.close();
+      rethrow;
     }
-    return client;
   }
 
   Future<void> login(FtpTransferSpec spec) async {
@@ -187,11 +203,15 @@ class MobileFtpClient {
 
   Future<void> upgradeControlToTls() async {
     await expect([234, 334], command: 'AUTH TLS');
-    _socket = await SecureSocket.secure(
-      _socket,
-      host: _host,
-      onBadCertificate: _allowBadCertificate ? (_) => true : null,
+    _socket = await _guard.wait(
+      SecureSocket.secure(
+        _socket,
+        host: _host,
+        onBadCertificate: _allowBadCertificate ? (_) => true : null,
+      ),
+      disposeLate: (socket) => socket.destroy(),
     );
+    _guard.own(_socket.destroy);
     _lines = StreamIterator(
       utf8.decoder.bind(_socket).transform(const LineSplitter()),
     );
@@ -211,7 +231,7 @@ class MobileFtpClient {
   }
 
   Future<FtpResponse> readResponse() async {
-    if (!await _lines.moveNext()) {
+    if (!await _guard.wait(_lines.moveNext())) {
       throw const FtpException('FTP control connection closed.');
     }
 
@@ -228,7 +248,7 @@ class MobileFtpClient {
     final message = StringBuffer(first);
     if (first.length > 3 && first[3] == '-') {
       final terminator = '$code ';
-      while (await _lines.moveNext()) {
+      while (await _guard.wait(_lines.moveNext())) {
         final line = _lines.current;
         message
           ..write('\n')
@@ -243,29 +263,29 @@ class MobileFtpClient {
   }
 
   Future<void> close() async {
-    try {
-      await command('QUIT');
-    } on Object {
-      // The connection may already be closed after failed transfers.
-    }
+    _guard.close();
     await _lines.cancel();
-    await _socket.close();
   }
 
   Future<Socket> _connectDataSocket(Object host, int port) async {
-    final socket = await Socket.connect(
-      host,
-      port,
-      timeout: const Duration(seconds: 20),
+    final socket = await _guard.wait(
+      Socket.connect(host, port, timeout: const Duration(seconds: 20)),
+      disposeLate: (socket) => socket.destroy(),
     );
+    _guard.own(socket.destroy);
     if (!_secureDataConnections) {
       return socket;
     }
-    return SecureSocket.secure(
-      socket,
-      host: _host,
-      onBadCertificate: _allowBadCertificate ? (_) => true : null,
+    final secured = await _guard.wait(
+      SecureSocket.secure(
+        socket,
+        host: _host,
+        onBadCertificate: _allowBadCertificate ? (_) => true : null,
+      ),
+      disposeLate: (socket) => socket.destroy(),
     );
+    _guard.own(secured.destroy);
+    return secured;
   }
 }
 
@@ -320,7 +340,14 @@ Future<int> pipeFtpData({
   required FutureOr<void> Function(int downloadedBytes) onProgress,
 }) async {
   var downloaded = startingBytes;
-  await for (final chunk in dataSocket) {
+  await for (final chunk in dataSocket.timeout(
+    const Duration(seconds: 30),
+    onTimeout: (sink) {
+      dataSocket.destroy();
+      sink.addError(TimeoutException('FTP 数据等待超时'));
+      sink.close();
+    },
+  )) {
     if (isCancelled()) {
       dataSocket.destroy();
       throw const FtpException('FTP download was cancelled.');

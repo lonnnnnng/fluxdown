@@ -41,7 +41,7 @@ use suppaftp::{
     types::FileType,
 };
 use thiserror::Error;
-use tokio::fs::{self, File, OpenOptions};
+use tokio::fs::{self, File};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -49,6 +49,13 @@ use url::Url;
 
 type Aes128CbcDec = cbc::Decryptor<aes::Aes128>;
 const HLS_SEGMENT_ATTEMPTS: usize = 3;
+const MAX_HLS_SEGMENT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
+// 作者: long。按密文和解密副本的峰值预留额度，多个 HLS 任务共享内存预算。
+static HLS_MEMORY: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(128 * 1024 * 1024);
+
+#[path = "hls_integrity.rs"]
+mod hls_integrity;
 const TORRENT_STALL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 const TORRENT_NO_PEER_TIMEOUT: Duration = Duration::from_secs(90);
 // 作者: long
@@ -89,7 +96,7 @@ pub enum DownloadError {
     Http(#[from] reqwest::Error),
     #[error("http range download failed: {0}")]
     HttpRange(String),
-    #[error("保存位置已被其他任务占用，请修改文件名或保存目录：{0}")]
+    #[error("保存位置已有其他文件或被其他任务占用，请修改文件名或保存目录：{0}")]
     OutputConflict(String),
     #[error(
         "incomplete {protocol:?} transfer: expected {expected_bytes} bytes, got {actual_bytes}"
@@ -115,6 +122,8 @@ pub enum DownloadError {
     HlsRemux(String),
     #[error("暂不支持切换初始化段的 HLS，请选择其他清晰度或下载源。")]
     UnsupportedHlsMap,
+    #[error("该清晰度使用外置音轨，暂不支持音视频合并，请选择包含音轨的清晰度。")]
+    UnsupportedHlsAudio,
     #[error(
         "torrent made no download progress for {elapsed_secs}s ({downloaded_bytes}/{total_bytes} bytes); check tracker and peers"
     )]
@@ -202,6 +211,7 @@ impl DownloadError {
             | Self::HlsDecrypt(_)
             | Self::HlsRemux(_)
             | Self::UnsupportedHlsMap
+            | Self::UnsupportedHlsAudio
             | Self::InvalidFtpUrl(_)
             | Self::HlsVariantOutOfRange { .. }
             | Self::TorrentSourceUnreadable(_)
@@ -288,7 +298,9 @@ impl DownloadError {
             Self::HttpRange(_) => {
                 "服务器的分段下载响应无效，请降低下载线程数或更换下载源。".to_string()
             }
-            Self::OutputConflict(_) | Self::UnsupportedHlsMap => self.to_string(),
+            Self::OutputConflict(_) | Self::UnsupportedHlsMap | Self::UnsupportedHlsAudio => {
+                self.to_string()
+            }
             Self::InvalidM3u8 => "HLS 播放列表无效或没有可下载分片。".to_string(),
             Self::UnsupportedHlsKeyMethod(_) => {
                 "HLS 使用了暂不支持的加密方式，无法下载该资源。".to_string()
@@ -718,6 +730,7 @@ struct HttpRangeDownload {
 }
 
 struct FtpDownloadContext {
+    source_hash: String,
     output_dir: PathBuf,
     spec: FtpDownloadSpec,
     protocol: Protocol,
@@ -800,7 +813,8 @@ impl DownloadEngine {
         cancel: Option<CancelToken>,
         options: DownloadOptions,
     ) -> Result<DownloadSummary, DownloadError> {
-        let _output_guards = claim_output_paths(&request).await?;
+        let _output_guards = claim_output_paths(&request, options.restart_existing).await?;
+        let validation_cancel = cancel.clone();
         // 作者: long
         // 凭据引用只在本次运行期间解析并注入 URL，队列和任务对象仍只保留引用名，避免把密码写入磁盘。
         let mut request = request_with_credentials(request, options.runtime_credential.as_ref())?;
@@ -860,7 +874,11 @@ impl DownloadEngine {
             protocol => Err(DownloadError::UnsupportedProtocol(protocol)),
         }?;
         if !defer_hls {
-            validate_summary_sha256(&mut summary, expected_sha256.as_deref()).await?;
+            tokio::select! {
+                biased;
+                _ = wait_for_cancellation(&validation_cancel) => return Err(DownloadError::Paused),
+                result = validate_summary_sha256(&mut summary, expected_sha256.as_deref()) => result?,
+            }
         }
         Ok(summary)
     }
@@ -963,9 +981,7 @@ impl DownloadEngine {
                 && http_validator(response.headers()) == checkpoint.as_ref().unwrap().validator
             {
                 // 作者: long。已登记的完整前缀可信，但崩溃留下的额外尾部不能保留到最终文件。
-                OpenOptions::new()
-                    .write(true)
-                    .open(&output_path)
+                crate::safe_output::open_async(&output_path, false, false)
                     .await?
                     .set_len(existing_bytes)
                     .await?;
@@ -1028,12 +1044,12 @@ impl DownloadEngine {
         let mut file = if append {
             // 作者: long。恢复前要截掉未登记尾部；Windows 的仅追加句柄不能截断，
             // 因此以可写方式打开，校准长度后显式定位到可信断点继续写入。
-            let mut file = OpenOptions::new().write(true).open(&output_path).await?;
+            let mut file = crate::safe_output::open_async(&output_path, false, false).await?;
             file.set_len(existing_bytes).await?;
             file.seek(std::io::SeekFrom::End(0)).await?;
             file
         } else {
-            File::create(&output_path).await?
+            crate::safe_output::open_async(&output_path, true, true).await?
         };
         let mut bytes_written = resumed_from;
         let mut last_checkpoint = Instant::now() - Duration::from_secs(1);
@@ -1095,7 +1111,7 @@ impl DownloadEngine {
             resumed_from,
             total_bytes,
             segments_written: None,
-            sha256: None,
+            sha256: Some(format!("{:x}", hasher.finalize())),
         })
     }
 
@@ -1159,7 +1175,7 @@ impl DownloadEngine {
 
         let temp_output_path = range_temp_output_path(&output_path);
         let _ = fs::remove_file(&temp_output_path).await;
-        let output = File::create(&temp_output_path).await?;
+        let output = crate::safe_output::open_async(&temp_output_path, true, true).await?;
         output.set_len(total_bytes).await?;
         drop(output);
         let downloaded = Arc::new(AtomicU64::new(0));
@@ -1214,7 +1230,8 @@ impl DownloadEngine {
                         ));
                     }
 
-                    let mut file = OpenOptions::new().write(true).open(&output_path).await?;
+                    let mut file =
+                        crate::safe_output::open_async(&output_path, false, false).await?;
                     file.seek(std::io::SeekFrom::Start(start)).await?;
                     let mut stream = response.bytes_stream();
                     let mut range_written = 0_u64;
@@ -1318,12 +1335,14 @@ impl DownloadEngine {
             .map_err(|_| DownloadError::InvalidUrl(request.source.clone()))?;
         let protocol = request.protocol();
         let spec = FtpDownloadSpec::from_url(&url, request.file_name.clone())?;
+        let source_hash = sha256_bytes(request.source.as_bytes());
         if protocol == Protocol::Ftps {
-            let ftp = connect_ftps(&spec).await?;
+            let ftp = network_step(connect_ftps(&spec), &cancel).await?;
             return self
                 .download_ftp_stream(
                     ftp,
                     FtpDownloadContext {
+                        source_hash,
                         output_dir: request.output_dir,
                         spec,
                         protocol,
@@ -1335,10 +1354,11 @@ impl DownloadEngine {
                 .await;
         }
 
-        let ftp = AsyncFtpStream::connect(spec.address.clone()).await?;
+        let ftp = network_step(AsyncFtpStream::connect(spec.address.clone()), &cancel).await?;
         self.download_ftp_stream(
             ftp,
             FtpDownloadContext {
+                source_hash,
                 output_dir: request.output_dir,
                 spec,
                 protocol,
@@ -1359,6 +1379,7 @@ impl DownloadEngine {
         T: TokioTlsStream + Send,
     {
         let FtpDownloadContext {
+            source_hash,
             output_dir,
             spec,
             protocol,
@@ -1368,60 +1389,93 @@ impl DownloadEngine {
         } = context;
         fs::create_dir_all(&output_dir).await?;
         let output_path = output_dir.join(&spec.file_name);
-        let existing_bytes = existing_file_size(&output_path).await?;
-        ftp.login(&spec.username, &spec.password).await?;
+        network_step(ftp.login(&spec.username, &spec.password), &cancel).await?;
         ftp.set_mode(Mode::ExtendedPassive);
-        ftp.transfer_type(FileType::Binary).await?;
-        let total_bytes = ftp
-            .size(&spec.remote_path)
-            .await
-            .ok()
-            .map(|size| size as u64);
+        network_step(ftp.transfer_type(FileType::Binary), &cancel).await?;
+        let total_bytes = match network_step(ftp.size(&spec.remote_path), &cancel).await {
+            Ok(size) => Some(size as u64),
+            Err(DownloadError::Ftp(suppaftp::FtpError::UnexpectedResponse(_))) => None,
+            Err(error) => return Err(error),
+        };
+        let validator = match network_step(ftp.mdtm(&spec.remote_path), &cancel).await {
+            Ok(modified) => Some(HttpValidator {
+                kind: "ftp-mtime".into(),
+                value: modified.to_string(),
+            }),
+            Err(DownloadError::Ftp(suppaftp::FtpError::UnexpectedResponse(_))) => None,
+            Err(error) => return Err(error),
+        };
+        let (existing_bytes, mut hasher) =
+            trusted_protocol_prefix(&output_path, &source_hash, &validator, total_bytes, &cancel)
+                .await?;
         if existing_bytes > 0 {
-            ftp.resume_transfer(existing_bytes as usize).await?;
+            network_step(ftp.resume_transfer(existing_bytes as usize), &cancel).await?;
         }
 
-        let mut stream = ftp
-            .retr_as_stream(&spec.remote_path)
+        let mut stream = network_step(ftp.retr_as_stream(&spec.remote_path), &cancel)
             .await
-            .map_err(|error| map_ftp_data_error(protocol, error))?;
+            .map_err(|error| match error {
+                DownloadError::Ftp(error) => map_ftp_data_error(protocol, error),
+                error => error,
+            })?;
         let mut file = if existing_bytes > 0 {
-            let mut file = OpenOptions::new().append(true).open(&output_path).await?;
+            let mut file = crate::safe_output::open_async(&output_path, false, false).await?;
+            file.set_len(existing_bytes).await?;
             file.seek(std::io::SeekFrom::End(0)).await?;
             file
         } else {
-            File::create(&output_path).await?
+            crate::safe_output::open_async(&output_path, true, true).await?
         };
         let mut bytes_written = existing_bytes;
         emit_progress(&progress, bytes_written, total_bytes);
         let mut buffer = vec![0_u8; 64 * 1024];
         let limiter = DownloadSpeedLimiter::new(options.speed_limit_bps);
+        let mut checkpoint_at = Instant::now();
+        let transfer: Result<(), DownloadError> = async {
+            loop {
+                if is_cancelled(&cancel) {
+                    return Err(DownloadError::Paused);
+                }
 
-        loop {
-            if is_cancelled(&cancel) {
-                file.flush().await?;
-                drop(stream);
-                let _ = ftp.quit().await;
-                return Err(DownloadError::Paused);
+                let read = network_step(stream.read(&mut buffer), &cancel).await?;
+                if read == 0 {
+                    break;
+                }
+                limiter
+                    .wait_with_cancel(read as u64, cancel.as_ref())
+                    .await?;
+                file.write_all(&buffer[..read]).await?;
+                hasher.update(&buffer[..read]);
+                bytes_written += read as u64;
+                emit_progress(&progress, bytes_written, total_bytes);
+                if checkpoint_at.elapsed() >= Duration::from_secs(1) {
+                    file.flush().await?;
+                    save_protocol_checkpoint(
+                        &output_path,
+                        &source_hash,
+                        validator.clone(),
+                        total_bytes,
+                        bytes_written,
+                        &hasher,
+                    )?;
+                    checkpoint_at = Instant::now();
+                }
             }
-
-            let read = stream.read(&mut buffer).await?;
-            if read == 0 {
-                break;
-            }
-            limiter
-                .wait_with_cancel(read as u64, cancel.as_ref())
-                .await?;
-            file.write_all(&buffer[..read]).await?;
-            bytes_written += read as u64;
-            emit_progress(&progress, bytes_written, total_bytes);
+            Ok(())
         }
-
+        .await;
         file.flush().await?;
-        ftp.finalize_retr_stream(stream)
-            .await
-            .map_err(|error| map_ftp_data_error(protocol, error))?;
-        let _ = ftp.quit().await;
+        save_protocol_checkpoint(
+            &output_path,
+            &source_hash,
+            validator,
+            total_bytes,
+            bytes_written,
+            &hasher,
+        )?;
+        transfer?;
+        network_step(ftp.finalize_retr_stream(stream), &cancel).await?;
+        let _ = network_step(ftp.quit(), &cancel).await;
         ensure_transfer_complete(protocol, bytes_written, total_bytes)?;
 
         Ok(DownloadSummary {
@@ -1504,7 +1558,7 @@ impl DownloadEngine {
                 .into_iter()
                 .map(|path| listed.output_folder.join(path))
                 .collect::<Vec<_>>();
-            let guards = claim_paths(&request, paths.clone()).await?;
+            let guards = claim_paths(&request, paths.clone(), options.restart_existing).await?;
             if options.restart_existing {
                 for (index, path) in paths.iter().enumerate() {
                     if (request.torrent_file_indices.is_empty()
@@ -1781,8 +1835,16 @@ impl DownloadEngine {
         let speed_limit_bps = options.speed_limit_bps;
         let known_hosts_path = options.sftp_known_hosts.clone();
         let jump = options.sftp_jump.clone();
+        // 作者: long。DNS 也属于可取消连接阶段；阻塞 SSH 线程只接收已解析地址，暂停不会卡在系统解析器上。
+        let address = jump
+            .as_ref()
+            .map(|jump| jump.address.as_str())
+            .unwrap_or(&spec.address);
+        let addresses = network_step(tokio::net::lookup_host(address), &cancel)
+            .await?
+            .collect::<Vec<_>>();
 
-        tokio::task::spawn_blocking(move || {
+        let result = tokio::task::spawn_blocking(move || {
             download_sftp_blocking(
                 output_dir,
                 spec,
@@ -1791,10 +1853,16 @@ impl DownloadEngine {
                 speed_limit_bps,
                 known_hosts_path,
                 jump,
+                addresses,
             )
         })
         .await
-        .map_err(|error| anyhow::anyhow!("sftp task failed: {error}"))?
+        .map_err(|error| anyhow::anyhow!("sftp task failed: {error}"))?;
+        if is_cancelled(&cancel) {
+            Err(DownloadError::Paused)
+        } else {
+            result
+        }
     }
 
     async fn download_m3u8(
@@ -1820,7 +1888,9 @@ impl DownloadEngine {
             .error_for_status()?;
         // 作者: long。重定向后的播放列表才是相对 URI 的基准，分片、密钥和 MAP 都沿用该地址。
         let playlist_url = response.url().clone();
-        let playlist_text = response.text().await?;
+        let playlist_text =
+            String::from_utf8(read_bounded_response(response, MAX_METADATA_BYTES).await?)
+                .map_err(|_| DownloadError::InvalidM3u8)?;
         let playlist = m3u8_rs::parse_playlist_res(playlist_text.as_bytes())
             .map_err(|_| DownloadError::InvalidM3u8)?;
 
@@ -1841,6 +1911,15 @@ impl DownloadEngine {
                     })?,
                     None => master.variants.first().ok_or(DownloadError::InvalidM3u8)?,
                 };
+                // 作者: long。不能把只含画面的 variant 当成完整视频；外置音轨合并尚未支持时明确拒绝。
+                if variant.audio.as_ref().is_some_and(|group| {
+                    master
+                        .alternatives
+                        .iter()
+                        .any(|media| media.group_id == *group && media.uri.is_some())
+                }) {
+                    return Err(DownloadError::UnsupportedHlsAudio);
+                }
                 let variant_url = playlist_url
                     .join(&variant.uri)
                     .map_err(|_| DownloadError::InvalidM3u8)?;
@@ -1851,7 +1930,9 @@ impl DownloadEngine {
                     .await?
                     .error_for_status()?;
                 let variant_url = response.url().clone();
-                let variant_text = response.text().await?;
+                let variant_text =
+                    String::from_utf8(read_bounded_response(response, MAX_METADATA_BYTES).await?)
+                        .map_err(|_| DownloadError::InvalidM3u8)?;
                 let nested = m3u8_rs::parse_playlist_res(variant_text.as_bytes())
                     .map_err(|_| DownloadError::InvalidM3u8)?;
                 match nested {
@@ -1946,25 +2027,40 @@ impl DownloadEngine {
 
         let limiter = DownloadSpeedLimiter::new(options.speed_limit_bps);
         let init_bytes = if let Some(map) = init_section {
+            let _memory = tokio::select! {
+                permit = HLS_MEMORY.acquire_many((MAX_HLS_SEGMENT_BYTES * 2) as u32) => permit.map_err(|error| std::io::Error::other(error.to_string()))?,
+                _ = wait_for_cancellation(&cancel) => return Err(DownloadError::Paused),
+            };
             let init_url = media_playlist_url
                 .join(&map.uri)
                 .map_err(|_| DownloadError::InvalidM3u8)?;
             let init_range = hls_map_byte_range(map.byte_range.as_ref())?;
-            self.fetch_hls_segment_with_retry(
-                init_url,
-                init_range,
-                limiter.clone(),
-                cancel.clone(),
-                HLS_SEGMENT_ATTEMPTS,
-            )
-            .await?
+            let bytes = self
+                .fetch_hls_segment_with_retry(
+                    init_url,
+                    init_range,
+                    limiter.clone(),
+                    cancel.clone(),
+                    HLS_SEGMENT_ATTEMPTS,
+                )
+                .await?;
+            let map_key = hls_integrity::initialization_key(&media_playlist_text)?;
+            let key = map_key.as_ref();
+            // 作者: long。加密初始化段没有媒体序号可推导 IV，必须使用 MAP 生效时的显式 IV。
+            if key.is_some_and(|key| key.method == KeyMethod::AES128 && key.iv.is_none()) {
+                return Err(DownloadError::InvalidHlsKey(
+                    "加密初始化段缺少显式 IV".into(),
+                ));
+            }
+            self.decode_hls_segment(&media_playlist_url, key, &bytes, 0, &mut HashMap::new())
+                .await?
         } else {
             Vec::new()
         };
         if is_fmp4 && init_bytes.is_empty() {
             return Err(DownloadError::InvalidM3u8);
         }
-        let mut output = File::create(&temp_ts_path).await?;
+        let mut output = crate::safe_output::open_async(&temp_ts_path, true, true).await?;
         let mut bytes_written = init_bytes.len() as u64;
         let mut segments_written = 0;
         if !init_bytes.is_empty() {
@@ -1994,6 +2090,10 @@ impl DownloadEngine {
                     if is_cancelled(&cancel) {
                         return Err(DownloadError::Paused);
                     }
+                    let _memory = tokio::select! {
+                        permit = HLS_MEMORY.acquire_many((MAX_HLS_SEGMENT_BYTES * 2) as u32) => permit.map_err(|error| std::io::Error::other(error.to_string()))?,
+                        _ = wait_for_cancellation(&cancel) => return Err(DownloadError::Paused),
+                    };
                     // 作者: long
                     // 断点恢复只接受 manifest 已登记、长度和 SHA-256 都匹配的分片，避免半写文件或
                     // 同名资源切换后继续拼接旧内容。
@@ -2057,7 +2157,8 @@ impl DownloadEngine {
                     Ok((segment.index, segment_bytes.len() as u64))
                 }
             })
-            .buffer_unordered(options.thread_count)
+            // 作者: long。每片最多 32 MiB，限制并发解密输入，避免手机内存随线程设置无界增长。
+            .buffer_unordered(options.thread_count.min(4))
             .collect::<Vec<_>>()
             .await;
 
@@ -2194,112 +2295,81 @@ impl DownloadEngine {
         cancel: Option<CancelToken>,
     ) -> Result<Vec<u8>, DownloadError> {
         let mut request = self.client.get(url.clone());
-        if let Some(byte_range) = byte_range {
+        if let Some(range) = byte_range {
+            if range.length > MAX_HLS_SEGMENT_BYTES as u64 {
+                return Err(DownloadError::InvalidHlsByteRange(
+                    "分片超过内存安全上限".into(),
+                ));
+            }
             request = request.header(
                 RANGE,
-                format!(
-                    "bytes={}-{}",
-                    byte_range.offset,
-                    byte_range.end_inclusive()?
-                ),
+                format!("bytes={}-{}", range.offset, range.end_inclusive()?),
             );
         }
-        let response = request.send().await?;
+        let response = send_http(request, &cancel).await?.error_for_status()?;
         let status = response.status();
-        if byte_range.is_none() {
-            let response = response.error_for_status()?;
-            return self
-                .read_hls_response_bytes(response, limiter, cancel)
-                .await;
-        }
-        if status != StatusCode::PARTIAL_CONTENT && status != StatusCode::OK {
-            return match response.error_for_status() {
-                Ok(_) => Err(DownloadError::InvalidHlsByteRange(format!(
-                    "unexpected HTTP status {status} for {url}"
-                ))),
-                Err(error) => Err(DownloadError::Http(error)),
-            };
-        }
-        let mut stream = response.bytes_stream();
-        let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            if is_cancelled(&cancel) {
-                return Err(DownloadError::Paused);
-            }
-            let chunk = chunk?;
-            limiter
-                .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
-                .await?;
-            bytes.extend_from_slice(&chunk);
-        }
-        let byte_range = byte_range.expect("checked above");
         if status == StatusCode::PARTIAL_CONTENT {
-            if bytes.len() as u64 != byte_range.length {
-                return Err(DownloadError::InvalidHlsByteRange(format!(
-                    "expected {} bytes from {}, got {}",
-                    byte_range.length,
-                    url,
-                    bytes.len()
-                )));
+            let range = byte_range
+                .ok_or_else(|| DownloadError::InvalidHlsByteRange("未请求范围却收到 206".into()))?;
+            let (start, end, _) = content_range(response.headers())?;
+            if start != range.offset || end != range.end_inclusive()? {
+                return Err(DownloadError::InvalidHlsByteRange(
+                    "响应范围与请求不一致".into(),
+                ));
             }
-            return Ok(bytes);
-        }
-
-        let offset = usize::try_from(byte_range.offset).map_err(|_| {
-            DownloadError::InvalidHlsByteRange(format!(
-                "offset {} is too large for {}",
-                byte_range.offset, url
-            ))
-        })?;
-        let range_end = byte_range
-            .offset
-            .checked_add(byte_range.length)
-            .ok_or_else(|| {
-                DownloadError::InvalidHlsByteRange(format!(
-                    "overflow for offset {} and length {} from {}",
-                    byte_range.offset, byte_range.length, url
-                ))
-            })?;
-        let end = usize::try_from(range_end).map_err(|_| {
-            DownloadError::InvalidHlsByteRange(format!(
-                "range {}+{} is too large for {}",
-                byte_range.offset, byte_range.length, url
-            ))
-        })?;
-        if bytes.len() < end {
+        } else if status != StatusCode::OK {
             return Err(DownloadError::InvalidHlsByteRange(format!(
-                "range {}-{} exceeds {} bytes from {}",
-                byte_range.offset,
-                byte_range.end_inclusive()?,
-                bytes.len(),
-                url
+                "unexpected HTTP status {status}"
             )));
         }
-        // 作者: long
-        // 有些本地 fixture 或简单 WebDAV 服务会忽略 Range 并返回 200；保留本地裁剪，避免 BYTERANGE HLS 被误拼成整文件重复内容。
-        Ok(bytes[offset..end].to_vec())
-    }
-
-    async fn read_hls_response_bytes(
-        &self,
-        response: reqwest::Response,
-        limiter: DownloadSpeedLimiter,
-        cancel: Option<CancelToken>,
-    ) -> Result<Vec<u8>, DownloadError> {
-        let expected_bytes = response.content_length();
-        let mut stream = response.bytes_stream();
+        let expected = byte_range.map(|r| r.length).or(response.content_length());
+        if expected.is_some_and(|length| length > MAX_HLS_SEGMENT_BYTES as u64) {
+            return Err(DownloadError::InvalidHlsByteRange(
+                "分片超过内存安全上限".into(),
+            ));
+        }
+        let mut skip = if status == StatusCode::OK {
+            byte_range.map(|r| r.offset).unwrap_or(0)
+        } else {
+            0
+        };
         let mut bytes = Vec::new();
-        while let Some(chunk) = stream.next().await {
-            if is_cancelled(&cancel) {
-                return Err(DownloadError::Paused);
-            }
-            let chunk = chunk?;
+        let mut stream = response.bytes_stream();
+        loop {
+            let chunk = network_step(async { stream.next().await.transpose() }, &cancel).await?;
+            let Some(chunk) = chunk else { break };
             limiter
                 .wait_with_cancel(chunk.len() as u64, cancel.as_ref())
                 .await?;
-            bytes.extend_from_slice(&chunk);
+            let discarded = skip.min(chunk.len() as u64) as usize;
+            skip -= discarded as u64;
+            let chunk = &chunk[discarded..];
+            // 作者: long。200 回退只保留目标区间，前缀流式丢弃，区间齐备后关闭响应，不能整对象常驻内存。
+            let keep = if status == StatusCode::OK && byte_range.is_some() {
+                chunk
+                    .len()
+                    .min(expected.unwrap().saturating_sub(bytes.len() as u64) as usize)
+            } else {
+                chunk.len()
+            };
+            if bytes.len().saturating_add(keep) > MAX_HLS_SEGMENT_BYTES {
+                return Err(DownloadError::InvalidHlsByteRange(
+                    "分片超过内存安全上限".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk[..keep]);
+            if status == StatusCode::OK
+                && byte_range.is_some()
+                && bytes.len() as u64 == expected.unwrap()
+            {
+                break;
+            }
         }
-        ensure_transfer_complete(Protocol::M3u8, bytes.len() as u64, expected_bytes)?;
+        if skip != 0 || expected.is_some_and(|length| length != bytes.len() as u64) {
+            return Err(DownloadError::InvalidHlsByteRange(
+                "分片响应长度不足或超出范围".into(),
+            ));
+        }
         Ok(bytes)
     }
 
@@ -2355,14 +2425,8 @@ impl DownloadEngine {
             return Ok(*cached);
         }
 
-        let bytes = self
-            .client
-            .get(key_url)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
+        let response = self.client.get(key_url).send().await?.error_for_status()?;
+        let bytes = read_bounded_response(response, 16).await?;
         if bytes.len() != 16 {
             return Err(DownloadError::InvalidHlsKey(format!(
                 "AES-128 key must be 16 bytes, got {}",
@@ -2420,7 +2484,7 @@ impl DownloadEngine {
         let share = client.connect_share(&spec.share).await?;
         let mut download = client.download(&share, &spec.remote_path).await?;
         let total_bytes = Some(download.size());
-        let mut file = File::create(&output_path).await?;
+        let mut file = crate::safe_output::open_async(&output_path, true, true).await?;
         let mut bytes_written = 0;
         let limiter = DownloadSpeedLimiter::new(options.speed_limit_bps);
         emit_progress(&progress, bytes_written, total_bytes);
@@ -2760,14 +2824,25 @@ impl BlockingDownloadSpeedLimiter {
         }
     }
 
-    fn wait(&self, bytes: u64) {
+    fn wait(&self, bytes: u64, cancel: &Option<CancelToken>) -> Result<(), DownloadError> {
         let Some(bytes_per_second) = self.bytes_per_second else {
-            return;
+            return Ok(());
         };
         if bytes == 0 {
-            return;
+            return Ok(());
         }
-        std::thread::sleep(transfer_duration(bytes, bytes_per_second));
+        let deadline = Instant::now() + transfer_duration(bytes, bytes_per_second);
+        while Instant::now() < deadline {
+            if is_cancelled(cancel) {
+                return Err(DownloadError::Paused);
+            }
+            std::thread::sleep(
+                deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(25)),
+            );
+        }
+        Ok(())
     }
 }
 
@@ -2924,6 +2999,17 @@ fn http_validator(headers: &reqwest::header::HeaderMap) -> Option<HttpValidator>
 fn http_content_range(
     headers: &reqwest::header::HeaderMap,
 ) -> Result<(u64, u64, u64), DownloadError> {
+    let (start, end, total) = content_range(headers)?;
+    Ok((
+        start,
+        end,
+        total.ok_or_else(|| DownloadError::HttpRange("HTTP 续传缺少资源总长度".into()))?,
+    ))
+}
+
+fn content_range(
+    headers: &reqwest::header::HeaderMap,
+) -> Result<(u64, u64, Option<u64>), DownloadError> {
     let parsed = (|| {
         let value = headers
             .get(CONTENT_RANGE)?
@@ -2935,9 +3021,13 @@ fn http_content_range(
         let (start, end, total) = (
             start.parse::<u64>().ok()?,
             end.parse::<u64>().ok()?,
-            total.parse::<u64>().ok()?,
+            if total == "*" {
+                None
+            } else {
+                Some(total.parse::<u64>().ok()?)
+            },
         );
-        (start <= end && end < total).then_some((start, end, total))
+        (start <= end && total.is_none_or(|total| end < total)).then_some((start, end, total))
     })();
     parsed.ok_or_else(|| DownloadError::HttpRange("缺少有效的 Content-Range".into()))
 }
@@ -2947,6 +3037,61 @@ fn http_resume_path(path: &Path) -> PathBuf {
         ".{}.http-resume.json",
         path.file_name().unwrap_or_default().to_string_lossy()
     ))
+}
+
+fn protocol_resume_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(
+        ".{}.protocol-resume.json",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+async fn trusted_protocol_prefix(
+    path: &Path,
+    source_hash: &str,
+    validator: &Option<HttpValidator>,
+    total: Option<u64>,
+    cancel: &Option<CancelToken>,
+) -> Result<(u64, Sha256), DownloadError> {
+    let saved = fs::read(protocol_resume_path(path))
+        .await
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HttpCheckpoint>(&bytes).ok());
+    if let Some(saved) = saved
+        && validator.is_some()
+        && total.is_some()
+        && saved.source_hash == source_hash
+        && saved.validator == *validator
+        && saved.total == total
+        && saved.bytes <= total.unwrap()
+        && existing_file_size(path).await? >= saved.bytes
+    {
+        let hasher = hash_http_partial(path, saved.bytes, cancel).await?;
+        if format!("{:x}", hasher.clone().finalize()) == saved.sha256 {
+            return Ok((saved.bytes, hasher));
+        }
+    }
+    // 作者: long。仅有长度不能确认 FTP/SFTP 来源与旧片段一致，没有完整身份记录时必须完整下载。
+    Ok((0, Sha256::new()))
+}
+
+fn save_protocol_checkpoint(
+    path: &Path,
+    source_hash: &str,
+    validator: Option<HttpValidator>,
+    total: Option<u64>,
+    bytes: u64,
+    hasher: &Sha256,
+) -> std::io::Result<()> {
+    save_http_checkpoint(
+        &protocol_resume_path(path),
+        source_hash,
+        source_hash,
+        validator,
+        total,
+        bytes,
+        hasher,
+    )
 }
 
 async fn hash_http_partial(
@@ -2980,6 +3125,48 @@ async fn send_http(
     }
 }
 
+// 作者: long。所有网络阶段都有空闲期限并响应取消，暂停不能只改变界面状态。
+async fn network_step<T, E: Into<DownloadError>>(
+    future: impl std::future::Future<Output = Result<T, E>>,
+    cancel: &Option<CancelToken>,
+) -> Result<T, DownloadError> {
+    tokio::select! {
+        biased;
+        _ = wait_for_cancellation(cancel) => Err(DownloadError::Paused),
+        result = tokio::time::timeout(Duration::from_secs(30), future) => {
+            result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "网络等待超时"))?.map_err(Into::into)
+        }
+    }
+}
+
+async fn read_bounded_response(
+    response: reqwest::Response,
+    maximum: usize,
+) -> Result<Vec<u8>, DownloadError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > maximum as u64)
+    {
+        return Err(
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "响应超过安全大小上限").into(),
+        );
+    }
+    let mut stream = response.bytes_stream();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk?;
+        if bytes.len().saturating_add(chunk.len()) > maximum {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "响应超过安全大小上限",
+            )
+            .into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
 fn save_http_checkpoint(
     path: &Path,
     source_hash: &str,
@@ -3002,6 +3189,7 @@ fn save_http_checkpoint(
 
 async fn claim_output_paths(
     request: &DownloadRequest,
+    explicit_restart: bool,
 ) -> Result<Vec<std::fs::File>, DownloadError> {
     if matches!(
         request.protocol(),
@@ -3009,12 +3197,18 @@ async fn claim_output_paths(
     ) {
         return Ok(Vec::new());
     }
-    claim_paths(request, output_file_candidates_for_request(request)).await
+    claim_paths(
+        request,
+        output_file_candidates_for_request(request),
+        explicit_restart,
+    )
+    .await
 }
 
 async fn claim_paths(
     request: &DownloadRequest,
     mut paths: Vec<PathBuf>,
+    _explicit_restart: bool,
 ) -> Result<Vec<std::fs::File>, DownloadError> {
     let owner = sha256_bytes(
         format!(
@@ -3038,18 +3232,18 @@ async fn claim_paths(
                 ".{}.fluxdown-owner",
                 path.file_name().unwrap_or_default().to_string_lossy()
             ));
-            let mut guard = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(lock_path)?;
+            let mut guard = crate::safe_output::open(&lock_path, true, false)?;
             if !crate::store::try_lock_store_file(&guard)? {
                 return Err(DownloadError::OutputConflict(path.display().to_string()));
             }
             let mut previous = String::new();
             guard.read_to_string(&mut previous)?;
-            if !previous.is_empty() && previous != owner && path.exists() {
+            let existing = std::fs::symlink_metadata(&path).ok();
+            if existing
+                .as_ref()
+                .is_some_and(|metadata| metadata.file_type().is_symlink())
+                || (existing.is_some() && previous != owner)
+            {
                 return Err(DownloadError::OutputConflict(path.display().to_string()));
             }
             guard.rewind()?;
@@ -3108,7 +3302,10 @@ async fn validate_summary_sha256(
     };
 
     let expected = normalized_expected_sha256(expected_sha256)?;
-    let actual = sha256_file(&summary.output_path).await?;
+    let actual = match &summary.sha256 {
+        Some(hash) => hash.clone(),
+        None => sha256_file(&summary.output_path).await?,
+    };
     if actual != expected {
         return Err(DownloadError::Sha256Mismatch {
             expected,
@@ -3198,6 +3395,7 @@ fn output_file_candidates_for_request(request: &DownloadRequest) -> Vec<PathBuf>
             candidates.push(mp4.clone());
             candidates.push(ts);
             candidates.push(hls_temp_transport_path(&mp4));
+            candidates.push(hls_segment_cache_dir(&mp4));
         }
         Protocol::Torrent | Protocol::Magnet => {
             if request.file_name.is_some() {
@@ -3435,10 +3633,7 @@ pub async fn read_torrent_bytes_from_url(source: &str) -> Result<Vec<u8>, Downlo
             .map_err(|error| {
                 DownloadError::TorrentSourceUnreadable(format!("下载种子失败: {error}"))
             })?;
-        let bytes = response.bytes().await.map_err(|error| {
-            DownloadError::TorrentSourceUnreadable(format!("读取种子内容失败: {error}"))
-        })?;
-        Ok(bytes.to_vec())
+        read_bounded_response(response, MAX_METADATA_BYTES).await
     } else {
         tokio::fs::read(source).await.map_err(|error| {
             DownloadError::TorrentSourceUnreadable(format!("读取种子文件失败: {error}"))
@@ -3690,6 +3885,64 @@ impl tokio_rustls::rustls::client::danger::ServerCertVerifier for AcceptInvalidS
     }
 }
 
+struct CancelSocket {
+    done: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl CancelSocket {
+    fn new(socket: &TcpStream, cancel: Option<CancelToken>) -> std::io::Result<Self> {
+        let done = Arc::new(AtomicBool::new(false));
+        let stop = done.clone();
+        let socket = socket.try_clone()?;
+        let worker = thread::spawn(move || {
+            while !stop.load(Ordering::Relaxed) {
+                if is_cancelled(&cancel) {
+                    // 作者: long。关闭实际 socket 唤醒阻塞 SSH 调用，不能只丢弃 Future 留下后台写入线程。
+                    let _ = socket.shutdown(Shutdown::Both);
+                    break;
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+        });
+        Ok(Self {
+            done,
+            worker: Some(worker),
+        })
+    }
+}
+impl Drop for CancelSocket {
+    fn drop(&mut self) {
+        self.done.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+fn connect_sftp_socket(
+    addresses: &[std::net::SocketAddr],
+    cancel: &Option<CancelToken>,
+) -> Result<TcpStream, DownloadError> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut error = std::io::Error::new(std::io::ErrorKind::TimedOut, "SFTP 连接超时");
+    while Instant::now() < deadline && !addresses.is_empty() {
+        for address in addresses {
+            if is_cancelled(cancel) {
+                return Err(DownloadError::Paused);
+            }
+            match TcpStream::connect_timeout(address, Duration::from_millis(250)) {
+                Ok(socket) => return Ok(socket),
+                Err(value) => error = value,
+            }
+        }
+        if error.kind() != std::io::ErrorKind::TimedOut {
+            break;
+        }
+    }
+    Err(error.into())
+}
+
 fn download_sftp_blocking(
     output_dir: PathBuf,
     spec: SftpDownloadSpec,
@@ -3698,20 +3951,18 @@ fn download_sftp_blocking(
     speed_limit_bps: Option<u64>,
     known_hosts_path: Option<PathBuf>,
     jump: Option<SftpJumpOptions>,
+    addresses: Vec<std::net::SocketAddr>,
 ) -> Result<DownloadSummary, DownloadError> {
     std::fs::create_dir_all(&output_dir)?;
     let output_path = output_dir.join(&spec.file_name);
-    let existing_bytes = std::fs::metadata(&output_path)
-        .ok()
-        .filter(|metadata| metadata.is_file())
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-
     let mut jump_session = None;
     let mut bridge = None;
+    let mut socket_guards = Vec::new();
     let tcp = if let Some(jump) = jump.as_ref() {
-        let jump_tcp = TcpStream::connect(&jump.address)?;
+        let jump_tcp = connect_sftp_socket(&addresses, &cancel)?;
+        socket_guards.push(CancelSocket::new(&jump_tcp, cancel.clone())?);
         let mut session = SshSession::new()?;
+        session.set_timeout(30_000);
         session.set_tcp_stream(jump_tcp);
         session.handshake()?;
         if let Some(path) = jump.known_hosts.as_deref() {
@@ -3727,10 +3978,12 @@ fn download_sftp_blocking(
         bridge = Some(relay);
         local_tcp
     } else {
-        TcpStream::connect(&spec.address)?
+        connect_sftp_socket(&addresses, &cancel)?
     };
 
+    socket_guards.push(CancelSocket::new(&tcp, cancel.clone())?);
     let mut session = SshSession::new()?;
+    session.set_timeout(30_000);
     session.set_tcp_stream(tcp);
     session.handshake()?;
     if let Some(path) = known_hosts_path.as_deref() {
@@ -3738,44 +3991,106 @@ fn download_sftp_blocking(
     }
     authenticate_sftp_session(&session, &spec.username, spec.password.as_deref())?;
     let sftp = session.sftp()?;
-    let total_bytes = sftp.stat(Path::new(&spec.remote_path))?.size;
+    let stat = sftp.stat(Path::new(&spec.remote_path))?;
+    let total_bytes = stat.size;
+    let source_hash = sha256_bytes(
+        format!("{}\n{}\n{}", spec.address, spec.username, spec.remote_path).as_bytes(),
+    );
+    let validator = stat.mtime.map(|mtime| HttpValidator {
+        kind: "sftp-mtime".into(),
+        value: mtime.to_string(),
+    });
+    let mut existing_bytes = 0;
+    let mut hasher = Sha256::new();
+    if let Some(saved) = std::fs::read(protocol_resume_path(&output_path))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HttpCheckpoint>(&bytes).ok())
+        && validator.is_some()
+        && total_bytes.is_some()
+        && saved.source_hash == source_hash
+        && saved.validator == validator
+        && saved.total == total_bytes
+        && saved.bytes <= total_bytes.unwrap()
+        && std::fs::metadata(&output_path).is_ok_and(|meta| meta.len() >= saved.bytes)
+    {
+        let mut file = std::fs::File::open(&output_path)?.take(saved.bytes);
+        let mut bytes = [0; 64 * 1024];
+        loop {
+            if is_cancelled(&cancel) {
+                return Err(DownloadError::Paused);
+            }
+            let n = file.read(&mut bytes)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&bytes[..n]);
+        }
+        if format!("{:x}", hasher.clone().finalize()) == saved.sha256 {
+            existing_bytes = saved.bytes;
+        } else {
+            hasher = Sha256::new();
+        }
+    }
     let mut remote = sftp.open(Path::new(&spec.remote_path))?;
     if existing_bytes > 0 {
         remote.seek(std::io::SeekFrom::Start(existing_bytes))?;
     }
 
     let mut local = if existing_bytes > 0 {
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .open(&output_path)?;
+        let mut file = crate::safe_output::open(&output_path, false, false)?;
+        file.set_len(existing_bytes)?;
         file.seek(std::io::SeekFrom::End(0))?;
         file
     } else {
-        std::fs::File::create(&output_path)?
+        crate::safe_output::open(&output_path, true, true)?
     };
 
     let mut bytes_written = existing_bytes;
     emit_progress(&progress, bytes_written, total_bytes);
     let mut buffer = vec![0_u8; 64 * 1024];
     let limiter = BlockingDownloadSpeedLimiter::new(speed_limit_bps);
+    let mut checkpoint_at = Instant::now();
+    let transfer: Result<(), DownloadError> = (|| {
+        loop {
+            if is_cancelled(&cancel) {
+                std::io::Write::flush(&mut local)?;
+                return Err(DownloadError::Paused);
+            }
 
-    loop {
-        if is_cancelled(&cancel) {
-            std::io::Write::flush(&mut local)?;
-            return Err(DownloadError::Paused);
+            let read = remote.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            limiter.wait(read as u64, &cancel)?;
+            std::io::Write::write_all(&mut local, &buffer[..read])?;
+            hasher.update(&buffer[..read]);
+            bytes_written += read as u64;
+            emit_progress(&progress, bytes_written, total_bytes);
+            if checkpoint_at.elapsed() >= Duration::from_secs(1) {
+                local.flush()?;
+                save_protocol_checkpoint(
+                    &output_path,
+                    &source_hash,
+                    validator.clone(),
+                    total_bytes,
+                    bytes_written,
+                    &hasher,
+                )?;
+                checkpoint_at = Instant::now();
+            }
         }
-
-        let read = remote.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        limiter.wait(read as u64);
-        std::io::Write::write_all(&mut local, &buffer[..read])?;
-        bytes_written += read as u64;
-        emit_progress(&progress, bytes_written, total_bytes);
-    }
-
+        Ok(())
+    })();
     std::io::Write::flush(&mut local)?;
+    save_protocol_checkpoint(
+        &output_path,
+        &source_hash,
+        validator,
+        total_bytes,
+        bytes_written,
+        &hasher,
+    )?;
+    transfer?;
     ensure_transfer_complete(Protocol::Sftp, bytes_written, total_bytes)?;
     let summary = DownloadSummary {
         protocol: Protocol::Sftp,
@@ -5903,6 +6218,12 @@ fn main() {{
         let mut request = DownloadRequest::new(source, temp_dir.path());
         request.file_name = Some("payload.bin".to_string());
         let old_bytes = [payload.as_slice(), b"stale tail"].concat();
+        fs::write(
+            temp_dir.path().join(".payload.bin.fluxdown-owner"),
+            sha256_bytes(format!("direct\n{}", request.source).as_bytes()),
+        )
+        .await
+        .unwrap();
         let checkpoint = HttpCheckpoint {
             source_hash: sha256_bytes(request.source.as_bytes()),
             final_url_hash: sha256_bytes(request.source.as_bytes()),
@@ -6073,6 +6394,8 @@ fn main() {{
         let temp_dir = tempfile::tempdir().unwrap();
         let output_path = temp_dir.path().join("playlist.ts");
         let cache_dir = hls_segment_cache_dir(&hls_mp4_output_name(&output_path));
+        let request = DownloadRequest::new(source.clone(), temp_dir.path());
+        drop(claim_output_paths(&request, false).await.unwrap());
         fs::create_dir_all(&cache_dir).await.unwrap();
         fs::write(hls_segment_cache_file(&cache_dir, 0), b"first segment")
             .await
@@ -6195,6 +6518,12 @@ fn main() {{
                 .unwrap();
         });
         let temp = tempfile::tempdir().unwrap();
+        fs::write(
+            temp.path().join(".file.bin.fluxdown-owner"),
+            sha256_bytes(format!("direct\n{source}").as_bytes()),
+        )
+        .await
+        .unwrap();
         fs::write(temp.path().join("file.bin"), b"OLD!")
             .await
             .unwrap();

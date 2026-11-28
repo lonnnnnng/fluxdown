@@ -5,6 +5,7 @@ import 'package:dartssh2/dartssh2.dart';
 
 import 'mobile_credential_store.dart';
 import 'mobile_sftp_host_key.dart';
+import 'connection_guard.dart';
 
 class SftpTransferSpec {
   const SftpTransferSpec({
@@ -54,15 +55,17 @@ class SftpTransferSpec {
 }
 
 class MobileSftpClient {
-  MobileSftpClient._(this._client, this._sftp);
+  MobileSftpClient._(this._client, this._sftp, this._guard);
 
   final SSHClient _client;
   final SftpClient _sftp;
+  final ConnectionGuard _guard;
 
   static Future<MobileSftpClient> connect(
     SftpTransferSpec spec, {
     String? knownHosts,
     MobileCredential? credential,
+    bool Function()? isCancelled,
   }) async {
     final hostPolicy = knownHosts?.trim().isNotEmpty == true
         ? MobileSftpKnownHosts.parse(knownHosts!)
@@ -81,33 +84,44 @@ class MobileSftpClient {
         throw const FormatException('SFTP 私钥无法解析或口令错误');
       }
     }
-    final socket = await SSHSocket.connect(
-      spec.host,
-      spec.port,
-      timeout: const Duration(seconds: 20),
-    );
-    final client = SSHClient(
-      socket,
-      username: spec.username,
-      identities: identities,
-      onVerifyHostKey: hostPolicy == null
-          ? null
-          : (type, fingerprint) => hostPolicy.verify(
-              host: spec.host,
-              port: spec.port,
-              keyType: type,
-              fingerprint: fingerprint,
-            ),
-      onPasswordRequest: credential?.usesPrivateKey == true
-          ? null
-          : () => spec.password,
-    );
-    final sftp = await client.sftp();
-    return MobileSftpClient._(client, sftp);
+    final guard = ConnectionGuard(isCancelled ?? () => false);
+    try {
+      final socket = await guard.wait(
+        SSHSocket.connect(
+          spec.host,
+          spec.port,
+          timeout: const Duration(seconds: 20),
+        ),
+        disposeLate: (socket) => socket.close(),
+      );
+      guard.own(socket.close);
+      final client = SSHClient(
+        socket,
+        username: spec.username,
+        identities: identities,
+        onVerifyHostKey: hostPolicy == null
+            ? null
+            : (type, fingerprint) => hostPolicy.verify(
+                host: spec.host,
+                port: spec.port,
+                keyType: type,
+                fingerprint: fingerprint,
+              ),
+        onPasswordRequest: credential?.usesPrivateKey == true
+            ? null
+            : () => spec.password,
+      );
+      guard.own(client.close);
+      final sftp = await guard.wait(client.sftp());
+      return MobileSftpClient._(client, sftp, guard);
+    } catch (_) {
+      guard.close();
+      rethrow;
+    }
   }
 
   Future<int?> size(String remotePath) async {
-    return (await _sftp.stat(remotePath)).size;
+    return (await _guard.wait(_sftp.stat(remotePath))).size;
   }
 
   Future<int> download({
@@ -119,9 +133,21 @@ class MobileSftpClient {
     required FutureOr<void> Function(int downloadedBytes) onProgress,
   }) async {
     var downloaded = startingBytes;
-    final file = await _sftp.open(remotePath, mode: SftpFileOpenMode.read);
+    final file = await _guard.wait(
+      _sftp.open(remotePath, mode: SftpFileOpenMode.read),
+    );
     try {
-      await for (final chunk in file.read(offset: startingBytes)) {
+      await for (final chunk
+          in file
+              .read(offset: startingBytes)
+              .timeout(
+                const Duration(seconds: 30),
+                onTimeout: (sink) {
+                  _guard.close();
+                  sink.addError(TimeoutException('SFTP 数据等待超时'));
+                  sink.close();
+                },
+              )) {
         if (isCancelled()) {
           throw const SftpDownloadCancelled();
         }
@@ -135,13 +161,17 @@ class MobileSftpClient {
       }
       return downloaded;
     } finally {
-      await file.close();
+      try {
+        await _guard.wait(file.close());
+      } on Object {
+        /* 作者: long。连接取消后句柄已失效，不再等待关闭应答。 */
+      }
     }
   }
 
   Future<void> close() async {
-    _client.close();
-    await _client.done.catchError((_) {});
+    _guard.close();
+    await _client.done.timeout(const Duration(seconds: 2)).catchError((_) {});
   }
 }
 

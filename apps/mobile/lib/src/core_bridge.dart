@@ -106,7 +106,24 @@ class FluxDownCoreBridge {
         } on Object {
           // 句柄回收失败不改变已经得到的 metadata 结果；下次进程启动时由 Rust 注册表兜底释放。
         }
+      } else {
+        unawaited(releaseRunWhenFinished(engine, runId));
       }
     }
+  }
+}
+
+// 作者: long。界面不再等待结果时仍持有句柄直到终态，避免超时后遗失回收责任。
+Future<void> releaseRunWhenFinished(FluxDownCoreFfi core, String runId) async {
+  for (var attempt = 0; attempt < 120; attempt++) {
+    try {
+      if (core.queueRunStatus(runId)['state'] != 'running') {
+        core.queueRunForget(runId);
+        return;
+      }
+    } on Object {
+      return;
+    }
+    await Future<void>.delayed(const Duration(seconds: 2));
   }
 }

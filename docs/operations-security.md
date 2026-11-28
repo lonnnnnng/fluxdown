@@ -166,7 +166,7 @@ fluxdown download \
 - keystore 文件
 - keystore 密码
 
-CI 使用 GitHub Secrets 注入签名材料。没有 secrets 时 release APK/AAB 会回退到 debug signing，仅适合测试。
+CI 使用 GitHub Secrets 注入签名材料。`release` / `mobile-release` 缺少 Android 密钥直接失败，并核对 APK 证书 SHA-256；仅手动 `package` 模式允许回退测试签名。本地 Gradle 缺少 key.properties 时也可能使用测试签名，这类包不应上传正式 Release。
 
 ### iOS
 

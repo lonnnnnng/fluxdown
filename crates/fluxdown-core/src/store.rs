@@ -21,6 +21,8 @@ pub const TASK_STORE_SCHEMA_VERSION: u32 = 2;
 pub enum TaskStoreError {
     #[error("task `{0}` was not found")]
     NotFound(String),
+    #[error("任务 ID 重复，拒绝创建重复下载：{0}")]
+    DuplicateId(String),
     #[error("任务队列存储失败，请检查应用数据目录的剩余空间和写入权限：{0}")]
     Io(#[from] std::io::Error),
     #[error("任务队列数据损坏，无法读取：{0}")]
@@ -77,43 +79,79 @@ impl TaskStore {
         let _process_guard = self.lock_for_write().await?;
         let mut file = self.read_file().await?;
         let task = DownloadTask::from_request(request);
+        if file.tasks.iter().any(|existing| existing.id == task.id) {
+            return Err(TaskStoreError::DuplicateId(task.id));
+        }
         file.tasks.insert(0, task.clone());
         self.write_file(&file).await?;
         Ok(task)
     }
 
-    pub async fn upsert(&self, mut task: DownloadTask) -> Result<DownloadTask, TaskStoreError> {
+    pub async fn upsert(&self, task: DownloadTask) -> Result<DownloadTask, TaskStoreError> {
+        Ok(self.upsert_many(vec![task]).await?.remove(0))
+    }
+
+    pub async fn upsert_many(
+        &self,
+        tasks: Vec<DownloadTask>,
+    ) -> Result<Vec<DownloadTask>, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
         let mut file = self.read_file().await?;
-        // 作者: long
-        // 迟到的运行句柄可能携带删除前的旧快照；只有明确晚于 tombstone 的新任务才允许复用同一 ID。
-        if let Some(deleted_at) = file.deleted_task_ids.get(&task.id).copied() {
-            if task.updated_at_ms <= deleted_at {
-                return Ok(task);
-            }
-            file.deleted_task_ids.remove(&task.id);
-        }
-        if let Some(existing) = file
+        let mut indices = file
             .tasks
-            .iter_mut()
-            .find(|candidate| candidate.id == task.id)
-        {
+            .iter()
+            .enumerate()
+            .map(|(index, task)| (task.id.clone(), index))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut seen = std::collections::HashSet::new();
+        let mut results = Vec::with_capacity(tasks.len());
+        let mut changed = false;
+        // 作者: long。一次迁移或保存只解析、锁定和写入队列一次；按 ID 索引避免每个任务重写完整 JSON。
+        for mut task in tasks {
+            if !seen.insert(task.id.clone()) {
+                return Err(TaskStoreError::DuplicateId(task.id));
+            }
             // 作者: long
-            // Flutter 轮询和 Rust 下载线程可能同时回写同一任务；旧快照只能被丢弃，
-            // 否则 queued/paused 会覆盖刚落盘的 running/finished，进度线程会误判为取消。
-            if task.updated_at_ms < existing.updated_at_ms {
-                return Ok(existing.clone());
+            // 迟到的运行句柄可能携带删除前的旧快照；只有明确晚于 tombstone 的新任务才允许复用同一 ID。
+            if let Some(deleted_at) = file.deleted_task_ids.get(&task.id).copied() {
+                if task.updated_at_ms <= deleted_at {
+                    results.push(task);
+                    continue;
+                }
+                file.deleted_task_ids.remove(&task.id);
             }
-            if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
-                task.restart_pending |= existing.restart_pending;
+            if let Some(index) = indices.get(&task.id).copied() {
+                let existing = &mut file.tasks[index];
+                // 作者: long
+                // Flutter 轮询和 Rust 下载线程可能同时回写同一任务；旧快照只能被丢弃，
+                // 否则 queued/paused 会覆盖刚落盘的 running/finished，进度线程会误判为取消。
+                if task.updated_at_ms <= existing.updated_at_ms
+                    || task.revision != existing.revision
+                {
+                    results.push(existing.clone());
+                    continue;
+                }
+                task.revision = existing.revision.saturating_add(1);
+                // 作者: long。旧移动端投影没有产物定位字段，普通进度回写不能抹掉核心确认的路径；重置由 reset 命令清除。
+                if task.completed_output_path.is_none() && !task.restart_pending {
+                    task.completed_output_path = existing.completed_output_path.clone();
+                }
+                if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
+                    task.restart_pending |= existing.restart_pending;
+                }
+                *existing = task.clone();
+            } else {
+                indices.insert(task.id.clone(), file.tasks.len());
+                file.tasks.push(task.clone());
             }
-            *existing = task.clone();
-        } else {
-            file.tasks.insert(0, task.clone());
+            changed = true;
+            results.push(task);
         }
-        self.write_file(&file).await?;
-        Ok(task)
+        if changed {
+            self.write_file(&file).await?;
+        }
+        Ok(results)
     }
 
     pub async fn update(&self, task: DownloadTask) -> Result<DownloadTask, TaskStoreError> {
@@ -241,6 +279,9 @@ impl TaskStore {
             return Ok(current.clone());
         }
         task.restart_pending &= current.restart_pending;
+        // 作者: long。执行快照早于进度快照，终态必须从锁内最新版本递增，避免旧版本再次匹配 CAS。
+        task.revision = current.revision.saturating_add(1);
+        task.updated_at_ms = now_ms().max(current.updated_at_ms.saturating_add(1));
         *current = task.clone();
         self.write_file(&file).await?;
         Ok(task)
@@ -258,6 +299,55 @@ impl TaskStore {
             return Err(TaskStoreError::NotFound(id.to_string()));
         };
         task.set_state(state);
+        let updated = task.clone();
+        self.write_file(&file).await?;
+        Ok(updated)
+    }
+
+    // 作者: long。允许状态检查与写入共享同一锁，过期的暂停/继续请求不能覆盖已完成任务。
+    pub async fn transition(
+        &self,
+        id: &str,
+        allowed: &[DownloadState],
+        next: DownloadState,
+    ) -> Result<DownloadTask, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        let task = file
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| TaskStoreError::NotFound(id.into()))?;
+        if !allowed.contains(&task.state) {
+            return Ok(task.clone());
+        }
+        task.set_state(next);
+        let updated = task.clone();
+        self.write_file(&file).await?;
+        Ok(updated)
+    }
+
+    pub async fn migrate_output_dir(
+        &self,
+        id: &str,
+        expected: &Path,
+        replacement: PathBuf,
+    ) -> Result<DownloadTask, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        let task = file
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| TaskStoreError::NotFound(id.into()))?;
+        if task.output_dir != expected {
+            return Ok(task.clone());
+        }
+        task.output_dir = replacement;
+        task.revision = task.revision.saturating_add(1);
+        task.updated_at_ms = now_ms().max(task.updated_at_ms.saturating_add(1));
         let updated = task.clone();
         self.write_file(&file).await?;
         Ok(updated)
@@ -519,6 +609,12 @@ async fn read_store_file(path: &Path) -> Result<TaskStoreFile, TaskStoreError> {
     }
 
     let mut file: TaskStoreFile = serde_json::from_slice(&bytes)?;
+    let mut ids = std::collections::HashSet::new();
+    for task in &file.tasks {
+        if !ids.insert(&task.id) {
+            return Err(TaskStoreError::DuplicateId(task.id.clone()));
+        }
+    }
     // 作者: long
     // 旧版队列没有 schema_version，serde 已按当前兼容版本补齐；显式未来版本则必须阻断读写，
     // 避免新字段被旧程序静默丢弃后覆盖用户任务。
@@ -673,6 +769,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[tokio::test]
+    async fn batch_rejects_duplicate_ids_and_stale_terminal_snapshots() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(temp.path().join("queue.json"));
+        let request = DownloadRequest::new("https://example.test/file", temp.path());
+        let original = store.enqueue(request.clone()).await.unwrap();
+        let mut duplicate = request;
+        duplicate.task_id = Some(original.id.clone());
+        assert!(matches!(
+            store.enqueue(duplicate).await,
+            Err(TaskStoreError::DuplicateId(_))
+        ));
+        let running = store
+            .set_state(&original.id, DownloadState::Running)
+            .await
+            .unwrap();
+        for bytes in 1..20 {
+            store
+                .set_progress_if_running(&original.id, bytes, Some(20), 0)
+                .await
+                .unwrap();
+        }
+        let progressed = store.get(&original.id).await.unwrap();
+        let mut done = running;
+        done.set_state(DownloadState::Finished);
+        let done = store.finish_attempt(done, None).await.unwrap();
+        assert!(done.revision > progressed.revision);
+        assert!(done.updated_at_ms > progressed.updated_at_ms);
+        let mut stale = original.clone();
+        stale.updated_at_ms = done.updated_at_ms;
+        assert_eq!(
+            store.upsert(stale.clone()).await.unwrap().state,
+            DownloadState::Finished
+        );
+        stale.updated_at_ms += 1000;
+        assert_eq!(
+            store.upsert(stale).await.unwrap().state,
+            DownloadState::Finished
+        );
+        let before = fs::read(store.path()).await.unwrap();
+        assert!(
+            store
+                .upsert_many(vec![original.clone(), original])
+                .await
+                .is_err()
+        );
+        assert_eq!(fs::read(store.path()).await.unwrap(), before);
     }
 
     #[tokio::test]

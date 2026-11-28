@@ -243,6 +243,20 @@ void nativeQueueRegressions() {
         expect(report.finished, 2);
         expect(dartRunner.ids, [private.id]);
         expect(
+          backend.list().firstWhere((task) => task.id == private.id).state,
+          'finished',
+        );
+        final restored = DownloadController(
+          store: store,
+          rustBackend: backend,
+          credentialVault: _PrivateKeyVault(),
+        );
+        await restored.load();
+        expect(
+          restored.tasks.firstWhere((task) => task.id == private.id).state,
+          DownloadState.finished,
+        );
+        expect(
           mixed.tasks.firstWhere((task) => task.id == http.id).state,
           DownloadState.finished,
         );
@@ -469,7 +483,20 @@ class _PrivateKeyRunner extends MobileDownloadRunner {
   }) async {
     expect(sftpCredential?.usesPrivateKey, isTrue);
     ids.add(task.id);
-    return task.copyWith(state: DownloadState.finished);
+    for (var bytes = 1; bytes <= 3; bytes++) {
+      await onProgress(
+        task.copyWith(
+          state: DownloadState.running,
+          downloadedBytes: bytes,
+          totalBytes: 4,
+        ),
+      );
+    }
+    return task.copyWith(
+      state: DownloadState.finished,
+      downloadedBytes: 4,
+      totalBytes: 4,
+    );
   }
 }
 

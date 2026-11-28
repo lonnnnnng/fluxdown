@@ -2,6 +2,7 @@ pub mod credential_store;
 mod downloader;
 mod protocol;
 mod runner;
+mod safe_output;
 mod store;
 mod task;
 pub mod torrent_details;

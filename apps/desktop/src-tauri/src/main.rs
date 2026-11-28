@@ -14,8 +14,10 @@ use fluxdown_core::{
     sanitize_download_file_name, set_credential, torrent_details, validate_sha256_text,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -31,6 +33,7 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MIN_CONCURRENCY: usize = 1;
 const MAX_CONCURRENCY: usize = 30;
+static UPDATE_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Default, Deserialize)]
 struct AddPayload {
@@ -163,7 +166,7 @@ async fn pause_download(id: String) -> Result<DownloadTask, String> {
     let task = store.get(&id).await.map_err(|error| error.to_string())?;
     if let Some(state) = pause_transition(task.state)? {
         store
-            .set_state(&id, state)
+            .transition(&id, &[task.state], state)
             .await
             .map_err(|error| error.to_string())
     } else {
@@ -183,7 +186,7 @@ async fn resume_download(id: String) -> Result<DownloadTask, String> {
     let task = store.get(&id).await.map_err(|error| error.to_string())?;
     if let Some(state) = resume_transition(task.state)? {
         store
-            .set_state(&id, state)
+            .transition(&id, &[task.state], state)
             .await
             .map_err(|error| error.to_string())
     } else {
@@ -625,7 +628,7 @@ async fn defer_direct_start_when_capacity_full(
     // 手动点击排队/暂停任务也要遵守并发下载数；容量已满时只放回队列，等正在下载的任务释放槽位。
     if task.state == DownloadState::Paused {
         return store
-            .set_state(&task.id, DownloadState::Queued)
+            .transition(&task.id, &[DownloadState::Paused], DownloadState::Queued)
             .await
             .map(Some);
     }
@@ -652,22 +655,66 @@ fn existing_task_output_path(task: &DownloadTask) -> PathBuf {
 fn resolve_task_output_path(task: &DownloadTask) -> PathBuf {
     let output_dir = resolve_stored_output_dir(&task.output_dir);
     if matches!(task.protocol, Protocol::Torrent | Protocol::Magnet) {
-        return task
-            .file_name
-            .as_ref()
-            .map(|file_name| {
-                let file_name = sanitize_download_file_name(file_name, "download.bin");
-                let direct = output_dir.join(&file_name);
-                if direct.exists() {
-                    direct
-                } else {
-                    find_existing_file_by_name(&output_dir, &file_name).unwrap_or(direct)
+        if let Some(relative) = task.completed_output_path.as_ref() {
+            if relative.components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            }) {
+                let candidate = output_dir.join(relative);
+                if let (Ok(base), Ok(resolved)) =
+                    (output_dir.canonicalize(), candidate.canonicalize())
+                    && resolved.starts_with(base)
+                {
+                    return candidate;
                 }
+            }
+        }
+        // 作者: long。只使用该任务保存的元数据定位，不能在公共下载目录按 basename 猜测其他任务文件。
+        let root = if task.torrent_files.len() > 1 {
+            task.torrent_name
+                .as_ref()
+                .filter(|name| {
+                    !name.is_empty() && *name != "." && *name != ".." && !name.contains(['/', '\\'])
+                })
+                .map(|name| output_dir.join(name))
+                .unwrap_or(output_dir.clone())
+        } else {
+            output_dir.clone()
+        };
+        let selected = task
+            .torrent_files
+            .iter()
+            .filter(|file| {
+                task.torrent_file_indices.is_empty()
+                    || task.torrent_file_indices.contains(&file.index)
             })
-            .filter(|path| path.exists())
-            .unwrap_or(output_dir);
+            .collect::<Vec<_>>();
+        if selected.len() == 1 {
+            let relative = Path::new(&selected[0].path);
+            if relative.components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            }) {
+                let candidate = root.join(relative);
+                if let (Ok(base), Ok(resolved)) =
+                    (output_dir.canonicalize(), candidate.canonicalize())
+                    && resolved.starts_with(base)
+                {
+                    return candidate;
+                }
+            }
+        }
+        if let (Ok(base), Ok(resolved)) = (output_dir.canonicalize(), root.canonicalize())
+            && resolved.starts_with(base)
+        {
+            return root;
+        }
+        return output_dir;
     }
-
     let file_name = task
         .file_name
         .clone()
@@ -687,30 +734,6 @@ fn resolve_task_output_path(task: &DownloadTask) -> PathBuf {
     }
 
     output_dir.join(file_name)
-}
-
-fn find_existing_file_by_name(root: &Path, file_name: &str) -> Option<PathBuf> {
-    // 作者: long
-    // 多文件 Torrent 会保留种子里的目录树，任务列表只展示最终文件名；打开文件时需要在保存目录下定位真实落盘文件。
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let entries = std::fs::read_dir(&dir).ok()?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_file()
-                && path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .is_some_and(|name| name == file_name)
-            {
-                return Some(path);
-            }
-            if path.is_dir() {
-                stack.push(path);
-            }
-        }
-    }
-    None
 }
 
 fn inferred_file_name_from_source(source: &str) -> String {
@@ -761,8 +784,9 @@ async fn migrate_download_paths(
     for mut task in tasks {
         let output_dir = resolve_stored_output_dir(&task.output_dir);
         if output_dir != task.output_dir {
-            task.output_dir = output_dir;
-            task = store.update(task).await?;
+            task = store
+                .migrate_output_dir(&task.id, &task.output_dir, output_dir)
+                .await?;
         }
         migrated.push(task);
     }
@@ -865,14 +889,19 @@ struct GitHubReleaseAsset {
     name: String,
     browser_download_url: String,
     size: Option<u64>,
+    digest: Option<String>,
 }
 
 #[tauri::command]
 async fn check_update() -> Result<UpdateCheckReport, String> {
-    let api_url = env::var("FLUXDOWN_UPDATE_API_URL")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| UPDATE_RELEASES_API_URL.to_string());
+    let api_url = if cfg!(debug_assertions) {
+        env::var("FLUXDOWN_UPDATE_API_URL")
+            .ok()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or_else(|| UPDATE_RELEASES_API_URL.to_string())
+    } else {
+        UPDATE_RELEASES_API_URL.to_string()
+    };
     fetch_latest_release(&api_url).await
 }
 
@@ -931,8 +960,15 @@ async fn download_and_install_update(
     url: String,
     file_name: String,
 ) -> Result<String, String> {
-    let installer = download_update_installer(&url, &file_name).await?;
-    if spawn_platform_installer(&installer)? {
+    let generation = UPDATE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let installer = tokio::select! {
+        result = download_update_installer(&url, &file_name) => result?,
+        _ = wait_update_cancelled(generation) => return Err("已取消更新".into()),
+    };
+    if UPDATE_GENERATION.load(Ordering::SeqCst) != generation {
+        return Err("已取消更新".into());
+    }
+    if spawn_platform_installer(&installer.path)? {
         // 作者: long
         // 安装器已接管后，桌面应用延迟退出，避免退出太早导致安装器提示文件被占用。
         let app_for_exit = app.clone();
@@ -941,12 +977,28 @@ async fn download_and_install_update(
             app_for_exit.exit(0);
         });
     }
-    Ok(installer.to_string_lossy().into_owned())
+    let path = installer.path.to_string_lossy().into_owned();
+    // 作者: long。安装器按路径异步读取，接管后保留目录；取消或验证失败则由 TempDir 自动清理。
+    let _ = installer.directory.keep();
+    Ok(path)
+}
+
+#[tauri::command]
+fn cancel_update() {
+    UPDATE_GENERATION.fetch_add(1, Ordering::SeqCst);
+}
+
+async fn wait_update_cancelled(generation: u64) {
+    while UPDATE_GENERATION.load(Ordering::SeqCst) == generation {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn fetch_latest_release(api_url: &str) -> Result<UpdateCheckReport, String> {
     let client = reqwest::Client::builder()
         .user_agent(concat!("FluxDown/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|error| error.to_string())?;
     let response = client
@@ -991,16 +1043,74 @@ async fn fetch_latest_release(api_url: &str) -> Result<UpdateCheckReport, String
     })
 }
 
-async fn download_update_installer(url: &str, file_name: &str) -> Result<PathBuf, String> {
+struct DownloadedInstaller {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+}
+
+async fn download_update_installer(
+    url: &str,
+    file_name: &str,
+) -> Result<DownloadedInstaller, String> {
     if !is_trusted_download_url(url) {
         return Err(format!("拒绝下载不受信任的更新地址: {url}"));
     }
     let safe_name = sanitize_download_file_name(file_name, "FluxDown-setup.exe");
-    let target = env::temp_dir().join(format!("fluxdown-update-{safe_name}"));
+    let mut builder = tempfile::Builder::new();
+    builder.prefix("fluxdown-update-");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    let directory = builder.tempdir().map_err(|error| error.to_string())?;
+    let target = directory.path().join(safe_name);
     let client = reqwest::Client::builder()
         .user_agent(concat!("FluxDown/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            let host = attempt.url().host_str().unwrap_or_default();
+            if attempt.previous().len() >= 10 {
+                attempt.error("更新重定向次数过多")
+            } else if attempt.url().scheme() == "https"
+                && (host == "github.com"
+                    || host == "release-assets.githubusercontent.com"
+                    || host == "objects.githubusercontent.com")
+            {
+                attempt.follow()
+            } else {
+                attempt.error("更新重定向到不受信任的来源")
+            }
+        }))
         .build()
         .map_err(|error| error.to_string())?;
+    // 作者: long。安装前重新读取固定仓库元数据，不能信任前端传入的 URL/文件名或下载成功本身。
+    let expected = if cfg!(test) && url.starts_with("http://127.0.0.1:") {
+        None
+    } else {
+        let release: GitHubRelease = client
+            .get(UPDATE_RELEASES_API_URL)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?
+            .error_for_status()
+            .map_err(|e| e.to_string())?
+            .json()
+            .await
+            .map_err(|e| e.to_string())?;
+        let asset = release
+            .assets
+            .into_iter()
+            .find(|asset| asset.name == file_name && asset.browser_download_url == url)
+            .ok_or("安装包不属于当前官方版本")?;
+        let digest = asset
+            .digest
+            .and_then(|value| value.strip_prefix("sha256:").map(str::to_owned))
+            .ok_or("官方安装包缺少 SHA-256")?;
+        Some((asset.size.ok_or("安装包大小未知")?, digest))
+    };
     let mut response = client
         .get(url)
         .send()
@@ -1008,14 +1118,29 @@ async fn download_update_installer(url: &str, file_name: &str) -> Result<PathBuf
         .map_err(|error| format!("下载更新失败: {error}"))?
         .error_for_status()
         .map_err(|error| format!("下载更新失败: {error}"))?;
-    let mut file = tokio::fs::File::create(&target)
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
         .await
         .map_err(|error| format!("无法创建安装包文件: {error}"))?;
+    let mut digest = Sha256::new();
+    let mut size = 0_u64;
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|error| format!("下载更新中断: {error}"))?
     {
+        size += chunk.len() as u64;
+        if size
+            > expected
+                .as_ref()
+                .map(|item| item.0)
+                .unwrap_or(1024 * 1024 * 1024)
+        {
+            return Err("更新包超过声明大小".into());
+        }
+        digest.update(&chunk);
         tokio::io::AsyncWriteExt::write_all(&mut file, &chunk)
             .await
             .map_err(|error| format!("写入安装包失败: {error}"))?;
@@ -1023,7 +1148,28 @@ async fn download_update_installer(url: &str, file_name: &str) -> Result<PathBuf
     tokio::io::AsyncWriteExt::flush(&mut file)
         .await
         .map_err(|error| format!("写入安装包失败: {error}"))?;
-    Ok(target)
+    if let Some((bytes, sha256)) = expected {
+        verify_installer_digest(bytes, &sha256, size, &format!("{:x}", digest.finalize()))?;
+    }
+    file.sync_all().await.map_err(|error| error.to_string())?;
+    drop(file);
+    Ok(DownloadedInstaller {
+        directory,
+        path: target,
+    })
+}
+
+fn verify_installer_digest(
+    expected_size: u64,
+    expected_sha: &str,
+    size: u64,
+    sha: &str,
+) -> Result<(), String> {
+    if expected_size != size || expected_sha.len() != 64 || !expected_sha.eq_ignore_ascii_case(sha)
+    {
+        return Err("更新包大小或 SHA-256 校验失败，未启动安装程序".into());
+    }
+    Ok(())
 }
 
 fn spawn_platform_installer(path: &Path) -> Result<bool, String> {
@@ -1064,21 +1210,19 @@ fn is_trusted_download_url(value: &str) -> bool {
     let Ok(parsed) = url::Url::parse(value) else {
         return false;
     };
-    if !matches!(parsed.scheme(), "https" | "http") {
+    if cfg!(test) && parsed.scheme() == "http" && parsed.host_str() == Some("127.0.0.1") {
+        return true;
+    }
+    if parsed.scheme() != "https" {
         return false;
     }
     let Some(host) = parsed.host_str().map(|host| host.to_ascii_lowercase()) else {
         return false;
     };
-    matches!(
-        host.as_str(),
-        "github.com"
-            | "api.github.com"
-            | "objects.githubusercontent.com"
-            | "release-assets.githubusercontent.com"
-    ) || host == "127.0.0.1"
-        || host == "localhost"
-        || host == "[::1]"
+    host == "github.com"
+        && parsed
+            .path()
+            .starts_with("/lonnnnnng/fluxdown/releases/download/")
 }
 
 fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
@@ -1284,6 +1428,7 @@ fn main() {
             check_update,
             open_download_page,
             download_and_install_update,
+            cancel_update,
             list_hls_variants,
             torrent_task_details,
             send_notification,
@@ -1444,8 +1589,14 @@ mod tests {
         assert!(is_trusted_download_url(
             "https://github.com/lonnnnnng/fluxdown/releases/download/v1.0.12/setup.exe"
         ));
-        assert!(is_trusted_download_url(
+        assert!(!is_trusted_download_url(
             "https://objects.githubusercontent.com/fluxdown/setup.exe"
+        ));
+        assert!(!is_trusted_download_url(
+            "https://github.com/other/project/releases/download/v1/setup.exe"
+        ));
+        assert!(!is_trusted_download_url(
+            "http://github.com/lonnnnnng/fluxdown/releases/download/v1/setup.exe"
         ));
         assert!(is_trusted_download_url(
             "http://127.0.0.1:45321/FluxDown-99.0.0-windows-x86_64-setup.exe"
@@ -1931,6 +2082,69 @@ mod tests {
         assert_eq!(resolve_task_output_path(&task), temp_dir.path());
     }
 
+    #[test]
+    fn installer_integrity_requires_both_size_and_digest() {
+        let expected = format!("{:x}", Sha256::digest(b"installer"));
+        assert!(verify_installer_digest(9, &expected, 9, &expected).is_ok());
+        assert!(verify_installer_digest(9, &expected, 8, &expected).is_err());
+        assert!(verify_installer_digest(9, &expected, 9, &"0".repeat(64)).is_err());
+    }
+
+    #[tokio::test]
+    async fn updater_stages_in_unique_private_directory() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/installer.exe", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0_u8; 2048];
+            socket.read(&mut request).await.unwrap();
+            socket
+                .write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ninstaller",
+                )
+                .await
+                .unwrap();
+        });
+        let result = download_update_installer(&url, "installer.exe")
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&result.path).await.unwrap(), b"installer");
+        let directory = result.directory.path().to_path_buf();
+        assert_eq!(result.path.parent(), Some(directory.as_path()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&directory).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+        drop(result);
+        assert!(!directory.exists());
+        server.await.unwrap();
+    }
+
+    #[test]
+    fn torrent_completed_path_never_searches_other_task_files() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(temp.path().join("one/sub")).unwrap();
+        std::fs::create_dir_all(temp.path().join("two/sub")).unwrap();
+        std::fs::write(temp.path().join("one/sub/file.bin"), b"one").unwrap();
+        std::fs::write(temp.path().join("two/sub/file.bin"), b"two").unwrap();
+        let mut task = DownloadTask::from_request(DownloadRequest::new(
+            "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+            temp.path(),
+        ));
+        task.completed_output_path = Some(PathBuf::from("two/sub/file.bin"));
+        assert_eq!(
+            resolve_task_output_path(&task),
+            temp.path().join("two/sub/file.bin")
+        );
+        task.completed_output_path = Some(PathBuf::from("../file.bin"));
+        assert_eq!(resolve_task_output_path(&task), temp.path());
+    }
+
     #[tokio::test]
     async fn torrent_file_open_requires_complete_selected_safe_output() {
         let temp_dir = tempfile::tempdir().unwrap();
@@ -2374,6 +2588,15 @@ mod tests {
             .set_state(&task.id, DownloadState::Finished)
             .await
             .unwrap();
+
+        std::fs::write(
+            output_dir.join(".desktop-restart.txt.fluxdown-owner"),
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{}\n{}", task.id, task.source))
+            ),
+        )
+        .unwrap();
 
         let report = start_download(task.id.clone(), Some(1), Some(1), Some(1), None, Some(true))
             .await

@@ -35,7 +35,7 @@ docker run --rm --platform "$PLATFORM" \
   -v fluxdown-cargo-git:/usr/local/cargo/git \
   -v fluxdown-linux-gui-target:/work/target \
   -w /work \
-  rust:1-bookworm \
+  rust:1.99.0-bookworm \
   bash -lc "set -euo pipefail
     APT_OPTS=\"-o Acquire::Retries=5 -o Acquire::http::Timeout=30\"
     apt-get \$APT_OPTS update

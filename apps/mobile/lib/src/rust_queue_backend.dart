@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'download_task.dart';
+import 'core_bridge.dart';
 import 'ffi/fluxdown_ffi.dart';
 
 /// Rust 队列异步运行的统一结果，保留核心报告或错误供控制器决定回退策略。
@@ -26,6 +28,7 @@ class RustQueueBackend {
   final FluxDownCoreFfi core;
   final String storePath;
   String? _knownHosts;
+  final _persisted = <String, String>{};
 
   void setSftpKnownHosts(String? content) {
     _knownHosts = content?.trim().isNotEmpty == true ? content!.trim() : null;
@@ -67,7 +70,9 @@ class RustQueueBackend {
   }
 
   FluxDownCoreTask enqueue(DownloadTask task) {
-    return core.queueAdd(storePath, _requestFor(task));
+    final added = core.queueAdd(storePath, _requestFor(task));
+    _remember(added);
+    return added;
   }
 
   void ensureTasks(Iterable<DownloadTask> tasks) {
@@ -83,15 +88,37 @@ class RustQueueBackend {
   ///
   /// `ensureTasks` 只负责补齐缺失任务，不能覆盖 native 中较旧的同 ID 快照；
   /// 迁移事务需要显式 upsert，才能把 Flutter 侧较新的设置、状态和进度同步回去。
-  void upsertTasks(Iterable<DownloadTask> tasks) {
+  List<FluxDownCoreTask> upsertTasks(Iterable<DownloadTask> tasks) {
+    final payloads = <Map<String, Object?>>[];
     for (final task in tasks) {
       if (supportsTask(task)) {
-        core.queueUpsert(storePath, _taskPayload(task));
+        final payload = _taskPayload(task);
+        if (_persisted[task.id] == jsonEncode(payload)) continue;
+        payloads.add(payload);
       }
+    }
+    if (payloads.isEmpty) return const [];
+    final saved = core.queueUpsertMany(storePath, payloads);
+    for (final task in saved) {
+      _remember(task);
+    }
+    return saved;
+  }
+
+  void _remember(FluxDownCoreTask task) {
+    final projected = task.toDownloadTask();
+    if (projected != null) {
+      _persisted[task.id] = jsonEncode(_taskPayload(projected));
     }
   }
 
-  List<FluxDownCoreTask> list() => core.queueList(storePath);
+  List<FluxDownCoreTask> list() {
+    final tasks = core.queueList(storePath);
+    for (final task in tasks) {
+      _remember(task);
+    }
+    return tasks;
+  }
 
   FluxDownCoreTask pause(String taskId) => core.queuePause(storePath, taskId);
 
@@ -189,7 +216,7 @@ class RustQueueBackend {
   }) async {
     try {
       while (true) {
-        final tasks = core.queueList(storePath);
+        final tasks = list();
         await onProgress?.call(tasks);
         final status = core.queueRunStatus(runId);
         final state = status['state'] as String? ?? 'failed';
@@ -208,7 +235,7 @@ class RustQueueBackend {
       try {
         core.queueRunForget(runId);
       } on Object {
-        // 运行句柄仍在执行时由 Rust 保留，下一次状态轮询可以继续接管。
+        unawaited(releaseRunWhenFinished(core, runId));
       }
     }
   }
@@ -246,6 +273,7 @@ class RustQueueBackend {
       'speedLimitMbps': task.speedLimitMbps,
       'createdAtMs': task.createdAt.millisecondsSinceEpoch,
       'updatedAtMs': task.updatedAt.millisecondsSinceEpoch,
+      'revision': task.revision,
       'startedAtMs': task.startedAt?.millisecondsSinceEpoch,
       'finishedAtMs': task.finishedAt?.millisecondsSinceEpoch,
       'handoffBackend': task.handoffBackend,

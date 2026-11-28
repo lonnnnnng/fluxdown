@@ -619,6 +619,8 @@ textarea:focus-visible,
 
 .taskRow {
   position: relative;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 78px;
   min-height: 64px;
   overflow: hidden;
   padding: 9px 14px;

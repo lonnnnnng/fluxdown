@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -19,6 +20,7 @@ import 'mobile_sftp.dart';
 import 'mobile_smb.dart';
 import 'mobile_torrent.dart';
 import 'transfer_metrics.dart';
+import 'safe_download_output.dart';
 
 class DownloadCancelled implements Exception {
   const DownloadCancelled();
@@ -48,6 +50,7 @@ class MobileDownloadRunner {
   final Ed2kLauncher _ed2kLauncher;
   late final MobileTorrentRunner _torrentRunner;
   final _cancelled = <String>{};
+  final _httpAborts = <String, Completer<void>>{};
   String? _sftpKnownHosts;
 
   // 作者: long
@@ -61,6 +64,8 @@ class MobileDownloadRunner {
 
   void cancel(String taskId) {
     _cancelled.add(taskId);
+    final abort = _httpAborts[taskId];
+    if (abort != null && !abort.isCompleted) abort.complete();
   }
 
   void discardTorrent(String taskId) {
@@ -142,152 +147,270 @@ class MobileDownloadRunner {
     required FutureOr<void> Function(DownloadTask task) onProgress,
   }) async {
     _cancelled.remove(task.id);
-    final speedLimiter = DownloadSpeedLimiter.fromKbps(speedLimitKbps);
-    final outputDir = Directory(task.outputFolder);
-    await outputDir.create(recursive: true);
-    final outputFile = File(p.join(outputDir.path, task.fileName));
-    final partialBytes = await outputFile.exists()
-        ? await outputFile.length()
-        : 0;
-
-    final sourceUri = _downloadUri(task.source);
-    final client = _clientFor(sourceUri);
+    final limiter = DownloadSpeedLimiter.fromKbps(speedLimitKbps);
+    final output = File(p.join(task.outputFolder, task.fileName));
+    final abort = Completer<void>();
+    _httpAborts[task.id] = abort;
+    final checkpoint = File('${output.path}.http-resume.json');
+    final source = _downloadUri(task.source);
+    final sourceHash = _digestText(task.source);
+    final client = _clientFor(source);
+    SafeDownloadOutput? lease;
+    Map<String, dynamic>? saved;
+    var prefix = 0;
     try {
-      if (partialBytes == 0 && threadCount > 1) {
+      lease = await SafeDownloadOutput.claim(task);
+      final stagingDirectory = lease.directory;
+      final stagedOutput = lease.staging;
+      try {
+        saved =
+            jsonDecode(await checkpoint.readAsString()) as Map<String, dynamic>;
+        final count = saved['bytes'] as int;
+        if (!task.restartPending &&
+            saved['sourceHash'] == sourceHash &&
+            saved['validator'] != null &&
+            count >= 0 &&
+            count <= await output.length() &&
+            saved['sha256'] == await _httpDigest(output, count, task.id)) {
+          prefix = count;
+        }
+      } on DownloadCancelled {
+        rethrow;
+      } on Object {
+        saved = null;
+      }
+      if (prefix == 0 && threadCount > 1) {
         final ranged = await _downloadHttpWithRanges(
           task,
-          sourceUri: sourceUri,
-          outputFile: outputFile,
+          sourceUri: source,
+          outputFile: stagedOutput,
           client: client,
-          speedLimiter: speedLimiter,
+          speedLimiter: limiter,
           threadCount: threadCount,
           onProgress: onProgress,
         );
         if (ranged != null) {
+          await stagedOutput.rename(output.path);
           return ranged;
         }
       }
-
-      final request = http.Request('GET', sourceUri);
-      if (partialBytes > 0) {
-        request.headers['Range'] = 'bytes=$partialBytes-';
+      var request = http.Request('GET', source);
+      if (prefix > 0) {
+        request.headers['Range'] = 'bytes=$prefix-';
+        request.headers['If-Range'] = saved!['validator'] as String;
       }
-
-      final response = await client.send(request);
-      if (partialBytes > 0 && response.statusCode == HttpStatus.ok) {
-        await outputFile.writeAsBytes(const []);
-      } else if (partialBytes > 0 &&
-          response.statusCode == HttpStatus.requestedRangeNotSatisfiable) {
-        final completeBytes =
-            _completeLengthFromContentRange(
-              response.headers[HttpHeaders.contentRangeHeader],
-            ) ??
-            await _remoteContentLength(client, sourceUri);
-        await response.stream.drain<void>();
-        if (completeBytes != null && partialBytes == completeBytes) {
-          return task.copyWith(
-            state: DownloadState.finished,
-            downloadedBytes: partialBytes,
-            totalBytes: completeBytes,
-            currentSpeedBytesPerSecond: 0,
-            clearError: true,
-          );
+      var response = await _sendHttp(task.id, client, request);
+      if (response.statusCode == 416) {
+        // 作者: long。416 不以同长度推断完成；重新获取完整实体，避免旧内容被误报成功。
+        await response.stream.listen((_) {}).cancel();
+        prefix = 0;
+        response = await _sendHttp(
+          task.id,
+          client,
+          http.Request('GET', source),
+        );
+      }
+      final validator = _httpValidator(response.headers);
+      final finalUrlHash = _digestText(
+        (response.request?.url ?? source).toString(),
+      );
+      final append = prefix > 0 && response.statusCode == 206;
+      int? total;
+      if (response.statusCode == 206) {
+        final range = _httpRange(response.headers['content-range']);
+        if (!append ||
+            range == null ||
+            range.$1 != prefix ||
+            range.$2 + 1 != range.$3 ||
+            validator != saved?['validator'] ||
+            finalUrlHash != saved?['finalUrlHash'] ||
+            (saved?['total'] != null && saved!['total'] != range.$3) ||
+            (response.contentLength != null &&
+                response.contentLength != range.$3 - prefix)) {
+          throw const HttpException('续传实体或 Content-Range 与断点不一致');
         }
-        throw HttpException('HTTP ${response.statusCode}', uri: sourceUri);
-      } else if (response.statusCode != HttpStatus.ok &&
-          response.statusCode != HttpStatus.partialContent) {
-        throw HttpException('HTTP ${response.statusCode}', uri: sourceUri);
+        total = range.$3;
+      } else if (response.statusCode == 200) {
+        prefix = 0;
+        total = response.contentLength;
+      } else {
+        throw HttpException('HTTP ${response.statusCode}', uri: source);
       }
-
-      final append =
-          partialBytes > 0 && response.statusCode == HttpStatus.partialContent;
-      final startingBytes = append ? partialBytes : 0;
-      final contentLength = response.contentLength;
-      final totalBytes = contentLength == null
-          ? null
-          : startingBytes + contentLength;
+      // 作者: long。先写独立临时文件再原子替换，避免目标在检查后变为符号链接时改写目录外文件。
+      final file = await stagedOutput.open(mode: FileMode.write);
+      final digest = SHA256Digest();
+      try {
+        if (append) {
+          await for (final chunk in output.openRead(0, prefix)) {
+            if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+            await file.writeFrom(chunk);
+            final bytes = Uint8List.fromList(chunk);
+            digest.update(bytes, 0, bytes.length);
+          }
+        }
+      } catch (_) {
+        await file.close();
+        rethrow;
+      }
+      var downloaded = prefix;
+      final sampler = TransferSpeedSampler(initialBytes: prefix);
       var current = task.copyWith(
         state: DownloadState.running,
-        downloadedBytes: startingBytes,
-        totalBytes: totalBytes,
+        downloadedBytes: prefix,
+        totalBytes: total,
+        clearTotalBytes: total == null,
         clearError: true,
       );
-      await onProgress(current);
-
-      final sink = outputFile.openWrite(
-        mode: append ? FileMode.append : FileMode.write,
-      );
-      var downloaded = startingBytes;
-      var lastEmit = DateTime.now();
-      final speedSampler = TransferSpeedSampler(initialBytes: startingBytes);
-
       try {
-        await for (final chunk in response.stream) {
-          if (_cancelled.contains(task.id)) {
-            throw const DownloadCancelled();
+        await onProgress(current);
+        await for (final chunk in response.stream.timeout(
+          const Duration(seconds: 30),
+          onTimeout: (sink) {
+            if (!abort.isCompleted) abort.complete();
+            sink.addError(TimeoutException('下载等待超时'));
+            sink.close();
+          },
+        )) {
+          if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+          if (total != null && downloaded + chunk.length > total) {
+            throw const HttpException('响应正文超过声明长度');
           }
-
-          await speedLimiter.throttle(
+          await limiter.throttle(
             chunk.length,
             isCancelled: () => _cancelled.contains(task.id),
           );
-          if (_cancelled.contains(task.id)) {
-            throw const DownloadCancelled();
-          }
-
-          sink.add(chunk);
+          if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+          await file.writeFrom(chunk);
+          final bytes = Uint8List.fromList(chunk);
+          digest.update(bytes, 0, bytes.length);
           downloaded += chunk.length;
-          final now = DateTime.now();
-          if (now.difference(lastEmit).inMilliseconds >= 250 ||
-              downloaded == totalBytes) {
-            current = current.copyWith(
-              downloadedBytes: downloaded,
-              totalBytes: totalBytes,
-              currentSpeedBytesPerSecond: speedSampler.sample(downloaded),
-            );
-            await onProgress(current);
-            lastEmit = now;
-          }
+          current = current.copyWith(
+            downloadedBytes: downloaded,
+            currentSpeedBytesPerSecond: sampler.sample(downloaded),
+          );
+          await onProgress(current);
         }
       } finally {
-        await sink.flush();
-        await sink.close();
+        await file.flush();
+        await file.close();
+        await stagedOutput.rename(output.path);
+        // 作者: long。暂停和网络中断也保存可信前缀；异常进程退出没有新检查点时安全完整重下。
+        final temporary = File(p.join(stagingDirectory.path, 'checkpoint'));
+        final hash = Uint8List(32);
+        digest.doFinal(hash, 0);
+        await temporary.writeAsString(
+          jsonEncode({
+            'sourceHash': sourceHash,
+            'finalUrlHash': finalUrlHash,
+            'validator': validator,
+            'total': total,
+            'bytes': downloaded,
+            'sha256': hash
+                .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+                .join(),
+          }),
+          flush: true,
+        );
+        await temporary.rename(checkpoint.path);
       }
-
-      _ensureTransferComplete(task.protocol, downloaded, totalBytes);
-      _cancelled.remove(task.id);
+      _ensureTransferComplete(task.protocol, downloaded, total);
+      _ensureTransferComplete(task.protocol, await output.length(), total);
+      if (await output.length() != downloaded) {
+        throw const HttpException('落盘长度与下载进度不一致');
+      }
       return current.copyWith(
         state: DownloadState.finished,
         downloadedBytes: downloaded,
-        totalBytes: totalBytes,
-        clearTotalBytes: totalBytes == null,
+        currentSpeedBytesPerSecond: 0,
         clearError: true,
       );
+    } on http.RequestAbortedException {
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      rethrow;
     } finally {
-      if (!identical(client, _client)) {
-        client.close();
-      }
+      if (!abort.isCompleted) abort.complete();
+      _httpAborts.remove(task.id);
+      await lease?.close();
+      if (!identical(client, _client)) client.close();
     }
   }
 
-  int? _completeLengthFromContentRange(String? header) {
-    if (header == null) return null;
-    final match = RegExp(r'/(\d+)\s*$').firstMatch(header.trim());
-    return match == null ? null : int.tryParse(match.group(1)!);
+  String? _httpValidator(Map<String, String> headers) {
+    final etag = headers['etag'];
+    if (etag != null && etag.startsWith('"') && etag.endsWith('"')) return etag;
+    final modified = headers['last-modified']?.trim();
+    return modified == null || modified.isEmpty ? null : modified;
   }
 
-  Future<int?> _remoteContentLength(http.Client client, Uri sourceUri) async {
-    final response = await client.send(http.Request('HEAD', sourceUri));
-    try {
-      if (response.statusCode < HttpStatus.ok ||
-          response.statusCode >= HttpStatus.multipleChoices) {
-        return null;
-      }
-      return response.contentLength ??
-          int.tryParse(response.headers[HttpHeaders.contentLengthHeader] ?? '');
-    } finally {
-      await response.stream.drain<void>();
+  (int, int, int)? _httpRange(String? value) {
+    final match = RegExp(r'^bytes (\d+)-(\d+)/(\d+)$').firstMatch(value ?? '');
+    if (match == null) return null;
+    final start = int.parse(match[1]!);
+    final end = int.parse(match[2]!);
+    final total = int.parse(match[3]!);
+    return start <= end && end < total ? (start, end, total) : null;
+  }
+
+  String _digestText(String value) => SHA256Digest()
+      .process(Uint8List.fromList(utf8.encode(value)))
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
+
+  Future<String> _httpDigest(File file, int length, String taskId) async {
+    final digest = SHA256Digest();
+    await for (final chunk in file.openRead(0, length)) {
+      if (_cancelled.contains(taskId)) throw const DownloadCancelled();
+      final bytes = Uint8List.fromList(chunk);
+      digest.update(bytes, 0, bytes.length);
     }
+    final result = Uint8List(32);
+    digest.doFinal(result, 0);
+    return result.map((byte) => byte.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  Future<http.StreamedResponse> _sendHttp(
+    String id,
+    http.Client client,
+    http.Request source,
+  ) async {
+    final abort = _httpAborts[id]!;
+    var uri = source.url;
+    final headers = Map<String, String>.of(source.headers);
+    for (var redirects = 0; redirects <= 10; redirects++) {
+      final request =
+          http.AbortableRequest(source.method, uri, abortTrigger: abort.future)
+            ..followRedirects = false
+            ..headers.addAll(headers);
+      final response = await client
+          .send(request)
+          .timeout(
+            const Duration(seconds: 30),
+            onTimeout: () {
+              if (!abort.isCompleted) abort.complete();
+              throw TimeoutException('连接或响应等待超时');
+            },
+          );
+      if ([301, 302, 303, 307, 308].contains(response.statusCode)) {
+        await response.stream.listen((_) {}).cancel();
+        final location = response.headers['location'];
+        if (location == null) throw const HttpException('重定向缺少地址');
+        final next = uri.resolve(location);
+        if (!['http', 'https'].contains(next.scheme)) {
+          throw const HttpException('重定向协议不支持');
+        }
+        if (next.origin != uri.origin) headers.remove('authorization');
+        uri = next;
+        continue;
+      }
+      return http.StreamedResponse(
+        response.stream,
+        response.statusCode,
+        contentLength: response.contentLength,
+        headers: response.headers,
+        request: request,
+      );
+    }
+    throw const HttpException('重定向次数过多');
   }
 
   Future<DownloadTask?> _downloadHttpWithRanges(
@@ -299,8 +422,12 @@ class MobileDownloadRunner {
     required int threadCount,
     required FutureOr<void> Function(DownloadTask task) onProgress,
   }) async {
-    final headResponse = await client.send(http.Request('HEAD', sourceUri));
-    await headResponse.stream.drain<void>();
+    final headResponse = await _sendHttp(
+      task.id,
+      client,
+      http.Request('HEAD', sourceUri),
+    );
+    await headResponse.stream.listen((_) {}).cancel();
     if (headResponse.statusCode < HttpStatus.ok ||
         headResponse.statusCode >= HttpStatus.multipleChoices) {
       return null;
@@ -314,7 +441,9 @@ class MobileDownloadRunner {
     final acceptRanges =
         headResponse.headers[HttpHeaders.acceptRangesHeader]?.toLowerCase() ??
         '';
-    if (totalBytes == null ||
+    final validator = _httpValidator(headResponse.headers);
+    if (validator == null ||
+        totalBytes == null ||
         totalBytes <= 0 ||
         !acceptRanges.contains('bytes')) {
       return null;
@@ -369,16 +498,27 @@ class MobileDownloadRunner {
 
         var partBytesThisAttempt = 0;
         final request = http.Request('GET', sourceUri)
-          ..headers['Range'] = 'bytes=$start-$end';
+          ..headers['Range'] = 'bytes=$start-$end'
+          ..headers['If-Range'] = validator;
         try {
-          final response = await client.send(request);
+          final response = await _sendHttp(task.id, client, request);
           if (response.statusCode != HttpStatus.partialContent) {
             throw HttpException('HTTP ${response.statusCode}', uri: sourceUri);
+          }
+          if (_httpRange(response.headers['content-range']) !=
+                  (start, end, totalBytes) ||
+              _httpValidator(response.headers) != validator) {
+            throw const HttpException('分片实体或 Content-Range 不一致');
+          }
+          if (response.request?.url != headResponse.request?.url) {
+            throw const HttpException('分片响应来源不一致');
           }
 
           final sink = partFiles[index].openWrite(mode: FileMode.write);
           try {
-            await for (final chunk in response.stream) {
+            await for (final chunk in response.stream.timeout(
+              const Duration(seconds: 30),
+            )) {
               if (rangeFailed || _cancelled.contains(task.id)) {
                 throw const DownloadCancelled();
               }
@@ -433,6 +573,8 @@ class MobileDownloadRunner {
           ).retryable;
           if (!retryable || attempt == maxPartAttempts - 1) {
             rangeFailed = true;
+            final abort = _httpAborts[task.id];
+            if (abort != null && !abort.isCompleted) abort.complete();
             rethrow;
           }
           await _waitForRangeRetry(
@@ -515,14 +657,16 @@ class MobileDownloadRunner {
       Uri.parse(task.source),
       fileName: task.fileName,
     );
-    final outputDir = Directory(task.outputFolder);
-    await outputDir.create(recursive: true);
-    final outputFile = File(p.join(outputDir.path, spec.fileName));
-    final partialBytes = await outputFile.exists()
-        ? await outputFile.length()
-        : 0;
-    final ftp = await MobileFtpClient.connect(spec);
+    final output = await SafeDownloadOutput.claim(task);
+    final outputFile = output.staging;
+    const partialBytes = 0;
+    MobileFtpClient? connected;
     try {
+      final ftp = await MobileFtpClient.connect(
+        spec,
+        isCancelled: () => _cancelled.contains(task.id),
+      );
+      connected = ftp;
       await ftp.login(spec);
       await ftp.binary();
       await ftp.protectDataConnections();
@@ -576,6 +720,8 @@ class MobileDownloadRunner {
       }
       await ftp.completeRetrieve();
       _ensureTransferComplete(task.protocol, downloaded, totalBytes);
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      await output.publish();
       _cancelled.remove(task.id);
       return current.copyWith(
         state: DownloadState.finished,
@@ -584,8 +730,12 @@ class MobileDownloadRunner {
         clearTotalBytes: totalBytes == null,
         clearError: true,
       );
+    } catch (_) {
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      rethrow;
     } finally {
-      await ftp.close();
+      await connected?.close();
+      await output.close();
     }
   }
 
@@ -614,189 +764,192 @@ class MobileDownloadRunner {
     // 只有 MPEG-TS 播放列表适合“保留 TS”；fMP4 已经是 MP4 容器，不能仅因开关状态把扩展名伪装成 .ts。
     final keepTransportStream =
         task.hlsKeepTransportStream && hlsParts.initSegment == null;
-    final outputFile = File(
-      p.join(
-        outputDir.path,
-        _hlsOutputFileName(task.fileName, keepTransportStream),
-      ),
+    final outputName = _hlsOutputFileName(task.fileName, keepTransportStream);
+    final lease = await SafeDownloadOutput.claim(
+      task.copyWith(fileName: outputName),
     );
-    final tempTsFile = File(
-      p.join(
-        outputDir.path,
-        '.${p.basenameWithoutExtension(outputFile.path)}-${task.id}.ts',
-      ),
-    );
-    final segmentDir = Directory('${tempTsFile.path}.segments');
-    final segments = hlsParts.segments;
-    if (segments.isEmpty) {
-      throw const FormatException(
-        'm3u8 playlist has no downloadable segments.',
-      );
-    }
-
-    var current = task.copyWith(
-      state: DownloadState.running,
-      downloadedBytes: 0,
-      totalBytes: null,
-      clearTotalBytes: true,
-      clearError: true,
-    );
-    await onProgress(current);
-
-    if (await outputFile.exists()) {
-      await outputFile.delete();
-    }
-    if (await tempTsFile.exists()) {
-      await tempTsFile.delete();
-    }
-    await segmentDir.create(recursive: true);
-
-    var downloaded = 0;
-    var completedSegments = 0;
-    var lastEmit = DateTime.now();
-    final speedSampler = TransferSpeedSampler();
-    final keyCache = <Uri, Future<Uint8List>>{};
-    final segmentFiles = List.generate(
-      segments.length,
-      (index) => File(
-        p.join(segmentDir.path, '${index.toString().padLeft(6, '0')}.ts'),
-      ),
-    );
-    final workerCount = threadCount.clamp(1, segments.length).toInt();
-    var nextSegmentIndex = 0;
-
-    Future<void> reportProgress({bool force = false}) async {
-      final now = DateTime.now();
-      if (!force &&
-          now.difference(lastEmit).inMilliseconds < 250 &&
-          completedSegments < segments.length) {
-        return;
+    try {
+      final outputFile = lease.staging;
+      final tempTsFile = File(p.join(lease.directory.path, 'transport.ts'));
+      final segmentDir = Directory('${tempTsFile.path}.segments');
+      final segments = hlsParts.segments;
+      if (segments.isEmpty) {
+        throw const FormatException(
+          'm3u8 playlist has no downloadable segments.',
+        );
       }
-      current = current.copyWith(
-        downloadedBytes: downloaded,
+
+      var current = task.copyWith(
+        state: DownloadState.running,
+        downloadedBytes: 0,
         totalBytes: null,
         clearTotalBytes: true,
-        currentSpeedBytesPerSecond: speedSampler.sample(downloaded),
+        clearError: true,
       );
       await onProgress(current);
-      lastEmit = now;
-    }
 
-    Future<void> downloadSegment(int index) async {
-      final segment = segments[index];
-      if (_cancelled.contains(task.id)) {
-        throw const DownloadCancelled();
+      if (await outputFile.exists()) {
+        await outputFile.delete();
       }
-      final cachedFile = segmentFiles[index];
-      final cached = await cachedFile.exists()
-          ? await cachedFile.readAsBytes()
-          : null;
-      if (cached != null && cached.isNotEmpty) {
-        downloaded += cached.length;
-        completedSegments += 1;
-        await reportProgress(force: completedSegments == segments.length);
-        return;
+      if (await tempTsFile.exists()) {
+        await tempTsFile.delete();
       }
-      final bytes = await _readHlsResourceBytes(
-        uri: segment.uri,
-        byteRange: segment.byteRange,
-        speedLimiter: speedLimiter,
-        taskId: task.id,
+      await segmentDir.create(recursive: true);
+
+      var downloaded = 0;
+      var completedSegments = 0;
+      var lastEmit = DateTime.now();
+      final speedSampler = TransferSpeedSampler();
+      final keyCache = <Uri, Future<Uint8List>>{};
+      final segmentFiles = List.generate(
+        segments.length,
+        (index) => File(
+          p.join(segmentDir.path, '${index.toString().padLeft(6, '0')}.ts'),
+        ),
       );
-      if (_cancelled.contains(task.id)) {
-        throw const DownloadCancelled();
-      }
-      final segmentBytes = await _decodeHlsSegment(segment, bytes, keyCache);
-      await cachedFile.writeAsBytes(segmentBytes);
-      downloaded += segmentBytes.length;
-      completedSegments += 1;
-      await reportProgress(force: completedSegments == segments.length);
-    }
+      final workerCount = threadCount
+          .clamp(1, segments.length)
+          .clamp(1, 2)
+          .toInt();
+      var nextSegmentIndex = 0;
 
-    Future<void> worker() async {
-      while (true) {
+      Future<void> reportProgress({bool force = false}) async {
+        final now = DateTime.now();
+        if (!force &&
+            now.difference(lastEmit).inMilliseconds < 250 &&
+            completedSegments < segments.length) {
+          return;
+        }
+        current = current.copyWith(
+          downloadedBytes: downloaded,
+          totalBytes: null,
+          clearTotalBytes: true,
+          currentSpeedBytesPerSecond: speedSampler.sample(downloaded),
+        );
+        await onProgress(current);
+        lastEmit = now;
+      }
+
+      Future<void> downloadSegment(int index) async {
+        final segment = segments[index];
         if (_cancelled.contains(task.id)) {
           throw const DownloadCancelled();
         }
-        final index = nextSegmentIndex;
-        nextSegmentIndex += 1;
-        if (index >= segments.length) {
+        final cachedFile = segmentFiles[index];
+        final cached = await cachedFile.exists()
+            ? await cachedFile.readAsBytes()
+            : null;
+        if (cached != null && cached.isNotEmpty) {
+          downloaded += cached.length;
+          completedSegments += 1;
+          await reportProgress(force: completedSegments == segments.length);
           return;
         }
-        await downloadSegment(index);
-      }
-    }
-
-    int? fragmentedOutputBytes;
-    try {
-      await Future.wait(
-        List.generate(workerCount, (_) => worker()),
-        eagerError: true,
-      );
-      if (_cancelled.contains(task.id)) {
-        throw const DownloadCancelled();
-      }
-
-      if (hlsParts.initSegment == null) {
-        final sink = tempTsFile.openWrite(mode: FileMode.write);
-        try {
-          for (final segmentFile in segmentFiles) {
-            await sink.addStream(segmentFile.openRead());
-          }
-        } finally {
-          await sink.flush();
-          await sink.close();
-        }
-      } else {
-        fragmentedOutputBytes = await _writeFragmentedMp4Output(
-          initSegment: hlsParts.initSegment!,
-          segmentFiles: segmentFiles,
-          outputMp4: outputFile,
+        final bytes = await _readHlsResourceBytes(
+          uri: segment.uri,
+          byteRange: segment.byteRange,
           speedLimiter: speedLimiter,
           taskId: task.id,
-          onInitBytes: (bytes) async {
-            downloaded += bytes;
-            await reportProgress(force: true);
-          },
         );
+        if (_cancelled.contains(task.id)) {
+          throw const DownloadCancelled();
+        }
+        final segmentBytes = await _decodeHlsSegment(segment, bytes, keyCache);
+        await cachedFile.writeAsBytes(segmentBytes);
+        downloaded += segmentBytes.length;
+        completedSegments += 1;
+        await reportProgress(force: completedSegments == segments.length);
       }
-    } catch (_) {
-      if (await tempTsFile.exists()) {
-        await tempTsFile.delete();
-      }
-      rethrow;
-    }
 
-    final outputBytes =
-        fragmentedOutputBytes ??
-        (keepTransportStream
-            ? await tempTsFile
-                  .rename(outputFile.path)
-                  .then((_) => outputFile.length())
-            : await _remuxHlsTransportStream(
-                sourceTs: tempTsFile,
-                outputMp4: outputFile,
-                playlistUri: mediaPlaylistUri,
-              ));
-    try {
-      if (await tempTsFile.exists()) {
-        await tempTsFile.delete();
+      Future<void> worker() async {
+        while (true) {
+          if (_cancelled.contains(task.id)) {
+            throw const DownloadCancelled();
+          }
+          final index = nextSegmentIndex;
+          nextSegmentIndex += 1;
+          if (index >= segments.length) {
+            return;
+          }
+          await downloadSegment(index);
+        }
       }
-    } catch (_) {
-      // Leaving a hidden temporary TS is safer than failing a completed MP4.
-    }
-    if (await segmentDir.exists()) {
-      await segmentDir.delete(recursive: true);
-    }
 
-    _cancelled.remove(task.id);
-    return current.copyWith(
-      state: DownloadState.finished,
-      fileName: p.basename(outputFile.path),
-      downloadedBytes: outputBytes,
-      totalBytes: outputBytes,
-      clearError: true,
-    );
+      int? fragmentedOutputBytes;
+      try {
+        await Future.wait(
+          List.generate(workerCount, (_) => worker()),
+          eagerError: false,
+        );
+        if (_cancelled.contains(task.id)) {
+          throw const DownloadCancelled();
+        }
+
+        if (hlsParts.initSegment == null) {
+          final sink = tempTsFile.openWrite(mode: FileMode.write);
+          try {
+            for (final segmentFile in segmentFiles) {
+              await sink.addStream(segmentFile.openRead());
+            }
+          } finally {
+            await sink.flush();
+            await sink.close();
+          }
+        } else {
+          fragmentedOutputBytes = await _writeFragmentedMp4Output(
+            initSegment: hlsParts.initSegment!,
+            segmentFiles: segmentFiles,
+            outputMp4: outputFile,
+            speedLimiter: speedLimiter,
+            taskId: task.id,
+            onInitBytes: (bytes) async {
+              downloaded += bytes;
+              await reportProgress(force: true);
+            },
+          );
+        }
+      } catch (_) {
+        if (await tempTsFile.exists()) {
+          await tempTsFile.delete();
+        }
+        rethrow;
+      }
+
+      final outputBytes =
+          fragmentedOutputBytes ??
+          (keepTransportStream
+              ? await tempTsFile
+                    .rename(outputFile.path)
+                    .then((_) => outputFile.length())
+              : await _remuxHlsTransportStream(
+                  sourceTs: tempTsFile,
+                  outputMp4: outputFile,
+                  playlistUri: mediaPlaylistUri,
+                ));
+      try {
+        if (await tempTsFile.exists()) {
+          await tempTsFile.delete();
+        }
+      } catch (_) {
+        // Leaving a hidden temporary TS is safer than failing a completed MP4.
+      }
+      if (await segmentDir.exists()) {
+        await segmentDir.delete(recursive: true);
+      }
+
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      await lease.publish();
+      _cancelled.remove(task.id);
+      return current.copyWith(
+        state: DownloadState.finished,
+        fileName: outputName,
+        downloadedBytes: outputBytes,
+        totalBytes: outputBytes,
+        clearError: true,
+      );
+    } finally {
+      await lease.close();
+    }
   }
 
   Future<DownloadTask> downloadSftp(
@@ -812,18 +965,18 @@ class MobileDownloadRunner {
       Uri.parse(task.source),
       fileName: task.fileName,
     );
-    final outputDir = Directory(task.outputFolder);
-    await outputDir.create(recursive: true);
-    final outputFile = File(p.join(outputDir.path, spec.fileName));
-    final partialBytes = await outputFile.exists()
-        ? await outputFile.length()
-        : 0;
-    final sftp = await MobileSftpClient.connect(
-      spec,
-      knownHosts: knownHosts,
-      credential: credential,
-    );
+    final output = await SafeDownloadOutput.claim(task);
+    final outputFile = output.staging;
+    const partialBytes = 0;
+    MobileSftpClient? connected;
     try {
+      final sftp = await MobileSftpClient.connect(
+        spec,
+        knownHosts: knownHosts,
+        credential: credential,
+        isCancelled: () => _cancelled.contains(task.id),
+      );
+      connected = sftp;
       final totalBytes = await sftp.size(spec.remotePath);
       var current = task.copyWith(
         state: DownloadState.running,
@@ -865,6 +1018,8 @@ class MobileDownloadRunner {
       }
 
       _ensureTransferComplete(task.protocol, downloaded, totalBytes);
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      await output.publish();
       _cancelled.remove(task.id);
       return current.copyWith(
         state: DownloadState.finished,
@@ -873,8 +1028,12 @@ class MobileDownloadRunner {
         clearTotalBytes: totalBytes == null,
         clearError: true,
       );
+    } catch (_) {
+      if (_cancelled.contains(task.id)) throw const DownloadCancelled();
+      rethrow;
     } finally {
-      await sftp.close();
+      await connected?.close();
+      await output.close();
     }
   }
 
@@ -923,11 +1082,26 @@ class MobileDownloadRunner {
   }
 
   Future<String> _readText(Uri uri) async {
-    final response = await _client.get(uri);
+    return utf8.decode(await _readSmallResponse(uri, 8 * 1024 * 1024));
+  }
+
+  Future<Uint8List> _readSmallResponse(Uri uri, int maximum) async {
+    final response = await _client
+        .send(http.Request('GET', uri))
+        .timeout(const Duration(seconds: 30));
     if (response.statusCode != HttpStatus.ok) {
       throw HttpException('HTTP ${response.statusCode}', uri: uri);
     }
-    return response.body;
+    final bytes = BytesBuilder(copy: false);
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 30),
+    )) {
+      if (bytes.length + chunk.length > maximum) {
+        throw const FormatException('HLS 元数据超过安全大小限制');
+      }
+      bytes.add(chunk);
+    }
+    return bytes.takeBytes();
   }
 
   Future<Uint8List> _readResponseBytes(
@@ -936,7 +1110,9 @@ class MobileDownloadRunner {
     required String taskId,
   }) async {
     final builder = BytesBuilder(copy: false);
-    await for (final chunk in response.stream) {
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 30),
+    )) {
       if (_cancelled.contains(taskId)) {
         throw const DownloadCancelled();
       }
@@ -946,6 +1122,9 @@ class MobileDownloadRunner {
       );
       if (_cancelled.contains(taskId)) {
         throw const DownloadCancelled();
+      }
+      if (builder.length + chunk.length > 32 * 1024 * 1024) {
+        throw const FormatException('HLS 资源超过内存安全上限');
       }
       builder.add(chunk);
     }
@@ -960,6 +1139,14 @@ class MobileDownloadRunner {
     final lines = _playlistLines(playlistText);
     final variants = <Uri>[];
     for (var index = 0; index < lines.length; index += 1) {
+      if (lines[index].startsWith('#EXT-X-MEDIA:')) {
+        final attrs = _parseHlsAttributes(
+          lines[index].substring('#EXT-X-MEDIA:'.length),
+        );
+        if (attrs['TYPE'] == 'AUDIO' && attrs.containsKey('URI')) {
+          throw const FormatException('当前回退引擎不支持外置 HLS 音轨');
+        }
+      }
       if (lines[index].startsWith('#EXT-X-STREAM-INF')) {
         for (var next = index + 1; next < lines.length; next += 1) {
           if (!lines[next].startsWith('#')) {
@@ -999,6 +1186,10 @@ class MobileDownloadRunner {
       } else if (line.startsWith('#EXT-X-KEY:')) {
         currentKey = _parseHlsKey(playlistUri, line);
       } else if (line.startsWith('#EXT-X-MAP:')) {
+        // 作者: long。回退引擎尚未处理加密 MAP 和多 MAP，明确拒绝以免把密文或缺段视频标为完成。
+        if (currentKey != null || initSegment != null) {
+          throw const FormatException('此 HLS 初始化段需要 Rust 引擎处理');
+        }
         final attrs = _parseHlsAttributes(line.substring('#EXT-X-MAP:'.length));
         final uri = attrs['URI'];
         if (uri == null || uri.isEmpty) {
@@ -1095,7 +1286,9 @@ class MobileDownloadRunner {
       request.headers[HttpHeaders.rangeHeader] =
           'bytes=${byteRange.offset}-${byteRange.endInclusive}';
     }
-    final response = await _client.send(request);
+    final response = await _client
+        .send(request)
+        .timeout(const Duration(seconds: 30));
     final validStatus = byteRange == null
         ? response.statusCode == HttpStatus.ok
         : response.statusCode == HttpStatus.partialContent ||
@@ -1103,34 +1296,53 @@ class MobileDownloadRunner {
     if (!validStatus) {
       throw HttpException('HTTP ${response.statusCode}', uri: uri);
     }
-    final bytes = await _readResponseBytes(
-      response,
-      speedLimiter: speedLimiter,
-      taskId: taskId,
-    );
     if (byteRange == null) {
-      return bytes;
-    }
-
-    if (response.statusCode == HttpStatus.partialContent) {
-      if (bytes.length != byteRange.length) {
-        throw FormatException(
-          'HLS byte range expected ${byteRange.length} bytes, got ${bytes.length}.',
-        );
-      }
-      return bytes;
-    }
-
-    final end = byteRange.offset + byteRange.length;
-    if (bytes.length < end) {
-      throw FormatException(
-        'HLS byte range ${byteRange.offset}-${byteRange.endInclusive} exceeds resource size ${bytes.length}.',
+      return _readResponseBytes(
+        response,
+        speedLimiter: speedLimiter,
+        taskId: taskId,
       );
     }
 
-    // 作者: long
-    // 有些实验室 HTTP 服务会忽略 Range 并返回 200，全量响应时在本地裁剪，保证 BYTERANGE 播放列表仍按规范输出选中的片段。
-    return Uint8List.sublistView(bytes, byteRange.offset, end);
+    if (response.statusCode == HttpStatus.partialContent) {
+      final match = RegExp(
+        r'^bytes (\d+)-(\d+)/(\d+|\*)$',
+      ).firstMatch(response.headers['content-range'] ?? '');
+      if (match == null ||
+          int.parse(match[1]!) != byteRange.offset ||
+          int.parse(match[2]!) != byteRange.endInclusive) {
+        throw const FormatException('HLS 响应范围与请求不一致');
+      }
+    }
+    if (byteRange.length > 32 * 1024 * 1024) {
+      throw const FormatException('HLS 分片超过内存安全上限');
+    }
+    final bytes = BytesBuilder(copy: false);
+    var skip = response.statusCode == 200 ? byteRange.offset : 0;
+    // 作者: long。源站忽略 Range 时逐块丢弃前缀，只保存目标区间，不能缓冲整个媒体对象。
+    await for (final chunk in response.stream.timeout(
+      const Duration(seconds: 30),
+    )) {
+      if (_cancelled.contains(taskId)) throw const DownloadCancelled();
+      await speedLimiter.throttle(
+        chunk.length,
+        isCancelled: () => _cancelled.contains(taskId),
+      );
+      final discarded = skip.clamp(0, chunk.length);
+      skip -= discarded;
+      final keep = response.statusCode == 200
+          ? (chunk.length - discarded).clamp(0, byteRange.length - bytes.length)
+          : chunk.length;
+      if (bytes.length + keep > byteRange.length) {
+        throw const FormatException('HLS 响应超过请求范围');
+      }
+      bytes.add(chunk.sublist(discarded, discarded + keep));
+      if (response.statusCode == 200 && bytes.length == byteRange.length) break;
+    }
+    if (skip != 0 || bytes.length != byteRange.length) {
+      throw const FormatException('HLS 响应未达到请求范围');
+    }
+    return bytes.takeBytes();
   }
 
   Future<int> _remuxHlsTransportStream({
@@ -1315,11 +1527,7 @@ class MobileDownloadRunner {
     Map<Uri, Future<Uint8List>> keyCache,
   ) {
     return keyCache.putIfAbsent(uri, () async {
-      final response = await _client.get(uri);
-      if (response.statusCode != HttpStatus.ok) {
-        throw HttpException('HTTP ${response.statusCode}', uri: uri);
-      }
-      final bytes = Uint8List.fromList(response.bodyBytes);
+      final bytes = await _readSmallResponse(uri, 16);
       if (bytes.length != 16) {
         throw FormatException(
           'AES-128 HLS key must be 16 bytes, got ${bytes.length}.',

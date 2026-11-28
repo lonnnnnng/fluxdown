@@ -2,6 +2,237 @@ use super::*;
 use crate::{DownloadState, QueueRunner, QueueRunnerOptions, TaskStore};
 use tokio::net::TcpListener;
 
+#[tokio::test]
+async fn unowned_outputs_and_symlinks_are_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("file.bin");
+    fs::write(&path, b"KEEP").await.unwrap();
+    let request = DownloadRequest::new("http://127.0.0.1:1/file.bin", dir.path());
+    assert!(matches!(
+        claim_output_paths(&request, false).await,
+        Err(DownloadError::OutputConflict(_))
+    ));
+    assert_eq!(fs::read(&path).await.unwrap(), b"KEEP");
+    assert!(claim_output_paths(&request, true).await.is_err());
+    let hls = DownloadRequest::new("http://127.0.0.1:1/movie.m3u8", dir.path());
+    let cache = dir.path().join(".movie.hls-parts");
+    fs::create_dir(&cache).await.unwrap();
+    fs::write(cache.join("unrelated"), b"KEEP").await.unwrap();
+    assert!(claim_output_paths(&hls, true).await.is_err());
+    assert_eq!(fs::read(cache.join("unrelated")).await.unwrap(), b"KEEP");
+    #[cfg(unix)]
+    {
+        fs::remove_file(&path).await.unwrap();
+        let outside = dir.path().join("outside.bin");
+        fs::write(&outside, b"KEEP").await.unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+        assert!(claim_output_paths(&request, true).await.is_err());
+        assert!(crate::safe_output::open(&path, true, true).is_err());
+        assert_eq!(fs::read(&outside).await.unwrap(), b"KEEP");
+    }
+}
+
+#[tokio::test]
+async fn hls_ranges_reject_wrong_offsets_and_stream_200_fallback() {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(CONTENT_RANGE, "bytes 4-7/*".parse().unwrap());
+    assert_eq!(content_range(&headers).unwrap(), (4, 7, None));
+    assert!(http_content_range(&headers).is_err());
+    let (base, server) = serve(|request| {
+        if request.starts_with("GET /wrong") {
+            response(
+                "206 Partial Content",
+                "Content-Range: bytes 0-3/8\r\n",
+                "BAD!",
+            )
+        } else {
+            response("200 OK", "", "skipGOODtail")
+        }
+    })
+    .await;
+    let engine = DownloadEngine::new();
+    let range = Some(HlsByteRange {
+        offset: 4,
+        length: 4,
+    });
+    assert!(
+        engine
+            .fetch_hls_segment_bytes(
+                Url::parse(&format!("{base}/wrong")).unwrap(),
+                range,
+                DownloadSpeedLimiter::new(None),
+                None
+            )
+            .await
+            .is_err()
+    );
+    let bytes = engine
+        .fetch_hls_segment_bytes(
+            Url::parse(&format!("{base}/full")).unwrap(),
+            range,
+            DownloadSpeedLimiter::new(None),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"GOOD");
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_aes_map_uses_explicit_iv_and_decrypts_before_publication() {
+    use aes::cipher::BlockEncryptMut;
+    let key = [7_u8; 16];
+    let iv = [3_u8; 16];
+    let init = b"plain initialization bytes";
+    let segment = b"plain media bytes";
+    let encrypted_init = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &iv.into())
+        .encrypt_padded_vec_mut::<Pkcs7>(init);
+    let encrypted_segment = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &iv.into())
+        .encrypt_padded_vec_mut::<Pkcs7>(segment);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source = format!("http://{}/encrypted.m3u8", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 2048];
+            let length = socket.read(&mut request).await.unwrap();
+            let request = String::from_utf8_lossy(&request[..length]);
+            let body = if request.starts_with("GET /key ") {
+                key.to_vec()
+            } else if request.starts_with("GET /init ") {
+                encrypted_init.clone()
+            } else if request.starts_with("GET /segment ") {
+                encrypted_segment.clone()
+            } else {
+                b"#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV=0x03030303030303030303030303030303\n#EXT-X-MAP:URI=\"init\"\n#EXTINF:1,\nsegment\n#EXT-X-ENDLIST\n".to_vec()
+            };
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            let _ = socket.write_all(&body).await;
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let result = DownloadEngine::new()
+        .download(DownloadRequest::new(source, dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(result.output_path).await.unwrap(),
+        [init.as_slice(), segment.as_slice()].concat()
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_external_audio_is_rejected_before_silent_output() {
+    let (base, server) = serve(|_| response("200 OK", "", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"main\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"audio\"\nvideo.m3u8\n")).await;
+    let directory = tempfile::tempdir().unwrap();
+    let result = DownloadEngine::new()
+        .download(DownloadRequest::new(
+            format!("{base}/master.m3u8"),
+            directory.path(),
+        ))
+        .await;
+    assert!(matches!(result, Err(DownloadError::UnsupportedHlsAudio)));
+    assert!(!directory.path().join("master.mp4").exists());
+    server.abort();
+}
+
+#[tokio::test]
+async fn ftp_banner_and_sftp_handshake_can_be_paused() {
+    for protocol in ["ftp", "sftp"] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let source = format!(
+            "{protocol}://user:password@127.0.0.1:{}/file.bin",
+            listener.local_addr().unwrap().port()
+        );
+        let (ready, connected) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (_socket, _) = listener.accept().await.unwrap();
+            let _ = ready.send(());
+            std::future::pending::<()>().await;
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = CancelToken::default();
+        let engine = DownloadEngine::new();
+        let run = tokio::spawn({
+            let cancel = cancel.clone();
+            let request = DownloadRequest::new(source, dir.path());
+            async move {
+                engine
+                    .download_with_control(request, None, Some(cancel))
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(3), connected)
+            .await
+            .expect("test server must accept the connection")
+            .unwrap();
+        cancel.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(result, Err(DownloadError::Paused)),
+            "{protocol}: {result:?}"
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn protocol_checkpoint_rejects_remote_changes_and_tampered_prefixes() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file.bin");
+    fs::write(&file, b"NEtail").await.unwrap();
+    let validator = Some(HttpValidator {
+        kind: "ftp-mtime".into(),
+        value: "1".into(),
+    });
+    let mut hasher = Sha256::new();
+    hasher.update(b"NE");
+    save_protocol_checkpoint(&file, "source", validator.clone(), Some(4), 2, &hasher).unwrap();
+    assert_eq!(
+        trusted_protocol_prefix(&file, "source", &validator, Some(4), &None)
+            .await
+            .unwrap()
+            .0,
+        2
+    );
+    assert_eq!(
+        trusted_protocol_prefix(&file, "changed", &validator, Some(4), &None)
+            .await
+            .unwrap()
+            .0,
+        0
+    );
+    assert_eq!(
+        trusted_protocol_prefix(&file, "source", &None, Some(4), &None)
+            .await
+            .unwrap()
+            .0,
+        0
+    );
+    fs::write(&file, b"OLtail").await.unwrap();
+    assert_eq!(
+        trusted_protocol_prefix(&file, "source", &validator, Some(4), &None)
+            .await
+            .unwrap()
+            .0,
+        0
+    );
+}
+
 async fn serve(
     handler: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
@@ -31,6 +262,12 @@ fn response(status: &str, headers: &str, body: &str) -> String {
 }
 
 async fn seed(dir: &Path, source: &str, bytes: &[u8]) {
+    fs::write(
+        dir.join(".file.bin.fluxdown-owner"),
+        sha256_bytes(format!("direct\n{source}").as_bytes()),
+    )
+    .await
+    .unwrap();
     fs::write(dir.join("file.bin"), bytes).await.unwrap();
     let saved = HttpCheckpoint {
         source_hash: sha256_bytes(source.as_bytes()),
@@ -102,6 +339,12 @@ async fn resume_accepts_only_matching_entity_range_and_local_digest() {
             b"NE",
         )
         .await;
+        fs::write(
+            dir.path().join(".file.bin.fluxdown-owner"),
+            sha256_bytes(format!("direct\n{source}").as_bytes()),
+        )
+        .await
+        .unwrap();
         if case == "tampered" {
             fs::write(dir.path().join("file.bin"), b"OL").await.unwrap();
         }
@@ -396,6 +639,7 @@ async fn redownload_waits_for_capacity_then_clears_old_content() {
         .enqueue(DownloadRequest::new(format!("{base}/file.bin"), dir.path()))
         .await
         .unwrap();
+    drop(claim_output_paths(&done.request(), false).await.unwrap());
     store
         .set_state(&done.id, DownloadState::Finished)
         .await

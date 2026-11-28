@@ -430,15 +430,13 @@ class DownloadController {
       if (pending != null && latest != null && latest.canRun) {
         // 作者: long
         // 用户暂停后马上点继续时，上一轮下载 Future 可能还没释放 active 标记；这里在旧任务真正收尾后补启动，避免“点了继续但没反应”。
-        unawaited(
-          start(
-            id,
-            concurrency: pending.concurrency,
-            maxRetries: pending.maxRetries,
-            speedLimitKbps: pending.speedLimitKbps,
-            threadCount: pending.threadCount,
-            onTorrentMetadata: pending.onTorrentMetadata,
-          ),
+        await start(
+          id,
+          concurrency: pending.concurrency,
+          maxRetries: pending.maxRetries,
+          speedLimitKbps: pending.speedLimitKbps,
+          threadCount: pending.threadCount,
+          onTorrentMetadata: pending.onTorrentMetadata,
         );
       }
     }
@@ -497,48 +495,7 @@ class DownloadController {
       return;
     }
 
-    // 作者: long。Dart 回退也必须等上一轮下载释放后再删除旧文件，不能由 UI 在发布 queued 后异步删除正在重下的产物。
-    if (task.restartPending) {
-      try {
-        final paths = {p.join(task.outputFolder, task.fileName)};
-        if (task.protocol == 'm3u8') {
-          paths.add(p.setExtension(paths.first, '.mp4'));
-          paths.add(p.setExtension(paths.first, '.ts'));
-          final temporary = p.join(
-            task.outputFolder,
-            '.${p.basenameWithoutExtension(task.fileName)}-${task.id}.ts',
-          );
-          paths.add(temporary);
-          final cache = Directory('$temporary.segments');
-          if (await cache.exists()) await cache.delete(recursive: true);
-        }
-        for (final path in paths) {
-          final file = File(path);
-          if (await file.exists()) await file.delete();
-        }
-        if (!stillActive()) return;
-        _replace(id, (current) => current.copyWith(restartPending: false));
-        await _save();
-      } on Object {
-        if (!stillActive()) return;
-        _replace(
-          id,
-          (current) => current.copyWith(
-            state: DownloadState.failed,
-            restartPending: true,
-            error: '无法清理旧下载文件，请检查保存目录权限后重试。',
-            currentSpeedBytesPerSecond: 0,
-          ),
-        );
-        try {
-          await _save();
-        } on Object {
-          /* 作者: long。磁盘仍不可写时保留内存失败状态，其他队列任务继续运行。 */
-        }
-        _emit();
-        return;
-      }
-    }
+    // 作者: long。重下意图传给下载器，不能在取得输出归属锁之前删除同名文件或缓存。
 
     final totalAttempts = maxRetries.clamp(0, 10).toInt() + 1;
     final effectiveThreadCount = threadCount.clamp(1, 32).toInt();
@@ -583,6 +540,8 @@ class DownloadController {
               return progress.copyWith(
                 source: current.source,
                 credentialRef: current.credentialRef,
+                revision: current.revision,
+                updatedAt: current.copyWith().updatedAt,
               );
             });
             await _save();
@@ -599,6 +558,9 @@ class DownloadController {
         }
         var completed = finished.copyWith(
           source: task.source,
+          restartPending: false,
+          revision: latestAfterDownload.revision,
+          updatedAt: latestAfterDownload.copyWith().updatedAt,
           finishedAt: finished.state == DownloadState.finished
               ? DateTime.now().toUtc()
               : null,
@@ -628,8 +590,17 @@ class DownloadController {
           }
         }
         // 作者: long。校验跨越异步读取，暂停/重置后的旧结果必须按执行代次丢弃，不能覆盖用户的新状态。
-        if (!stillActive()) return;
-        _replace(id, (_) => completed);
+        if (!stillActive() ||
+            _maybeTaskById(id)?.state == DownloadState.paused) {
+          return;
+        }
+        _replace(
+          id,
+          (current) => completed.copyWith(
+            revision: current.revision,
+            updatedAt: current.copyWith().updatedAt,
+          ),
+        );
         await _save();
         _emit();
         return;
@@ -790,7 +761,7 @@ class DownloadController {
           if (!stillActive()) return;
           _applyRustTasks(nativeTasks);
           await _finalizePendingHls(nativeTasks, waitForCompletion: false);
-          await _save();
+          // 作者: long。原生进度已经持久化，轮询只读；重复回写会阻塞界面并覆盖并发状态。
           _emit();
         },
       );
@@ -990,7 +961,6 @@ class DownloadController {
         onProgress: (nativeTasks) async {
           _applyRustTasks(nativeTasks);
           await _finalizePendingHls(nativeTasks, waitForCompletion: false);
-          await _save();
           _emit();
         },
       );
@@ -1107,15 +1077,13 @@ class DownloadController {
         _activeTaskIds.remove(id);
         final pending = _pendingStarts.remove(id);
         if (pending != null && _maybeTaskById(id)?.canRun == true) {
-          unawaited(
-            start(
-              id,
-              concurrency: pending.concurrency,
-              maxRetries: pending.maxRetries,
-              speedLimitKbps: pending.speedLimitKbps,
-              threadCount: pending.threadCount,
-              onTorrentMetadata: pending.onTorrentMetadata,
-            ),
+          await start(
+            id,
+            concurrency: pending.concurrency,
+            maxRetries: pending.maxRetries,
+            speedLimitKbps: pending.speedLimitKbps,
+            threadCount: pending.threadCount,
+            onTorrentMetadata: pending.onTorrentMetadata,
           );
         }
       }
@@ -1146,7 +1114,15 @@ class DownloadController {
         verify: _verifyExpectedSha256,
         stillActive: stillActive,
       );
-      if (stillActive()) _replace(id, (_) => completed);
+      if (stillActive()) {
+        _replace(
+          id,
+          (current) => completed.copyWith(
+            revision: current.revision,
+            updatedAt: current.copyWith().updatedAt,
+          ),
+        );
+      }
     } on DownloadCancelled {
       // 作者: long
       // 暂停/删除/重置已经保存了用户状态；原生回调迟到时只丢弃临时文件，不覆盖新状态。
@@ -1228,6 +1204,9 @@ class DownloadController {
   }) {
     if (local.state == DownloadState.handedOff) {
       return false;
+    }
+    if (native.revision != local.revision) {
+      return native.revision > local.revision;
     }
     if (localWasInterrupted && native.state == DownloadState.finished) {
       return true;
@@ -1368,7 +1347,15 @@ class DownloadController {
     // 作者: long
     // Rust queue.json 是 native 任务的 canonical 存储；每次投影只 upsert 当前支持的
     // 任务，并将删除 tombstone 写入 Rust，防止迟到进度回调重新生成已删除任务。
-    backend.upsertTasks(snapshot.where(backend.supportsTask));
+    final persisted = backend.upsertTasks(snapshot.where(backend.supportsTask));
+    for (final native in persisted) {
+      final index = _tasks.indexWhere((task) => task.id == native.id);
+      final projected = native.toDownloadTask();
+      if (index >= 0 && projected != null) {
+        // 作者: long。CAS 拒绝时返回的是 canonical 当前值，必须一并接受状态和进度，不能只拿新版本去覆盖它。
+        _tasks[index] = projected;
+      }
+    }
     for (final id in _deletedTaskIds.keys) {
       try {
         backend.remove(id);

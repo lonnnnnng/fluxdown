@@ -1418,7 +1418,7 @@ test-private-key
     expect(spec.signing, isTrue);
   });
 
-  test('downloads HTTP files and resumes partial files with Range', () async {
+  test('downloads HTTP files and protects unowned partial files', () async {
     final payload = List<int>.generate(4096, (index) => index % 251);
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_test_',
@@ -1471,17 +1471,15 @@ test-private-key
         p.join(tempDir.path, 'resume.bin'),
       ).writeAsBytes(payload.take(128).toList());
 
-      final resumed = await runner.downloadHttp(
-        resumedTask,
-        onProgress: (_) {},
+      await expectLater(
+        runner.downloadHttp(resumedTask, onProgress: (_) {}),
+        throwsA(isA<FileSystemException>()),
       );
-      expect(resumed.state, DownloadState.finished);
-      expect(resumed.downloadedBytes, payload.length);
       expect(
         await File(p.join(tempDir.path, 'resume.bin')).readAsBytes(),
-        payload,
+        payload.take(128).toList(),
       );
-      expect(sawRange, isTrue);
+      expect(sawRange, isFalse);
     } finally {
       await server.close(force: true);
       await serverDone.cancel();
@@ -1497,6 +1495,7 @@ test-private-key
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     final ranges = <String>[];
     final serverDone = server.listen((request) async {
+      request.response.headers.set(HttpHeaders.etagHeader, '"fixture-v1"');
       request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       if (request.method == 'HEAD') {
         request.response
@@ -1637,6 +1636,7 @@ test-private-key
     var shortResponseSent = false;
     var rangeRequestCount = 0;
     final serverDone = server.listen((request) async {
+      request.response.headers.set(HttpHeaders.etagHeader, '"fixture-v1"');
       request.response.headers.set(HttpHeaders.acceptRangesHeader, 'bytes');
       if (request.method == 'HEAD') {
         request.response
@@ -2447,7 +2447,7 @@ seg-2.ts
     }
   });
 
-  test('downloads FTP files and resumes partial files with REST', () async {
+  test('downloads FTP files without trusting unowned partial files', () async {
     final payload = utf8Bytes('ftp-payload-data');
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_ftp_test_',
@@ -2480,13 +2480,14 @@ seg-2.ts
         p.join(tempDir.path, 'resume.bin'),
       ).writeAsBytes(payload.take(3).toList());
 
-      final resumed = await runner.download(resumedTask, onProgress: (_) {});
-      expect(resumed.state, DownloadState.finished);
-      expect(resumed.downloadedBytes, payload.length);
-      expect(ftpServer.restOffsets, contains(3));
+      await expectLater(
+        runner.download(resumedTask, onProgress: (_) {}),
+        throwsA(isA<FileSystemException>()),
+      );
+      expect(ftpServer.restOffsets, isEmpty);
       expect(
         await File(p.join(tempDir.path, 'resume.bin')).readAsBytes(),
-        payload,
+        payload.take(3).toList(),
       );
     } finally {
       await ftpServer.close();
@@ -2516,7 +2517,7 @@ seg-2.ts
               .having((error) => error.actualBytes, 'actualBytes', 4),
         ),
       );
-      expect(await File(p.join(tempDir.path, 'file.bin')).length(), 4);
+      expect(await File(p.join(tempDir.path, 'file.bin')).exists(), isFalse);
     } finally {
       await ftpServer.close();
       await tempDir.delete(recursive: true);

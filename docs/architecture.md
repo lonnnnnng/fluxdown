@@ -71,6 +71,7 @@ flowchart TD
 - 来源：`source`、`protocol`、`support`。
 - 状态：桌面 Rust core 使用 `queued`、`running`、`finished`、`failed`、`paused`；移动端额外使用 `handedOff` 表示 ed2k 已交给外部兼容 App，不能把外部 App 的传输结果当作 FluxDown 内建下载完成。
 - 输出：`output_dir`、`file_name`。
+- 一致性：`revision` 单调版本；`completed_output_path` 保存核心确认的相对产物路径。
 - 校验：`expected_sha256`。
 - 每任务选项：`torrent_file_indices`、`speed_limit_mbps`（历史字段名，界面单位 MB/s，实际按 1024² 字节/秒换算）、`hls_variant_index`、`hls_keep_transport_stream`。
 - 进度：`total_bytes`、`downloaded_bytes`。
@@ -88,6 +89,7 @@ flowchart TD
 - Windows 默认路径：优先使用 `%APPDATA%/FluxDown/queue.json`，再退回用户目录下的 `AppData/Roaming/FluxDown/queue.json`。
 - Linux / 其他 Unix 默认路径：`$XDG_DATA_HOME/fluxdown/queue.json`，未设置时使用 `~/.local/share/fluxdown/queue.json`，再退回当前目录。
 - 写入方式：先写临时文件，再原子替换目标文件。
+- 新增重复 ID 或读取包含重复 ID 的队列时明确报错。快照 upsert 使用版本与时间双重检查，批量接口一次完成锁内读改写；暂停/继续和路径迁移也在同一锁内检查并变更。
 - 进程内互斥与跨进程文件锁：`queue.json.lock` 保护完整的读改写，避免多个 CLI 的进度、新建、暂停和删除覆盖彼此；旁路锁文件长期保留，文件句柄关闭时释放系统锁，不随队列原子替换而失效。系统锁通过阻塞线程池获取。
 - CLI 可通过 `--store /path/to/queue.json` 覆盖默认路径。
 
@@ -116,6 +118,10 @@ flowchart TD
 - HTTP 续传：旁挂检查点绑定原始来源、最终响应地址、ETag/Last-Modified、已登记长度及本地前缀 SHA-256；只有身份与范围一致才追加。416 还必须确认同一实体及完整长度，不能仅凭大小宣称成功。检查点按秒保存，异常退出后的未登记尾部会截去；无可信检查点的旧文件重新下载。并行 Range 缺少实体标识时使用单连接。
 - 输出保护：输出目录内的 `.fluxdown-owner` 旁挂文件同时承担系统锁与任务所有者记录，不同任务不能并发或串行覆盖同一已有产物；冲突时要求修改文件名/目录。Torrent 在临时目录获取 metadata，按引擎实际多文件根目录保护产物后再启动下载。HTTP 连接超时 15 秒、无数据等待 30 秒，请求头与响应体等待均可暂停。
 - HLS 的相对 URI 以每级重定向后的响应 URL 解析，输出文件名仍取用户输入/原始链接。多次切换初始化段的播放列表明确拒绝，尚不支持该类容器拼接，不再静默忽略后续 MAP。
+- AES-128 MAP 取声明时生效的密钥，要求显式 IV，解密后再合并；关联外置音轨暂不支持，明确拒绝，不能生成无声成品后标成功。HLS 206 核对范围起止和正文长度；200 忽略 Range 时流式丢弃前缀，只缓冲目标区间。
+- HLS 单分片上限 32 MiB，Rust 多任务共用 128 MiB 分片载荷预算（包括密文/解密副本预留）；播放列表/远程种子正文上限 8 MiB，AES 密钥固定 16 字节。这是载荷预算，不是进程总内存上限。
+- 无归属同名文件、目标符号链接、硬链接和未归属 HLS 缓存受到保护，重新下载也不能接管无归属文件。安全打开逻辑拆入 `safe_output.rs`，MAP 密钥时序拆入 `hls_integrity.rs`。
+- FTP/FTPS/SFTP 续传保存来源摘要、修改时间、总量及本地可信前缀 SHA-256；校验不符完整重下。FTP 网络阶段可取消且有 30 秒等待上限；SFTP DNS/连接可取消，阻塞 SSH 由关闭真实 socket 唤醒。最终哈希也响应取消，串行 HTTP 复用传输摘要。
 - Torrent/Magnet：选中文件进度依据引擎 metadata 计算，初始化校验量不作为已下载量或无 Peer 超时；远程种子读取与加入 session 共用 90 秒 metadata 期限，取消时停止 session。Tracker 成功后的刷新间隔为 30 秒，失败退避由 librqbit 管理。
 - Torrent 引擎保留活动会话，供详情接口读取分文件字节数、tracker、peer 和会话速率；静态 metadata 只有文件清单与大小，不代表已下载进度。
 
@@ -165,6 +171,8 @@ Tauri commands 包括：
 
 前端从队列获取活动任务状态，在运行或排队中轮询 Torrent 会话详情。详情关闭或切换任务后丢弃迟到响应；静态详情的未知进度显示为未知，不从总任务状态推断每个文件已完成。分文件进度 UI 修复纳入 `1.0.16`，见 [验证记录](bugfix-verification-20260908.md)。
 
+列表查询保持一个在途请求，操作代次阻止旧结果回滚，隐藏窗口时降为五秒刷新并保留完成通知；离屏行使用浏览器 `content-visibility` 跳过布局绘制。当前仍保留全量任务数据与 DOM，不声称已经实现差量查询或完整虚拟列表。更新下载支持取消和超时，重新从固定 GitHub 仓库获取资产元数据，核对 URL、名称、大小和 SHA-256 后才交给安装器；失败或取消释放独立临时目录。
+
 桌面壳还承担托盘、关窗驻留、单实例、系统通知、剪贴板监听和窗口尺寸持久化；更新检查/安装包下载经 Tauri 后端执行。这些是桌面平台能力，不是 Flutter 已同步的功能。
 
 ## 移动端
@@ -177,6 +185,7 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 - `task_store.dart`：App documents 目录下的 `fluxdown/queue.json`，native 可用时保存移动例外任务及 tombstone；Rust canonical `rust-queue.json` 通过 `deleted_task_ids` 保存删除 tombstone。两侧原子写入都使用长期保留的旁路锁，旧双队列迁移在同级 `.queue-migration/` 写入可恢复快照和事务 marker。
 - `download_controller.dart`：添加、删除、暂停、启动和有界并发队列运行。
 - `mobile_downloader.dart`：移动端协议分发。
+- `safe_download_output.dart`：Dart HTTP/FTP/SFTP/HLS 输出归属与独立暂存；`connection_guard.dart` 关闭真实连接并处理迟到连接；`download_run_tracker.dart` 统一手动/队列下载的前台服务生命周期。
 - `mobile_ftp.dart`、`mobile_sftp.dart`、`mobile_smb.dart`、`mobile_torrent.dart`、`mobile_ed2k.dart`：协议适配。
 
 移动端与桌面端的主要差异：
@@ -191,6 +200,8 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 FFI 保留同步 `queueRun` 兼容旧测试，同时提供非阻塞单任务/队列运行、状态轮询、暂停、继续、重置、删除、句柄回收、Torrent/Magnet metadata 异步读取和队列设置透传接口；实时指标与时间戳通过 `queueList` 读取 canonical 快照。迁移提交后仅在 Flutter 保留移动例外任务；初始化/入队失败时旧任务仍可回退 Dart，新建 Torrent/Magnet metadata 失败则直接报错。SFTP known_hosts 正文在每个句柄启动前物化为独立 OpenSSH 文件，单任务和队列都传路径，句柄终态后释放。Torrent/Magnet 下载执行回退、ed2k 移交和 SFTP 私钥仍是明确的适配边界；构建见 [移动端 Rust FFI](build-release.md#移动端-rust-ffi)。
 
 移动 HLS 使用 `hlsNativeFinalize` 执行选项：Rust 保存 TS/fMP4 后写入 `hls_pending_finalize`，暂不标完成和校验中间文件。Flutter 的 `MobileHlsFinalizer` 使用独立临时产物完成封装和最终 SHA-256，成功后写 canonical 的文件名、大小与完成时间，再清理 TS。Android 使用 MediaExtractor/MediaMuxer 并可按 operationId 取消，iOS 保留现有 Dart 本地封装路径；不向原 playlist 再发一次下载。收尾 Future 不阻塞其他任务进度轮询，暂停/删除/重置丢弃迟到结果，重启保留待收尾或失败状态。
+
+Dart HTTP 回退使用来源/最终地址摘要、If-Range、严格 206 与前缀摘要；416 总是重新取完整响应。检查点不保存明文凭据。FTP/SFTP 回退尚无可信断点记录，因此从零写入临时文件，完成后发布；Rust 路径继续支持验证过的续传。Dart HLS 回退对加密 MAP、多 MAP、外置音轨明确报错。队列加载失败显示保留原数据的错误页和重试入口，不持续转圈。
 
 ## 数据流
 

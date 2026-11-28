@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:fluxdown_mobile/src/mobile_background_service.dart';
+import 'package:fluxdown_mobile/src/download_run_tracker.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -21,6 +23,37 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
+
+  test(
+    'overlapping manual and queued downloads retain foreground service',
+    () async {
+      final tracker = DownloadRunTracker(MobileBackgroundService());
+      final first = Completer<void>();
+      final second = Completer<void>();
+      final entered = Completer<void>();
+      final a = tracker.run(() async {
+        expect(calls.last.method, 'startForegroundDownload');
+        entered.complete();
+        await first.future;
+      });
+      await entered.future;
+      final b = tracker.run(() => second.future);
+      first.complete();
+      await a;
+      expect(tracker.isActive, isTrue);
+      expect(
+        calls.where((call) => call.method == 'stopForegroundDownload'),
+        isEmpty,
+      );
+      second.complete();
+      await b;
+      expect(tracker.isActive, isFalse);
+      expect(calls.map((call) => call.method), [
+        'startForegroundDownload',
+        'stopForegroundDownload',
+      ]);
+    },
+  );
 
   test(
     'bridges queue lifecycle and progress without leaking secrets',

@@ -22,6 +22,7 @@
 - [构建与发布](build-release.md)：本地构建命令、CI 作业、发布产物、签名配置和版本发布流程。
 - [1.0.28 发行说明](releases/1.0.28.md)：下载可靠性、16 KB 对齐、FlClash 风格界面、主题切换及验证边界。
 - [Android / macOS 定向运行验收](android-macos-runtime-review-20261128.md)：主线修复后的真实下载、暂停恢复、迁移和 P2P 选择证据。
+- [后续可靠性修复验收](reliability-fixes-20261128.md)：文件归属、协议完整性、取消与版本仲裁、批量同步、更新/发布门禁的本地验证与剩余边界。
 - [1.0.27 发行说明](releases/1.0.27.md)：移动端输入校验、启动恢复、iOS Simulator UI smoke 和 Torrent/Magnet 详情指标修复。
 - [1.0.28-alpha.1 移动端 Alpha 发行说明](releases/1.0.28-alpha.1.md)：将 Torrent/Magnet metadata 获取和文件选择迁移到 Rust FFI，仅发布 Android arm64-v8a。
 - [1.0.20 发行说明](releases/1.0.20.md)：修复 iOS simulator 的 libtorrent 静态库、Swift 编译和 CocoaPods 编码问题。

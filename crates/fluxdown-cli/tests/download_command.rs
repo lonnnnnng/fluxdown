@@ -1,5 +1,6 @@
 use fluxdown_core::{DownloadRequest, DownloadState, TaskStore};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
 use std::process::{Child, Command, Output, Stdio};
@@ -1279,6 +1280,14 @@ fn download_command_restart_replaces_existing_http_file() {
 
     let temp_dir = tempfile::tempdir().unwrap();
     std::fs::write(temp_dir.path().join("payload.bin"), b"stale complete file").unwrap();
+    std::fs::write(
+        temp_dir.path().join(".payload.bin.fluxdown-owner"),
+        format!(
+            "{:x}",
+            Sha256::digest(format!("direct\nhttp://{address}/payload.bin"))
+        ),
+    )
+    .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
         .args([
             "download",
@@ -2405,6 +2414,12 @@ fn queue_start_restart_replaces_existing_http_output() {
     );
     let added: Value = serde_json::from_slice(&add_output.stdout).unwrap();
     let task_id = added["id"].as_str().unwrap().to_string();
+
+    std::fs::write(
+        downloads_dir.join(".restart.bin.fluxdown-owner"),
+        format!("{:x}", Sha256::digest(format!("{task_id}\n{source}"))),
+    )
+    .unwrap();
 
     let start_output = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
         .args([

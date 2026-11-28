@@ -61,6 +61,20 @@ fn active_queued_stores() -> &'static StdMutex<HashSet<String>> {
     ACTIVE_QUEUED_STORES.get_or_init(|| StdMutex::new(HashSet::new()))
 }
 
+fn expire_completed_run(state: &Arc<StdMutex<AsyncRunState>>) {
+    let state = Arc::downgrade(state);
+    runtime().spawn(async move {
+        // 作者: long。观察者异常退出也不能永久保留完整报告；终态留五分钟供正常轮询取回。
+        tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+        if let Some(state) = state.upgrade() {
+            async_runs()
+                .lock()
+                .expect("async run registry poisoned")
+                .retain(|_, candidate| !Arc::ptr_eq(candidate, &state));
+        }
+    });
+}
+
 fn next_async_run_id() -> String {
     let millis = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -171,6 +185,8 @@ pub extern "C" fn fluxdown_torrent_details_async(
             Ok(details) => AsyncRunState::Finished(details),
             Err(error) => AsyncRunState::Failed(error),
         };
+        drop(current);
+        expire_completed_run(&state);
     });
 
     string_to_cstr(envelope::<serde_json::Value>(Ok(
@@ -237,6 +253,31 @@ pub extern "C" fn fluxdown_queue_upsert(
             .await
             .map_err(|error| error.to_string())?;
         serde_json::to_value(task).map_err(|error| error.to_string())
+    });
+    string_to_cstr(envelope::<serde_json::Value>(output))
+}
+
+/// 作者: long。移动端批量同步只持有一次存储锁，避免大队列逐任务 JSON 回写。
+#[unsafe(no_mangle)]
+pub extern "C" fn fluxdown_queue_upsert_many(
+    store_path: *const c_char,
+    tasks_json: *const c_char,
+) -> *mut c_char {
+    let store_path = cstr_to_string(store_path);
+    let tasks_json = cstr_to_string(tasks_json);
+    let output = runtime().block_on(async {
+        let _guard = queue_lock().lock().await;
+        let payloads: Vec<serde_json::Value> =
+            serde_json::from_str(&tasks_json).map_err(|e| e.to_string())?;
+        let tasks = payloads
+            .iter()
+            .map(task_from_import_payload)
+            .collect::<Result<Vec<_>, _>>()?;
+        let saved = open_store(&store_path)
+            .upsert_many(tasks)
+            .await
+            .map_err(|e| e.to_string())?;
+        serde_json::to_value(saved).map_err(|e| e.to_string())
     });
     string_to_cstr(envelope::<serde_json::Value>(output))
 }
@@ -319,6 +360,8 @@ fn spawn_async_task(store_path: String, task_id: String, options: QueueRunnerOpt
             Ok(report) => AsyncRunState::Finished(report),
             Err(error) => AsyncRunState::Failed(error),
         };
+        drop(current);
+        expire_completed_run(&state);
     });
     run_id
 }
@@ -366,6 +409,8 @@ pub extern "C" fn fluxdown_queue_run_queued_async(
             Ok(report) => AsyncRunState::Finished(report),
             Err(error) => AsyncRunState::Failed(error),
         };
+        drop(current);
+        expire_completed_run(&state);
         active_queued_stores()
             .lock()
             .expect("active queue registry poisoned")
@@ -436,7 +481,11 @@ pub extern "C" fn fluxdown_queue_pause(
     let task_id = cstr_to_string(task_id);
     let output = runtime().block_on(async {
         let task = open_store(&store_path)
-            .set_state(&task_id, DownloadState::Paused)
+            .transition(
+                &task_id,
+                &[DownloadState::Running, DownloadState::Queued],
+                DownloadState::Paused,
+            )
             .await
             .map_err(|error| error.to_string())?;
         serde_json::to_value(task).map_err(|error| error.to_string())
@@ -454,7 +503,11 @@ pub extern "C" fn fluxdown_queue_resume(
     let task_id = cstr_to_string(task_id);
     let output = runtime().block_on(async {
         let task = open_store(&store_path)
-            .set_state(&task_id, DownloadState::Queued)
+            .transition(
+                &task_id,
+                &[DownloadState::Paused, DownloadState::Failed],
+                DownloadState::Queued,
+            )
             .await
             .map_err(|error| error.to_string())?;
         serde_json::to_value(task).map_err(|error| error.to_string())
@@ -640,6 +693,10 @@ fn task_from_import_payload(
 ) -> Result<fluxdown_core::DownloadTask, String> {
     let request = request_from_payload(payload)?;
     let mut task = fluxdown_core::DownloadTask::from_request(request);
+    task.revision = payload
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
     if let Some(state) = payload.get("state").and_then(serde_json::Value::as_str) {
         task.state = match state {
             "queued" => DownloadState::Queued,
@@ -846,6 +903,15 @@ mod tests {
         fs, thread,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn terminal_expiry_does_not_keep_forgotten_reports_alive() {
+        let state = Arc::new(StdMutex::new(AsyncRunState::Finished(json!({"tasks": []}))));
+        let weak = Arc::downgrade(&state);
+        expire_completed_run(&state);
+        drop(state);
+        assert!(weak.upgrade().is_none());
+    }
 
     #[test]
     fn queue_add_maps_hls_options_from_camel_case_payload() {

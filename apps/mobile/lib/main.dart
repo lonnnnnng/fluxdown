@@ -21,6 +21,7 @@ import 'src/download_task.dart';
 import 'src/mobile_torrent.dart';
 import 'src/mobile_credential_store.dart';
 import 'src/mobile_background_service.dart';
+import 'src/download_run_tracker.dart';
 import 'src/mobile_sftp_host_key.dart';
 import 'src/mobile_update.dart';
 import 'src/protocol_e2e_runner.dart';
@@ -765,9 +766,10 @@ class DownloadHome extends StatefulWidget {
 class _DownloadHomeState extends State<DownloadHome>
     with WidgetsBindingObserver {
   final outputController = TextEditingController();
-  late final DownloadController controller;
-  late final MobileCredentialVault credentialVault;
+  late DownloadController controller;
+  late MobileCredentialVault credentialVault;
   var loading = true;
+  String? loadError;
   var queueConcurrency = defaultQueueConcurrency;
   var downloadThreadCount = defaultDownloadThreadCount;
   var retryAttempts = defaultRetryAttempts;
@@ -783,7 +785,7 @@ class _DownloadHomeState extends State<DownloadHome>
   var updateChecking = false;
   var _exitDialogShowing = false;
   final backgroundService = MobileBackgroundService();
-  Future<void>? _trackedQueueRun;
+  late final _runTracker = DownloadRunTracker(backgroundService);
 
   AppStrings get strings => widget.strings;
 
@@ -816,6 +818,23 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> _load() async {
+    if (mounted) {
+      setState(() {
+        loading = true;
+        loadError = null;
+      });
+    }
+    try {
+      await _loadState();
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        loadError = '无法读取任务或设置。原数据已保留，请检查存储空间；若队列文件损坏，请先备份后恢复。';
+      });
+    }
+  }
+
+  Future<void> _loadState() async {
     final documents = await getApplicationDocumentsDirectory();
     credentialVault = MobileCredentialStore();
     RustQueueBackend? rustBackend;
@@ -955,33 +974,27 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   void _scheduleQueue() {
-    final run = controller.runQueued(
-      concurrency: queueConcurrency,
-      maxRetries: retryAttempts,
-      speedLimitKbps: speedLimitKbps,
-      threadCount: downloadThreadCount,
-      onTorrentMetadata: selectTorrentFiles,
+    if (loading) return;
+    unawaited(
+      _runTracker
+          .run(
+            () => controller.runQueued(
+              concurrency: queueConcurrency,
+              maxRetries: retryAttempts,
+              speedLimitKbps: speedLimitKbps,
+              threadCount: downloadThreadCount,
+              onTorrentMetadata: selectTorrentFiles,
+            ),
+          )
+          .then<void>((_) {})
+          .catchError((Object error) {
+            if (mounted) _showSnack('队列启动失败，请重试');
+          }),
     );
-    _trackedQueueRun ??= _trackQueueRun(run).whenComplete(() {
-      _trackedQueueRun = null;
-    });
-  }
-
-  Future<void> _trackQueueRun(Future<MobileQueueRunReport> run) async {
-    await backgroundService.start(
-      runningTasks: controller.tasks
-          .where((task) => task.state == DownloadState.running)
-          .length,
-    );
-    try {
-      await run;
-    } finally {
-      await backgroundService.stop();
-    }
   }
 
   Future<void> _updateBackgroundNotification() async {
-    if (_trackedQueueRun == null) return;
+    if (!_runTracker.isActive || loading) return;
     final tasks = controller.tasks;
     final total = tasks
         .where((task) => task.state != DownloadState.handedOff)
@@ -1381,13 +1394,15 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> startTask(String id) async {
-    await controller.start(
-      id,
-      concurrency: queueConcurrency,
-      maxRetries: retryAttempts,
-      speedLimitKbps: speedLimitKbps,
-      threadCount: downloadThreadCount,
-      onTorrentMetadata: selectTorrentFiles,
+    await _runTracker.run(
+      () => controller.start(
+        id,
+        concurrency: queueConcurrency,
+        maxRetries: retryAttempts,
+        speedLimitKbps: speedLimitKbps,
+        threadCount: downloadThreadCount,
+        onTorrentMetadata: selectTorrentFiles,
+      ),
     );
     _scheduleQueue();
   }
@@ -1608,7 +1623,25 @@ class _DownloadHomeState extends State<DownloadHome>
         extendBody: true,
         body: SafeArea(
           child: loading
-              ? const Center(child: CircularProgressIndicator())
+              ? Center(
+                  child: loadError == null
+                      ? const CircularProgressIndicator()
+                      : Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(loadError!, textAlign: TextAlign.center),
+                              const SizedBox(height: 16),
+                              FilledButton.icon(
+                                onPressed: _load,
+                                icon: const Icon(Icons.refresh),
+                                label: const Text('重试'),
+                              ),
+                            ],
+                          ),
+                        ),
+                )
               : IndexedStack(
                   index: currentTab.index,
                   children: [

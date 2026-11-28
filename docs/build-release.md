@@ -16,6 +16,8 @@ README 只维护产品介绍、当前能力、安装使用和文档入口，不�
 
 ## 本地依赖
 
+Rust 固定 `1.99.0`（`rust-toolchain.toml`），本地、四个 CI Rust 作业与 Docker 镜像使用相同版本；Android NDK 固定 `28.2.13676358`、cargo-ndk 固定 `4.1.2`。不要依赖 runner 的 latest NDK。新增 Rust 依赖后先更新锁文件，正式构建使用 `--locked`。
+
 建议本地准备：
 
 - Rust stable toolchain。
@@ -209,8 +211,8 @@ AAB 的检查仅覆盖 ELF，其 ZIP 不直接用于安装；APK 未压缩 `.so`
 ```sh
 rustup target add aarch64-linux-android
 rm -rf apps/mobile/android/app/src/main/jniLibs/armeabi-v7a apps/mobile/android/app/src/main/jniLibs/x86_64
-PATH="$HOME/.cargo/bin:$PATH" cargo ndk --target arm64-v8a --platform 24 \
-  -o apps/mobile/android/app/src/main/jniLibs build --release \
+ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358" cargo ndk --target arm64-v8a --platform 24 \
+  -o apps/mobile/android/app/src/main/jniLibs build --locked --release \
   -p fluxdown-ffi --features fluxdown-core/vendored-openssl
 ```
 
@@ -402,6 +404,8 @@ Release manifest 记录平台、产物类型、大小和 SHA-256。目录型产�
 发布前还需要确认仓库根目录 [LICENSE](../LICENSE) 和 [第三方许可证清单](third-party-licenses.md) 与当前构建产物一致。移动端包含 `libtorrent_flutter` 时，必须单独完成 GPL 义务审查后再分发正式商店版本。
 
 ## GitHub Actions
+
+发布门禁：`release` 只接受稳定 `vX.Y.Z` 标签；`mobile-release` 只接受预发布标签，并拒绝修改已有正式 Release。两种发布模式缺 Android 密钥直接失败，构建后还校验 APK 的证书 SHA-256；只有 `package` 可在缺少密钥时使用测试签名。这些门禁不表示 Windows/macOS/iOS 已获得正式签名，平台签名边界仍按下文说明。
 
 `.github/workflows/build.yml` 包含五类作业：
 

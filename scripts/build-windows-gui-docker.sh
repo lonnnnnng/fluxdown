@@ -14,7 +14,7 @@ docker run --rm --platform "$PLATFORM" \
   -v fluxdown-cargo-registry:/usr/local/cargo/registry \
   -v fluxdown-cargo-git:/usr/local/cargo/git \
   -w /work \
-  rust:1-bookworm \
+  rust:1.99.0-bookworm \
   bash -lc "set -euo pipefail
     export PATH=\"/usr/local/cargo/bin:\$PATH\"
     apt-get update
@@ -27,7 +27,7 @@ docker run --rm --platform "$PLATFORM" \
       perl \
       pkg-config
     rustup target add x86_64-pc-windows-gnu
-    cargo build -p fluxdown-desktop --release \
+    cargo build --locked -p fluxdown-desktop --release \
       --target x86_64-pc-windows-gnu \
       --target-dir /work/target-windows-gui-gnu-docker
     mkdir -p /work/dist/windows-gui-gnu

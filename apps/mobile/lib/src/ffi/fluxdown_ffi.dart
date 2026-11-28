@@ -85,6 +85,7 @@ class FluxDownCoreTask {
     this.error,
     this.createdAt,
     this.updatedAt,
+    this.revision = 0,
     this.startedAt,
     this.finishedAt,
     this.handoffBackend,
@@ -126,6 +127,7 @@ class FluxDownCoreTask {
       error: json['error'] as String?,
       createdAt: _dateTimeFromMilliseconds(json['created_at_ms']),
       updatedAt: _dateTimeFromMilliseconds(json['updated_at_ms']),
+      revision: (json['revision'] as num?)?.toInt() ?? 0,
       startedAt: _dateTimeFromMilliseconds(json['started_at_ms']),
       finishedAt: _dateTimeFromMilliseconds(json['finished_at_ms']),
       handoffBackend: json['handoff_backend'] as String?,
@@ -156,6 +158,7 @@ class FluxDownCoreTask {
   final String? error;
   final DateTime? createdAt;
   final DateTime? updatedAt;
+  final int revision;
   final DateTime? startedAt;
   final DateTime? finishedAt;
   final String? handoffBackend;
@@ -201,6 +204,7 @@ class FluxDownCoreTask {
       state: mappedState,
       createdAt: created,
       updatedAt: updated,
+      revision: revision,
       downloadedBytes: downloadedBytes,
       totalBytes: totalBytes,
       error: error,
@@ -275,6 +279,14 @@ class FluxDownCoreFfi {
     _queueUpsert = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
       'fluxdown_queue_upsert',
     );
+    try {
+      _queueUpsertMany = _lib
+          .lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+            'fluxdown_queue_upsert_many',
+          );
+    } on ArgumentError {
+      // 作者: long。旧 native 库仍可读写任务；升级后的库才启用批量事务。
+    }
     _queueRun = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
       'fluxdown_queue_run',
     );
@@ -333,6 +345,7 @@ class FluxDownCoreFfi {
   late final _StringInDart _queueList;
   late final _TwoStringsDart _queueAdd;
   late final _TwoStringsDart _queueUpsert;
+  _TwoStringsDart? _queueUpsertMany;
   late final _TwoStringsDart _queueRun;
   late final _TwoStringsDart _queueRunAsync;
   late final _ThreeStringsDart _queueRunWithOptionsAsync;
@@ -383,6 +396,23 @@ class FluxDownCoreFfi {
       _callTwo(_queueUpsert, storePath, jsonEncode(task)),
     );
     return FluxDownCoreTask.fromJson(data);
+  }
+
+  List<FluxDownCoreTask> queueUpsertMany(
+    String storePath,
+    List<Map<String, Object?>> tasks,
+  ) {
+    final bulk = _queueUpsertMany;
+    if (bulk == null) {
+      return tasks.map((task) => queueUpsert(storePath, task)).toList();
+    }
+    final data = _unwrap(_callTwo(bulk, storePath, jsonEncode(tasks))) as List;
+    return data
+        .map(
+          (task) =>
+              FluxDownCoreTask.fromJson((task as Map).cast<String, Object?>()),
+        )
+        .toList();
   }
 
   Map<String, Object?> queueRun(String storePath, String taskId) =>

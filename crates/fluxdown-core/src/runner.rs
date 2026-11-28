@@ -512,6 +512,11 @@ async fn run_one(
         .await
     {
         Ok(summary) => {
+            task.completed_output_path = summary
+                .output_path
+                .strip_prefix(&task.output_dir)
+                .ok()
+                .map(Path::to_path_buf);
             if let Some(display_name) = summary.display_name.clone() {
                 // 作者: long
                 // 下载完成后以核心下载器确认的真实产物名刷新任务卡片，Torrent/Magnet 不再停留在种子文件名或 magnet-download。
@@ -1406,6 +1411,18 @@ mod tests {
         let mut request = DownloadRequest::new(format!("http://{address}/file.bin"), &output_dir);
         request.file_name = Some("file.bin".to_string());
         let task = store.enqueue(request).await.unwrap();
+        {
+            use sha2::{Digest, Sha256};
+            tokio::fs::write(
+                output_dir.join(".file.bin.fluxdown-owner"),
+                format!(
+                    "{:x}",
+                    Sha256::digest(format!("{}\n{}", task.id, task.source))
+                ),
+            )
+            .await
+            .unwrap();
+        }
 
         let report = QueueRunner::new(store)
             .run_task_with_options(

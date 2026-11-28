@@ -51,6 +51,7 @@ class DownloadTask {
     required this.state,
     required this.createdAt,
     required this.updatedAt,
+    this.revision = 0,
     this.downloadedBytes = 0,
     this.totalBytes,
     this.error,
@@ -131,6 +132,7 @@ class DownloadTask {
       state: state,
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: updatedAt,
+      revision: json['revision'] as int? ?? 0,
       downloadedBytes: json['downloadedBytes'] as int? ?? 0,
       totalBytes: json['totalBytes'] as int?,
       error: json['error'] as String?,
@@ -177,6 +179,7 @@ class DownloadTask {
   final String? error;
   final DateTime createdAt;
   final DateTime updatedAt;
+  final int revision;
   final DateTime? startedAt;
   final DateTime? pausedAt;
   final DateTime? finishedAt;
@@ -296,6 +299,7 @@ class DownloadTask {
     bool clearError = false,
     DateTime? createdAt,
     DateTime? updatedAt,
+    int? revision,
     DateTime? startedAt,
     bool clearStartedAt = false,
     DateTime? pausedAt,
@@ -320,6 +324,11 @@ class DownloadTask {
     bool? hlsPendingFinalize,
     bool? restartPending,
   }) {
+    final now = DateTime.now().toUtc();
+    final nextUpdate =
+        now.millisecondsSinceEpoch > this.updatedAt.millisecondsSinceEpoch
+        ? now
+        : this.updatedAt.add(const Duration(milliseconds: 1));
     return DownloadTask(
       id: id,
       source: source ?? this.source,
@@ -331,7 +340,8 @@ class DownloadTask {
       totalBytes: clearTotalBytes ? null : totalBytes ?? this.totalBytes,
       error: clearError ? null : error ?? this.error,
       createdAt: createdAt ?? this.createdAt,
-      updatedAt: updatedAt ?? DateTime.now().toUtc(),
+      updatedAt: updatedAt ?? nextUpdate,
+      revision: revision ?? this.revision,
       startedAt: clearStartedAt ? null : startedAt ?? this.startedAt,
       pausedAt: clearPausedAt ? null : pausedAt ?? this.pausedAt,
       finishedAt: clearFinishedAt ? null : finishedAt ?? this.finishedAt,
@@ -375,6 +385,7 @@ class DownloadTask {
       'error': error,
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
+      'revision': revision,
       'startedAt': startedAt?.toIso8601String(),
       'pausedAt': pausedAt?.toIso8601String(),
       'finishedAt': finishedAt?.toIso8601String(),

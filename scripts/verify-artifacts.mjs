@@ -297,7 +297,22 @@ function verifyCiConfig() {
     fail('.github/workflows/build.yml mobile release job must require mobile-release mode on a v* tag ref')
   }
 
-  console.log('ok ci   .github/workflows/build.yml manual-only trigger policy')
+  for (const required of [
+    'Formal release requires a stable vX.Y.Z tag.',
+    'Mobile prerelease requires a prerelease tag.',
+    '正式发布必须配置签名密钥，禁止回退到调试证书。',
+    'Verify Android release certificate',
+    'test "$(gh release view "$GITHUB_REF_NAME" --json isPrerelease --jq .isPrerelease)" = true',
+    'cargo install cargo-ndk --version 4.1.2 --locked',
+    'sdkmanager "ndk;28.2.13676358" "build-tools;36.0.0"',
+  ]) {
+    if (!workflow.includes(required)) fail(`Release guard missing: ${required}`)
+  }
+  const rustPin = readFileSync(resolve(root, 'rust-toolchain.toml'), 'utf8').match(/channel = "([^"]+)"/)?.[1]
+  if (!rustPin || (workflow.match(new RegExp(`toolchain: '${rustPin.replaceAll('.', '\\.')}'`, 'g')) ?? []).length !== 4) {
+    fail('All four CI Rust jobs must match rust-toolchain.toml')
+  }
+  console.log('ok ci   .github/workflows/build.yml manual-only, signing and release-channel guards')
 }
 
 function extractTopLevelBlock(source, key) {

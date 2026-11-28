@@ -148,8 +148,8 @@ _MobileUpdateAsset? _findAndroidApk(Object? rawAssets) {
     final url = _nonEmptyString(rawAsset['browser_download_url']);
     if (name == null || url == null) continue;
     final lowerName = name.toLowerCase();
-    if (!lowerName.endsWith('.apk') ||
-        !lowerName.endsWith('-android-release.apk')) {
+    if (!lowerName.endsWith('-android-release.apk') &&
+        !lowerName.endsWith('-android-arm64-v8a-release.apk')) {
       continue;
     }
     final rawSize = rawAsset['size'];
