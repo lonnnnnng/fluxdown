@@ -101,7 +101,7 @@ const checks = [
     label: 'Mobile task store uses atomic replacement writes',
     kind: 'source-contains',
     file: 'apps/mobile/lib/src/task_store.dart',
-    values: ['.tmp', 'writeAsString', 'flush: true', 'rename(file.path)'],
+    values: ['.tmp', 'FileLock.exclusive', 'writeAsBytes', 'flush: true', 'rename(file.path)'],
   },
   {
     label: 'Mobile runner dispatches implemented transfer families',

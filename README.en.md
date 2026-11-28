@@ -97,7 +97,7 @@ fluxdown list
 
 ## Build from Source
 
-Use Rust stable and Node.js 22/npm. Mobile requires Flutter **3.41.9 / Dart 3.11.5**. Android needs JDK 17 and the Android SDK; Apple targets need macOS, Xcode, and CocoaPods.
+Use Rust **1.99.0** (pinned by `rust-toolchain.toml`) and Node.js 22/npm. Mobile requires Flutter **3.41.9 / Dart 3.11.5**. Android needs JDK 17, the Android SDK, and NDK **28.2.13676358**; Apple targets need macOS, Xcode, and CocoaPods.
 
 ```sh
 git clone https://github.com/lonnnnnng/fluxdown.git

@@ -20,6 +20,8 @@
 - [macOS `1.0.26` GUI 回归结果（历史证据）](artifacts/macos-desktop-gui-protocol-e2e-20260927.json)：`.app` 前台协议回归及 SHA-256 结果。
 - [跨平台协议测试资源清单](protocol-test-resources.md)：保留公网小资源、动态实验室地址、复跑方式和跨端复用边界。
 - [构建与发布](build-release.md)：本地构建命令、CI 作业、发布产物、签名配置和版本发布流程。
+- [1.0.29 发行说明](releases/1.0.29.md)：下载完整性、队列仲裁、差量刷新与虚拟列表、更新和发布门禁。
+- [1.0.29 两端运行验收](runtime-release-1.0.29.md)：Android 23 项设备回归、普通 APK smoke、macOS Release GUI 和 CLI 实测及未验证边界。
 - [1.0.28 发行说明](releases/1.0.28.md)：下载可靠性、16 KB 对齐、FlClash 风格界面、主题切换及验证边界。
 - [Android / macOS 定向运行验收](android-macos-runtime-review-20261128.md)：主线修复后的真实下载、暂停恢复、迁移和 P2P 选择证据。
 - [后续可靠性修复验收](reliability-fixes-20261128.md)：文件归属、协议完整性、取消与版本仲裁、批量同步、更新/发布门禁的本地验证与剩余边界。
@@ -50,7 +52,7 @@ FluxDown 是一个跨平台下载器工作区：
 - 共享核心：Rust core crate 提供协议检测、任务模型、任务存储、队列运行器和桌面下载执行能力。
 - 移动 FFI：协议识别和 Torrent/Magnet metadata 预览统一复用 Rust；native metadata 不可用或失败时直接阻止新建 Torrent/Magnet 任务。native 库可用时 HTTP/HTTPS/WebDAV(S)/HLS 和完成 metadata 选择的 Torrent/Magnet 优先由 Rust 队列执行，SFTP 私钥和 ed2k 仍由 Dart/移动原生适配器执行。
 
-当前版本为 `1.0.28`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
+当前版本为 `1.0.29`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
 
 ## 当前版本重点
 

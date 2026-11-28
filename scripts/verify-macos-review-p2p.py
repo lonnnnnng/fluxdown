@@ -20,12 +20,14 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--fixture', required=True)
     parser.add_argument('--work-dir', required=True, type=pathlib.Path)
+    parser.add_argument('--app', type=pathlib.Path, default=ROOT/'target/debug/fluxdown-desktop')
+    parser.add_argument('--fluxdown', type=pathlib.Path, default=ROOT/'target/debug/fluxdown')
     args = parser.parse_args()
     with urllib.request.urlopen(args.fixture + '/config', timeout=10) as response:
         config = json.load(response)
     root = args.work_dir.resolve()
     root.mkdir(parents=True, exist_ok=True)
-    ctx = gui.MacContext(app=ROOT/'target/debug/fluxdown-desktop', fluxdown=ROOT/'target/debug/fluxdown',
+    ctx = gui.MacContext(app=args.app.resolve(), fluxdown=args.fluxdown.resolve(),
         work_dir=root, keep_work_dir=True, output_json=root/'result.json', queue_screenshot=root/'queue.png')
     try:
         driver = gui.launch_app(ctx)

@@ -1,5 +1,14 @@
 # 下载验证状态
 
+## 2026-11-29 / 1.0.29 两端定向运行
+
+- 红米 Note 8 Pro：23 项集成测试全部通过，包含 HTTP/FTP/SFTP 完整性与取消、迁移、并发、SFTP 指纹、HLS 原生 MP4，以及 libtorrent/Rust 两套 Torrent/Magnet 文件选择、暂停恢复与 SHA 校验。
+- 普通 Android Release APK 另行安装并完成 HTTP 和 HLS 界面下载；10 个原生库 ELF/ZIP 16 KB 对齐通过。本地使用测试签名，公开包另由 CI 正式签名。
+- macOS 原生 Release GUI 完成 HTTP/HLS/Torrent/Magnet；4 MiB 文件暂停、退出重启、Range 继续和完整重下均通过，CLI smoke 通过。
+- 这是本次改动的定向回归，不是全协议 Release 验收；手工外部路径写入被设备拒绝，默认路径正常。Windows/Linux/iPhone 真运行、长期后台和 16 KB 内核设备仍未覆盖。
+
+完整证据和可复跑入口见 [1.0.29 运行报告](runtime-release-1.0.29.md)。
+
 ## 2026-11-28 Flutter 接入收尾与定向真运行
 
 - Flutter SFTP 指纹透传、旧任务例外投影与 HLS 待收尾阶段已修复。

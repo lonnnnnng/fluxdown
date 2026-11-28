@@ -99,7 +99,7 @@ fluxdown list
 
 ## 从源码构建
 
-需要 Rust stable、Node.js 22/npm；移动端使用 Flutter **3.41.9 / Dart 3.11.5**。Android 需要 JDK 17 和 Android SDK，Apple 目标需要 macOS、Xcode 与 CocoaPods。
+需要 Rust **1.99.0**（由 `rust-toolchain.toml` 固定）、Node.js 22/npm；移动端使用 Flutter **3.41.9 / Dart 3.11.5**。Android 需要 JDK 17、Android SDK 和 NDK **28.2.13676358**，Apple 目标需要 macOS、Xcode 与 CocoaPods。
 
 ```sh
 git clone https://github.com/lonnnnnng/fluxdown.git

@@ -193,6 +193,10 @@ void main() {
         outputFolder: directory.path,
       );
       await File('${directory.path}/b.bin').writeAsString('OLD');
+      // 作者: long。模拟本任务已有产物，重下不得绕过无归属文件保护；完整性另由专用用例验收。
+      await File(
+        '${directory.path}/.b.bin.fluxdown-owner',
+      ).writeAsString(digest(utf8.encode('${b.id}\n${b.source}')));
       await controller.resetForRedownload(b.id);
       final runA = controller.start(
         a.id,
