@@ -25,7 +25,7 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | `state` | string | Rust：`queued`/`running`/`finished`/`failed`/`paused`/`handed-off`；Flutter 使用 `handedOff`。移交态只表示外部客户端已接收链接，不能映射成内建下载完成 |
 | `output_dir` | string | 保存目录 |
 | `file_name` | string \| null | 另存文件名（规范化为单文件名） |
-| `completed_output_path` | string \| null | 核心完成下载时确认的实际产物相对路径；桌面打开/分享校验目录包含关系后使用，不递归搜索同名文件。旧队列缺省为 null |
+| `completed_output_path` | string \| null | 核心确认的实际产物相对路径；桌面打开/分享校验目录包含关系后使用，不递归搜索同名文件。FFI 导入兼容 `completedOutputPath`，拒绝越界路径；空字符串/`.` 表示保存根目录，旧队列缺省为 null |
 | `revision` | number | 单调任务版本，旧队列缺省为 0；状态、进度和终态提交都递增，避免同毫秒快照覆盖新状态 |
 | `credential_ref` | string \| null | 系统凭据库引用名；只保存引用，不保存用户名、密码或私钥。桌面端/CLI 使用系统凭据库，移动端从 Keystore/Keychain 读取密码或 SFTP 私钥 |
 | `expected_sha256` | string \| null | 64 位小写十六进制；下载完成后按此校验产物 |

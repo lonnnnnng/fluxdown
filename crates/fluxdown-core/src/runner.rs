@@ -128,107 +128,119 @@ impl QueueRunner {
         let mut finished = 0;
         let mut handed_off = 0;
         let mut failed = 0;
+        let shutdown = CancelToken::default();
 
         // 作者: long
         // 队列运行句柄持续观察 store，而不是只消费启动瞬间的 queued 快照。
         // 这样任务 A 运行期间加入的任务 B 可以及时填充空闲槽位，不会无故停留在排队中。
         let mut poll_interval = tokio::time::interval(Duration::from_millis(250));
-        loop {
-            let snapshot = self.store.list().await?;
-            let external_running = snapshot
-                .iter()
-                .filter(|task| {
-                    task.state == DownloadState::Running && !active_ids.contains(&task.id)
-                })
-                .count();
-            let queued = snapshot
-                .into_iter()
-                .filter(|task| {
-                    task.state == DownloadState::Queued
-                        && !active_ids.contains(&task.id)
-                        && options
-                            .task_ids
-                            .as_ref()
-                            .is_none_or(|ids| ids.contains(&task.id))
-                })
-                .collect::<Vec<_>>();
-            let queued_count = queued.len();
+        let result = async {
+            loop {
+                let snapshot = self.store.list().await?;
+                let external_running = snapshot
+                    .iter()
+                    .filter(|task| {
+                        task.state == DownloadState::Running && !active_ids.contains(&task.id)
+                    })
+                    .count();
+                let queued = snapshot
+                    .into_iter()
+                    .filter(|task| {
+                        task.state == DownloadState::Queued
+                            && !active_ids.contains(&task.id)
+                            && options
+                                .task_ids
+                                .as_ref()
+                                .is_none_or(|ids| ids.contains(&task.id))
+                    })
+                    .collect::<Vec<_>>();
+                let queued_count = queued.len();
 
-            for task in &queued {
-                if seen_queued_ids.insert(task.id.clone()) {
-                    total_queued += 1;
-                }
-            }
-
-            let available_slots =
-                concurrency.saturating_sub(external_running.saturating_add(active_ids.len()));
-            for task in queued.into_iter().take(available_slots) {
-                let task_id = task.id.clone();
-                active_ids.insert(task_id.clone());
-                let store = self.store.clone();
-                let engine = self.engine.clone();
-                let write_lock = Arc::clone(&write_lock);
-                let task_options = options.clone();
-                join_set.spawn(async move {
-                    let result = run_one_with_retry(
-                        store,
-                        engine,
-                        task,
-                        write_lock,
-                        task_options,
-                        Some(concurrency),
-                    )
-                    .await;
-                    (task_id, result)
-                });
-            }
-
-            if join_set.is_empty() {
-                if queued_count == 0 || (available_slots == 0 && external_running > 0) {
-                    break;
-                }
-                // 作者: long
-                // 没有本地活动任务且外部占满槽位时交还控制权；本句柄有传输时持续扫描新任务。
-                poll_interval.tick().await;
-                continue;
-            }
-
-            tokio::select! {
-                result = join_set.join_next() => {
-                    let Some(result) = result else { continue };
-                    let (task_id, task_result) = result.map_err(|error| {
-                        QueueRunnerError::Store(TaskStoreError::Io(std::io::Error::other(
-                            format!("queue task join failed: {error}"),
-                        )))
-                    })?;
-                    active_ids.remove(&task_id);
-                    let (claimed, report) = task_result?;
-                    if !claimed {
-                        poll_interval.tick().await;
-                        continue;
+                for task in &queued {
+                    if seen_queued_ids.insert(task.id.clone()) {
+                        total_queued += 1;
                     }
-                    started += 1;
-                    let task = report.task;
-                    match task.state {
-                        DownloadState::Finished => finished += 1,
-                        DownloadState::HandedOff => handed_off += 1,
-                        DownloadState::Failed => failed += 1,
-                        _ => {}
-                    }
-                    tasks.push(task);
                 }
-                _ = poll_interval.tick() => {}
+
+                let available_slots =
+                    concurrency.saturating_sub(external_running.saturating_add(active_ids.len()));
+                for task in queued.into_iter().take(available_slots) {
+                    let task_id = task.id.clone();
+                    active_ids.insert(task_id.clone());
+                    let store = self.store.clone();
+                    let engine = self.engine.clone();
+                    let write_lock = Arc::clone(&write_lock);
+                    let task_options = options.clone();
+                    let shutdown = shutdown.clone();
+                    join_set.spawn(async move {
+                        let result = run_one_with_retry(
+                            store,
+                            engine,
+                            task,
+                            write_lock,
+                            task_options,
+                            Some(concurrency),
+                            shutdown,
+                        )
+                        .await;
+                        (task_id, result)
+                    });
+                }
+
+                if join_set.is_empty() {
+                    if queued_count == 0 || (available_slots == 0 && external_running > 0) {
+                        break;
+                    }
+                    // 作者: long
+                    // 没有本地活动任务且外部占满槽位时交还控制权；本句柄有传输时持续扫描新任务。
+                    poll_interval.tick().await;
+                    continue;
+                }
+
+                tokio::select! {
+                    result = join_set.join_next() => {
+                        let Some(result) = result else { continue };
+                        let (task_id, task_result) = result.map_err(|error| {
+                            QueueRunnerError::Store(TaskStoreError::Io(std::io::Error::other(
+                                format!("queue task join failed: {error}"),
+                            )))
+                        })?;
+                        active_ids.remove(&task_id);
+                        let (claimed, report) = task_result?;
+                        if !claimed {
+                            poll_interval.tick().await;
+                            continue;
+                        }
+                        started += 1;
+                        let task = report.task;
+                        match task.state {
+                            DownloadState::Finished => finished += 1,
+                            DownloadState::HandedOff => handed_off += 1,
+                            DownloadState::Failed => failed += 1,
+                            _ => {}
+                        }
+                        tasks.push(task);
+                    }
+                    _ = poll_interval.tick() => {}
+                }
             }
+
+            Ok(QueueRunReport {
+                total_queued,
+                started,
+                finished,
+                handed_off,
+                failed,
+                tasks,
+            })
         }
-
-        Ok(QueueRunReport {
-            total_queued,
-            started,
-            finished,
-            handed_off,
-            failed,
-            tasks,
-        })
+        .await;
+        if result.is_err() {
+            // 作者: long。队列读取失败时先取消并等待传输收尾，不能直接丢弃 JoinSet 留下后台观察者。
+            shutdown.cancel();
+            while join_set.join_next().await.is_some() {}
+        }
+        result
     }
 
     pub async fn run_task(&self, id: &str) -> Result<TaskRunReport, QueueRunnerError> {
@@ -276,6 +288,7 @@ impl QueueRunner {
             Arc::new(Mutex::new(())),
             options,
             concurrency,
+            CancelToken::default(),
         )
         .await
         .map(|(_, report)| report)
@@ -289,6 +302,7 @@ async fn run_one_with_retry(
     write_lock: Arc<Mutex<()>>,
     options: QueueRunnerOptions,
     concurrency: Option<usize>,
+    shutdown: CancelToken,
 ) -> Result<(bool, TaskRunReport), QueueRunnerError> {
     let Some(_execution_guard) = store.try_lock_task(&task.id).await? else {
         return Ok((
@@ -323,6 +337,7 @@ async fn run_one_with_retry(
             (restart && attempt == 0) || task.restart_pending,
             concurrency,
             claimed_any,
+            &shutdown,
         )
         .await?
         else {
@@ -349,6 +364,7 @@ async fn run_one_with_retry(
             task,
             Arc::clone(&write_lock),
             attempt_options,
+            shutdown.clone(),
         )
         .await?;
         let report = attempt_report.report;
@@ -373,8 +389,12 @@ async fn claim_attempt(
     restart: bool,
     concurrency: Option<usize>,
     retrying: bool,
+    shutdown: &CancelToken,
 ) -> Result<Option<DownloadTask>, TaskStoreError> {
     loop {
+        if shutdown.is_cancelled() {
+            return Ok(None);
+        }
         if let Some(task) = store.claim_task(expected, restart, concurrency).await? {
             return Ok(Some(task));
         }
@@ -402,8 +422,16 @@ async fn run_one(
     mut task: DownloadTask,
     write_lock: Arc<Mutex<()>>,
     download_options: DownloadOptions,
+    shutdown: CancelToken,
 ) -> Result<RunAttemptReport, QueueRunnerError> {
     let cancel = CancelToken::default();
+    let mut work_guard = RunningWorkGuard {
+        cancel: cancel.clone(),
+        observers: Vec::new(),
+        store: store.clone(),
+        task_id: task.id.clone(),
+        settled: false,
+    };
     // 作者: long。慢盘时只保留最新进度，避免每个网络块排队累积无界内存。
     let (progress_tx, mut progress_rx) = watch::channel::<Option<DownloadProgress>>(None);
     let progress_task = {
@@ -414,7 +442,7 @@ async fn run_one(
         tokio::spawn(async move {
             let mut last_persist = Instant::now() - Duration::from_millis(500);
             let mut last_speed_sample_at = Instant::now();
-            let mut last_speed_sample_bytes = 0_u64;
+            let mut last_speed_sample_bytes = None;
             while progress_rx.changed().await.is_ok() {
                 // 作者: long
                 // Torrent/Magnet 在等待首个 Peer 时通常会先拿到总大小但仍是 0 字节；
@@ -435,13 +463,14 @@ async fn run_one(
                 let current_speed = if speed_elapsed.is_zero() {
                     0
                 } else {
-                    let delta = progress_task
-                        .downloaded_bytes
-                        .saturating_sub(last_speed_sample_bytes);
+                    // 作者: long。首个回调包含恢复前的字节，只作基线，不能算成本轮下载速度。
+                    let delta = last_speed_sample_bytes
+                        .map(|bytes| progress_task.downloaded_bytes.saturating_sub(bytes))
+                        .unwrap_or(0);
                     (delta as f64 / speed_elapsed.as_secs_f64()).round() as u64
                 };
                 last_speed_sample_at = Instant::now();
-                last_speed_sample_bytes = progress_task.downloaded_bytes;
+                last_speed_sample_bytes = Some(progress_task.downloaded_bytes);
                 match store
                     .set_progress_if_running(
                         &progress_task.id,
@@ -460,7 +489,10 @@ async fn run_one(
                     Err(TaskStoreError::NotFound(_)) => {
                         cancel.cancel();
                     }
-                    Err(_) => {}
+                    Err(_) => {
+                        cancel.cancel();
+                        break;
+                    }
                 }
             }
         })
@@ -473,7 +505,8 @@ async fn run_one(
             let mut interval = tokio::time::interval(Duration::from_millis(200));
             loop {
                 interval.tick().await;
-                if cancel.is_cancelled() {
+                if cancel.is_cancelled() || shutdown.is_cancelled() {
+                    cancel.cancel();
                     break;
                 }
                 match store.get(&task_id).await {
@@ -481,7 +514,7 @@ async fn run_one(
                         cancel.cancel();
                         break;
                     }
-                    Err(TaskStoreError::NotFound(_)) => {
+                    Err(_) => {
                         cancel.cancel();
                         break;
                     }
@@ -490,6 +523,8 @@ async fn run_one(
             }
         })
     };
+    work_guard.observers.push(progress_task.abort_handle());
+    work_guard.observers.push(cancel_task.abort_handle());
 
     let progress_callback = {
         let progress_tx = progress_tx.clone();
@@ -578,10 +613,21 @@ async fn run_one(
     let _guard = write_lock.lock().await;
     // 作者: long
     // 用户删除运行中任务时，删除动作本身就是取消并移出队列；下载协程收尾不能把任务重新写回，也不能让队列运行因为 NotFound 失败。
-    let task = match store
-        .finish_attempt(task.clone(), paused_snapshot_time)
-        .await
-    {
+    // 作者: long。临时读写错误可能很快恢复；只重试锁内终态提交，不覆盖损坏文件或重新启动网络。
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let finish_result = loop {
+        let result = store
+            .finish_attempt(task.clone(), paused_snapshot_time)
+            .await;
+        if matches!(result, Err(TaskStoreError::Io(_) | TaskStoreError::Json(_)))
+            && Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        break result;
+    };
+    let task = match finish_result {
         Ok(task) => task,
         Err(TaskStoreError::NotFound(_)) => {
             // 作者: long
@@ -596,10 +642,32 @@ async fn run_one(
     if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
         summary = None;
     }
+    work_guard.settled = true;
     Ok(RunAttemptReport {
         report: TaskRunReport { task, summary },
         retryable,
     })
+}
+
+struct RunningWorkGuard {
+    cancel: CancelToken,
+    observers: Vec<tokio::task::AbortHandle>,
+    store: TaskStore,
+    task_id: String,
+    settled: bool,
+}
+
+impl Drop for RunningWorkGuard {
+    fn drop(&mut self) {
+        // 作者: long。上层 Future 被取消或 panic 时也通知阻塞协议停机，并回收独立观察任务。
+        self.cancel.cancel();
+        for observer in &self.observers {
+            observer.abort();
+        }
+        if !self.settled {
+            self.store.note_interrupted_run(&self.task_id);
+        }
+    }
 }
 
 fn request_with_hls_overrides(
@@ -1020,7 +1088,15 @@ mod tests {
         let wait_store = store.clone();
         let expected = failed.clone();
         let mut run = tokio::spawn(async move {
-            claim_attempt(&wait_store, &expected, false, Some(1), true).await
+            claim_attempt(
+                &wait_store,
+                &expected,
+                false,
+                Some(1),
+                true,
+                &CancelToken::default(),
+            )
+            .await
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(150), &mut run)
@@ -1050,7 +1126,15 @@ mod tests {
         let wait_store = store.clone();
         let expected = failed.clone();
         let mut run = tokio::spawn(async move {
-            claim_attempt(&wait_store, &expected, false, Some(1), true).await
+            claim_attempt(
+                &wait_store,
+                &expected,
+                false,
+                Some(1),
+                true,
+                &CancelToken::default(),
+            )
+            .await
         });
         assert!(
             tokio::time::timeout(Duration::from_millis(150), &mut run)

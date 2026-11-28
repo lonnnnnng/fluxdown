@@ -12,9 +12,7 @@ use m3u8_rs::{Key, KeyMethod};
 use percent_encoding::percent_decode_str;
 use reqwest::Client;
 use reqwest::StatusCode;
-use reqwest::header::{
-    ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE,
-};
+use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_RANGE, ETAG, IF_RANGE, RANGE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use smb2::{ClientConfig, ErrorKind as SmbErrorKind, SmbClient};
@@ -914,7 +912,10 @@ impl DownloadEngine {
             saved.source_hash == source_hash
                 && saved.bytes <= local_bytes
                 && saved.bytes > 0
-                && saved.validator.is_some()
+                && saved
+                    .validator
+                    .as_ref()
+                    .is_some_and(|validator| validator.kind == "etag")
         }) {
             hasher = hash_http_partial(&output_path, saved.bytes, &cancel).await?;
             format!("{:x}", hasher.clone().finalize()) == saved.sha256
@@ -1391,6 +1392,10 @@ impl DownloadEngine {
         fs::create_dir_all(&output_dir).await?;
         let output_path = output_dir.join(&spec.file_name);
         network_step(ftp.login(&spec.username, &spec.password), &cancel).await?;
+        if protocol == Protocol::Ftps && spec.implicit_tls {
+            // 作者: long。隐式 TLS 只保护控制连接，登录后仍需协商私有数据通道，严格服务器才会接受传输。
+            network_step(protect_ftp_data(&mut ftp), &cancel).await?;
+        }
         ftp.set_mode(Mode::ExtendedPassive);
         network_step(ftp.transfer_type(FileType::Binary), &cancel).await?;
         let total_bytes = match network_step(ftp.size(&spec.remote_path), &cancel).await {
@@ -3073,14 +3078,8 @@ fn http_validator(headers: &reqwest::header::HeaderMap) -> Option<HttpValidator>
             value: value.into(),
         });
     }
-    headers
-        .get(LAST_MODIFIED)
-        .and_then(|value| value.to_str().ok())
-        .filter(|value| !value.trim().is_empty())
-        .map(|value| HttpValidator {
-            kind: "last-modified".into(),
-            value: value.into(),
-        })
+    // 作者: long。同秒替换或保留修改时间时 Last-Modified 不代表内容身份；没有强 ETag 就完整下载。
+    None
 }
 
 fn http_content_range(
@@ -3297,6 +3296,7 @@ async fn claim_paths(
     mut paths: Vec<PathBuf>,
     _explicit_restart: bool,
 ) -> Result<Vec<std::fs::File>, DownloadError> {
+    let output_root = request.output_dir.clone();
     let owner = sha256_bytes(
         format!(
             "{}\n{}",
@@ -3310,9 +3310,7 @@ async fn claim_paths(
         paths.sort();
         paths.dedup();
         for path in paths {
-            let parent = path.parent().unwrap_or_else(|| Path::new("."));
-            std::fs::create_dir_all(parent)?;
-            let parent = std::fs::canonicalize(parent)?;
+            let parent = crate::safe_output::prepare_parent(&output_root, &path)?;
             let path = parent.join(path.file_name().unwrap_or_default());
             // 作者: long。锁随输出路径而非队列存放，跨队列、CLI 与 GUI 也不能同时覆盖同一个文件；保留所有者防止串行覆盖。
             let lock_path = parent.join(format!(
@@ -3758,18 +3756,15 @@ pub struct HlsVariantInfo {
 pub async fn hls_variants(source: &str) -> Result<Vec<HlsVariantInfo>, DownloadError> {
     let client = Client::builder()
         .user_agent(concat!("FluxDown/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(30))
         .build()
         .map_err(|_error| DownloadError::InvalidM3u8)?;
     let url = Url::parse(source).map_err(|_| DownloadError::InvalidUrl(source.to_string()))?;
-    let text = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .text()
-        .await?;
-    let playlist =
-        m3u8_rs::parse_playlist_res(text.as_bytes()).map_err(|_| DownloadError::InvalidM3u8)?;
+    let response = client.get(url).send().await?.error_for_status()?;
+    // 作者: long。新建任务预览也处理不可信远端正文，与正式下载共用元数据大小限制。
+    let text = read_bounded_response(response, MAX_METADATA_BYTES).await?;
+    let playlist = m3u8_rs::parse_playlist_res(&text).map_err(|_| DownloadError::InvalidM3u8)?;
     let m3u8_rs::Playlist::MasterPlaylist(master) = playlist else {
         return Ok(Vec::new());
     };
@@ -3882,11 +3877,21 @@ fn decrypt_hls_aes128(
 // FTPS 数据连接建立阶段的 TLS 错误通常是服务器强制会话复用（vsftpd/Rebex 类）所致；
 // 上游 suppaftp 引擎暂不支持该能力，这里把底层晦涩的 SecureError 翻译成可操作的提示。
 fn map_ftp_data_error(protocol: Protocol, error: suppaftp::FtpError) -> DownloadError {
-    if protocol == Protocol::Ftps {
+    if protocol == Protocol::Ftps && matches!(error, suppaftp::FtpError::SecureError(_)) {
         DownloadError::FtpsDataTls { source: error }
     } else {
         DownloadError::Ftp(error)
     }
+}
+
+async fn protect_ftp_data<T: TokioTlsStream + Send>(
+    ftp: &mut ImplAsyncFtpStream<T>,
+) -> Result<(), suppaftp::FtpError> {
+    ftp.custom_command("PBSZ 0", &[suppaftp::Status::CommandOk])
+        .await?;
+    ftp.custom_command("PROT P", &[suppaftp::Status::CommandOk])
+        .await?;
+    Ok(())
 }
 
 async fn connect_ftps(spec: &FtpDownloadSpec) -> Result<AsyncRustlsFtpStream, DownloadError> {

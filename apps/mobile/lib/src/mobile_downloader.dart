@@ -168,7 +168,8 @@ class MobileDownloadRunner {
         final count = saved['bytes'] as int;
         if (!task.restartPending &&
             saved['sourceHash'] == sourceHash &&
-            saved['validator'] != null &&
+            _httpValidator({'etag': saved['validator'] as String? ?? ''}) !=
+                null &&
             count >= 0 &&
             count <= await output.length() &&
             saved['sha256'] == await _httpDigest(output, count, task.id)) {
@@ -338,8 +339,8 @@ class MobileDownloadRunner {
   String? _httpValidator(Map<String, String> headers) {
     final etag = headers['etag'];
     if (etag != null && etag.startsWith('"') && etag.endsWith('"')) return etag;
-    final modified = headers['last-modified']?.trim();
-    return modified == null || modified.isEmpty ? null : modified;
+    // 作者: long。修改时间相同不能证明资源未换版，与 Rust 一样只对强 ETag 开启续传/分段。
+    return null;
   }
 
   (int, int, int)? _httpRange(String? value) {
@@ -935,8 +936,8 @@ class MobileDownloadRunner {
                     playlistUri: mediaPlaylistUri,
                     taskId: task.id,
                   ));
-      } on TsRemuxLimit catch (error) {
-        // 作者: long。超过包/轨道预算不能宣称封装成功；保留原始 TS 与待收尾阶段，供重试或选择保留 TS。
+      } on FormatException catch (error) {
+        // 作者: long。格式错误或不支持的轨道不能宣称封装成功；保留原始 TS 与失败阶段，供检查或重试。
         if (transportLease == null) rethrow;
         if (_cancelled.contains(task.id)) throw const DownloadCancelled();
         await tempTsFile.rename(transportLease.staging.path);
@@ -1383,7 +1384,7 @@ class MobileDownloadRunner {
   }) async {
     try {
       // 作者: long
-      // iOS 对本地 TS 使用 AVFoundation 转 MP4 会稳定触发 -11838，先走 Dart 内置 remuxer，失败时再保留平台通道兜底。
+      // iOS 对本地 TS 使用 AVFoundation 转 MP4 有限制，先走 Dart；已确认的格式错误不能交给另一解析器绕过。
       return await remuxTsFileToFragmentedMp4(
         sourceTs: sourceTs,
         outputMp4: outputMp4,
@@ -1393,24 +1394,33 @@ class MobileDownloadRunner {
       throw const DownloadCancelled();
     } on TsRemuxLimit {
       if (!Platform.isAndroid) rethrow;
+    } on TsRemuxInvalid {
+      // 作者: long。明确损坏/多轨混写风险必须停止；其他编码支持缺口仍可交给平台尝试。
+      rethrow;
     } catch (_) {
       if (await outputMp4.exists()) {
         await outputMp4.delete();
       }
     }
 
-    final result = await _mediaChannel
-        .invokeMapMethod<String, Object?>('remuxTsToMp4', {
-          'sourcePath': sourceTs.path,
-          'outputPath': outputMp4.path,
-          'playlistUrl': playlistUri.toString(),
-        })
-        .timeout(const Duration(minutes: 5));
+    Map<String, Object?>? result;
+    try {
+      result = await _mediaChannel
+          .invokeMapMethod<String, Object?>('remuxTsToMp4', {
+            'sourcePath': sourceTs.path,
+            'outputPath': outputMp4.path,
+            'playlistUrl': playlistUri.toString(),
+          })
+          .timeout(const Duration(minutes: 5));
+    } on Object catch (error) {
+      // 作者: long。平台兜底失败也回到保留 TS 的收尾分支，不能随临时目录一起删除已下载媒体。
+      throw FormatException('TS 转封装失败，已保留原文件：$error');
+    }
     final outputBytes = _readPlatformInt(result?['outputBytes']);
     final fileBytes = await outputMp4.exists() ? await outputMp4.length() : 0;
     final size = outputBytes ?? fileBytes;
     if (size <= 0) {
-      throw StateError('HLS MP4 remux produced an empty output file.');
+      throw const FormatException('HLS MP4 转封装产物为空，已保留原文件。');
     }
     return size;
   }

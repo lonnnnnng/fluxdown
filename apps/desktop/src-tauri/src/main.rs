@@ -17,7 +17,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 #[cfg(any(target_os = "macos", test))]
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::{
     env,
     path::{Path, PathBuf},
@@ -36,7 +35,8 @@ const MAX_CONCURRENCY: usize = 30;
 mod queue_snapshot;
 static QUEUE_SNAPSHOT: tokio::sync::Mutex<Option<(PathBuf, queue_snapshot::QueueSnapshotCache)>> =
     tokio::sync::Mutex::const_new(None);
-static UPDATE_GENERATION: AtomicU64 = AtomicU64::new(0);
+mod update_control;
+static UPDATE_CONTROL: update_control::UpdateControl = update_control::UpdateControl::new();
 
 #[derive(Debug, Default, Deserialize)]
 struct AddPayload {
@@ -990,18 +990,26 @@ async fn download_and_install_update(
     url: String,
     file_name: String,
 ) -> Result<String, String> {
-    let generation = UPDATE_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = UPDATE_CONTROL.begin()?;
     let installer = tokio::select! {
         result = download_update_installer(&url, &file_name) => result?,
         _ = wait_update_cancelled(generation) => return Err("已取消更新".into()),
     };
-    if UPDATE_GENERATION.load(Ordering::SeqCst) != generation {
-        return Err("已取消更新".into());
-    }
     let installer_path = installer.path.clone();
-    let launched = tokio::task::spawn_blocking(move || spawn_platform_installer(&installer_path))
-        .await
-        .map_err(|error| error.to_string())??;
+    let launch = tokio::task::spawn_blocking(move || {
+        UPDATE_CONTROL.handoff(generation)?;
+        spawn_platform_installer(&installer_path)
+    })
+    .await
+    .map_err(|error| error.to_string())
+    .and_then(|result| result);
+    let launched = match launch {
+        Ok(launched) => launched,
+        Err(error) => {
+            UPDATE_CONTROL.release_handoff(generation);
+            return Err(error);
+        }
+    };
     if launched {
         // 作者: long
         // 安装器已接管后，桌面应用延迟退出，避免退出太早导致安装器提示文件被占用。
@@ -1010,6 +1018,8 @@ async fn download_and_install_update(
             tokio::time::sleep(Duration::from_millis(1500)).await;
             app_for_exit.exit(0);
         });
+    } else {
+        UPDATE_CONTROL.release_handoff(generation);
     }
     let path = installer.path.to_string_lossy().into_owned();
     // 作者: long。安装器按路径异步读取，接管后保留目录；取消或验证失败则由 TempDir 自动清理。
@@ -1018,12 +1028,12 @@ async fn download_and_install_update(
 }
 
 #[tauri::command]
-fn cancel_update() {
-    UPDATE_GENERATION.fetch_add(1, Ordering::SeqCst);
+fn cancel_update() -> bool {
+    UPDATE_CONTROL.cancel()
 }
 
 async fn wait_update_cancelled(generation: u64) {
-    while UPDATE_GENERATION.load(Ordering::SeqCst) == generation {
+    while UPDATE_CONTROL.is_current(generation) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -2133,7 +2143,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut request = [0_u8; 2048];
-            socket.read(&mut request).await.unwrap();
+            assert!(socket.read(&mut request).await.unwrap() > 0);
             socket
                 .write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\ninstaller",

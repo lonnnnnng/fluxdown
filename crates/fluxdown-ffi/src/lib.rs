@@ -700,6 +700,27 @@ fn task_from_import_payload(
 ) -> Result<fluxdown_core::DownloadTask, String> {
     let request = request_from_payload(payload)?;
     let mut task = fluxdown_core::DownloadTask::from_request(request);
+    if let Some(value) = payload
+        .get("completedOutputPath")
+        .or_else(|| payload.get("completed_output_path"))
+        .filter(|value| !value.is_null())
+    {
+        let value = value.as_str().ok_or("完成产物路径必须是字符串")?;
+        let path = std::path::PathBuf::from(value);
+        // 作者: long。迁移必须保留实际产物位置，但不能允许导入记录把打开/分享引向保存目录之外。
+        if value.contains('\\')
+            || value.contains(':')
+            || !path.components().all(|part| {
+                matches!(
+                    part,
+                    std::path::Component::Normal(_) | std::path::Component::CurDir
+                )
+            })
+        {
+            return Err("完成产物路径必须是保存目录内的相对路径".into());
+        }
+        task.completed_output_path = Some(path);
+    }
     task.revision = payload
         .get("revision")
         .and_then(serde_json::Value::as_u64)
@@ -1021,6 +1042,34 @@ mod tests {
         );
         fluxdown_string_free(listed);
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn import_preserves_safe_completed_output_path() {
+        for field in ["completedOutputPath", "completed_output_path"] {
+            let mut payload = serde_json::json!({"source":"https://example.test/file.bin", "outputDir":"/tmp", "state":"finished"});
+            payload[field] = serde_json::json!("bundle/sub/file.bin");
+            assert_eq!(
+                task_from_import_payload(&payload)
+                    .unwrap()
+                    .completed_output_path,
+                Some(std::path::PathBuf::from("bundle/sub/file.bin"))
+            );
+            for path in [
+                "../other.bin",
+                "/tmp/other.bin",
+                "C:\\other.bin",
+                "..\\other.bin",
+            ] {
+                payload[field] = serde_json::json!(path);
+                assert!(task_from_import_payload(&payload).is_err(), "{path}");
+            }
+            for path in ["", "."] {
+                // 作者: long。多文件产物可能就是保存根目录，空相对路径和点路径必须保持可迁移。
+                payload[field] = serde_json::json!(path);
+                assert!(task_from_import_payload(&payload).is_ok());
+            }
+        }
     }
 
     #[test]

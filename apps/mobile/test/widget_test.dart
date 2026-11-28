@@ -8,6 +8,7 @@ import 'package:fluxdown_mobile/src/download_controller.dart';
 import 'package:fluxdown_mobile/src/download_defaults.dart';
 import 'package:fluxdown_mobile/src/download_failure.dart';
 import 'package:fluxdown_mobile/src/download_task.dart';
+import 'package:fluxdown_mobile/src/hls_ts_remuxer.dart';
 import 'package:fluxdown_mobile/src/mobile_downloader.dart';
 import 'package:fluxdown_mobile/src/mobile_credential_store.dart';
 import 'package:fluxdown_mobile/src/mobile_ftp.dart';
@@ -19,7 +20,34 @@ import 'package:fluxdown_mobile/src/task_store.dart';
 import 'package:path/path.dart' as p;
 import 'package:pointycastle/export.dart';
 
-const _mediaChannel = MethodChannel('dev.fluxdown.mobile/media');
+// 作者: long。使用仓库内可解码的 H.264 TS，分片只切在包边界；不能再靠复制假字节模拟 MP4 封装成功。
+Future<List<List<int>>> _hlsSegments(int count) async {
+  final bytes = await File('test/fixtures/hls-video.ts').readAsBytes();
+  final packets = bytes.length ~/ 188;
+  return List.generate(
+    count,
+    (index) => bytes.sublist(
+      (index * packets ~/ count) * 188,
+      ((index + 1) * packets ~/ count) * 188,
+    ),
+  );
+}
+
+Future<void> _expectHlsOutput(
+  Directory directory,
+  DownloadTask finished,
+  String name,
+) async {
+  final expected = File(p.join(directory.path, 'reference.mp4'));
+  await remuxTsFileToFragmentedMp4(
+    sourceTs: File('test/fixtures/hls-video.ts'),
+    outputMp4: expected,
+  );
+  final output = File(p.join(directory.path, name));
+  expect(finished.state, DownloadState.finished, reason: finished.error);
+  expect(finished.downloadedBytes, await output.length());
+  expect(await output.readAsBytes(), await expected.readAsBytes());
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -127,25 +155,6 @@ void main() {
     } finally {
       await directory.delete(recursive: true);
     }
-  });
-
-  setUp(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_mediaChannel, (call) async {
-          if (call.method != 'remuxTsToMp4') {
-            return null;
-          }
-          final arguments = Map<String, Object?>.from(call.arguments as Map);
-          final sourcePath = arguments['sourcePath'] as String;
-          final outputPath = arguments['outputPath'] as String;
-          final outputFile = await File(sourcePath).copy(outputPath);
-          return {'outputBytes': await outputFile.length()};
-        });
-  });
-
-  tearDown(() {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_mediaChannel, null);
   });
 
   test('detects common protocols', () {
@@ -1791,8 +1800,7 @@ test-private-key
   });
 
   test('downloads simple m3u8 playlists into an mp4 file', () async {
-    final first = [1, 2, 3, 4];
-    final second = [5, 6, 7];
+    final [first, second] = await _hlsSegments(2);
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_hls_test_',
     );
@@ -1841,11 +1849,7 @@ seg-2.ts
       final finished = await runner.download(task, onProgress: (_) {});
       expect(finished.state, DownloadState.finished);
       expect(finished.fileName, 'playlist.mp4');
-      expect(finished.downloadedBytes, first.length + second.length);
-      expect(await File(p.join(tempDir.path, 'playlist.mp4')).readAsBytes(), [
-        ...first,
-        ...second,
-      ]);
+      await _expectHlsOutput(tempDir, finished, 'playlist.mp4');
     } finally {
       await server.close(force: true);
       await serverDone.cancel();
@@ -2141,6 +2145,7 @@ media.mp4
   });
 
   test('downloads m3u8 segments concurrently and preserves order', () async {
+    final segments = await _hlsSegments(6);
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_hls_parallel_test_',
     );
@@ -2183,7 +2188,7 @@ seg-6.ts
         await Future<void>.delayed(const Duration(milliseconds: 60));
         request.response
           ..statusCode = HttpStatus.ok
-          ..add([value]);
+          ..add(segments[value - 1]);
         activeSegments -= 1;
       } else {
         request.response.statusCode = HttpStatus.notFound;
@@ -2207,17 +2212,9 @@ seg-6.ts
       );
 
       expect(finished.state, DownloadState.finished);
-      expect(finished.downloadedBytes, 6);
       expect(maxActiveSegments, greaterThan(1));
       expect(maxActiveSegments, lessThanOrEqualTo(3));
-      expect(await File(p.join(tempDir.path, 'playlist.mp4')).readAsBytes(), [
-        1,
-        2,
-        3,
-        4,
-        5,
-        6,
-      ]);
+      await _expectHlsOutput(tempDir, finished, 'playlist.mp4');
     } finally {
       await server.close(force: true);
       await serverDone.cancel();
@@ -2226,8 +2223,7 @@ seg-6.ts
   });
 
   test('downloads m3u8 master playlists through the first variant', () async {
-    final first = [10, 11, 12];
-    final second = [13, 14];
+    final [first, second] = await _hlsSegments(2);
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_hls_master_test_',
     );
@@ -2284,11 +2280,7 @@ variants/high.m3u8
 
       final finished = await runner.download(task, onProgress: (_) {});
       expect(finished.state, DownloadState.finished);
-      expect(finished.downloadedBytes, first.length + second.length);
-      expect(await File(p.join(tempDir.path, 'master.mp4')).readAsBytes(), [
-        ...first,
-        ...second,
-      ]);
+      await _expectHlsOutput(tempDir, finished, 'master.mp4');
     } finally {
       await server.close(force: true);
       await serverDone.cancel();
@@ -2369,8 +2361,7 @@ high.m3u8
       0,
       7,
     ]);
-    final secondPlain = utf8Bytes('second clear transport stream chunk');
-    final firstPlain = utf8Bytes('first clear transport chunk');
+    final [firstPlain, secondPlain] = await _hlsSegments(2);
     final firstEncrypted = _encryptAes128Cbc(
       Uint8List.fromList(firstPlain),
       key,
@@ -2435,11 +2426,7 @@ seg-2.ts
 
       final finished = await runner.download(task, onProgress: (_) {});
       expect(finished.state, DownloadState.finished);
-      expect(finished.downloadedBytes, firstPlain.length + secondPlain.length);
-      expect(await File(p.join(tempDir.path, 'playlist.mp4')).readAsBytes(), [
-        ...firstPlain,
-        ...secondPlain,
-      ]);
+      await _expectHlsOutput(tempDir, finished, 'playlist.mp4');
     } finally {
       await server.close(force: true);
       await serverDone.cancel();

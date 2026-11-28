@@ -154,6 +154,27 @@ void main() {
     );
     expect(await File('${directory.path}/file.bin').readAsString(), 'NEjunk');
   });
+  test(
+    'old Last-Modified checkpoint is replaced with a full download',
+    () async {
+      const modified = 'Sat, 28 Nov 2026 00:00:00 GMT';
+      await seed(bytes: 'OL', validator: modified);
+      handler = (request) async {
+        expect(request.headers.value('range'), isNull);
+        expect(request.headers.value('if-range'), isNull);
+        request.response.headers.set('last-modified', modified);
+        request.response.write('NEW!');
+        await request.response.close();
+      };
+      final result = await runner.downloadHttp(
+        task,
+        threadCount: 1,
+        onProgress: (_) {},
+      );
+      expect(result.state, DownloadState.finished);
+      expect(await File('${directory.path}/file.bin').readAsString(), 'NEW!');
+    },
+  );
   test('pause interrupts a stalled response before headers', () async {
     final entered = Completer<void>();
     handler = (request) async {

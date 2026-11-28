@@ -1,6 +1,6 @@
 use crate::{DownloadRequest, DownloadState, DownloadTask};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::Write;
 #[cfg(target_os = "android")]
 use std::os::fd::AsRawFd;
@@ -17,6 +17,8 @@ static STORE_READ_CACHE: LazyLock<Mutex<VecDeque<(PathBuf, Arc<StoreSnapshot>)>>
     LazyLock::new(|| Mutex::new(VecDeque::new()));
 const MAX_CACHED_STORES: usize = 4;
 const MAX_CACHED_JSON_BYTES: usize = 16 * 1024 * 1024;
+static INTERRUPTED_RUNS: LazyLock<std::sync::Mutex<HashSet<(PathBuf, String)>>> =
+    LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 
 struct StoreSnapshot {
     bytes: Vec<u8>,
@@ -77,6 +79,14 @@ impl TaskStore {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn note_interrupted_run(&self, id: &str) {
+        // 作者: long。磁盘仍损坏时不能覆盖 JSON；记录本进程已停止的任务，恢复读取后无需再等五分钟。
+        INTERRUPTED_RUNS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((self.path.clone(), id.to_owned()));
     }
 
     pub async fn list(&self) -> Result<Vec<DownloadTask>, TaskStoreError> {
@@ -184,6 +194,7 @@ impl TaskStore {
         &self,
         id: &str,
     ) -> Result<Option<std::fs::File>, TaskStoreError> {
+        reject_store_symlink(&self.path)?;
         use sha2::{Digest, Sha256};
         // 作者: long
         // 执行锁贯穿下载、暂停收尾和自动重试；即使任务已被重新排队，也不能让另一个
@@ -463,14 +474,23 @@ impl TaskStore {
         let mut file = None;
         let now = now_ms();
         let mut recovered = Vec::new();
+        let interrupted: HashSet<String> = INTERRUPTED_RUNS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .iter()
+            .filter(|(path, _)| path == &self.path)
+            .map(|(_, id)| id.clone())
+            .collect();
 
         for (index, task) in snapshot.file.tasks.iter().enumerate() {
             if task.state != DownloadState::Running {
                 continue;
             }
-            if minimum_age.is_some_and(|minimum_age| {
-                now.saturating_sub(task.updated_at_ms) < minimum_age.as_millis()
-            }) {
+            if !interrupted.contains(&task.id)
+                && minimum_age.is_some_and(|minimum_age| {
+                    now.saturating_sub(task.updated_at_ms) < minimum_age.as_millis()
+                })
+            {
                 continue;
             }
 
@@ -490,10 +510,21 @@ impl TaskStore {
             self.write_file(&file).await?;
         }
 
+        INTERRUPTED_RUNS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .retain(|(path, id)| {
+                path != &self.path
+                    || (snapshot.indices.get(id).is_some_and(|index| {
+                        snapshot.file.tasks[*index].state == DownloadState::Running
+                    }) && !recovered.iter().any(|task| &task.id == id))
+            });
+
         Ok(recovered)
     }
 
     async fn lock_for_write(&self) -> Result<std::fs::File, TaskStoreError> {
+        reject_store_symlink(&self.path)?;
         let mut lock_path = self.path.as_os_str().to_os_string();
         lock_path.push(".lock");
         let lock_path = PathBuf::from(lock_path);
@@ -527,6 +558,7 @@ impl TaskStore {
     }
 
     async fn read_snapshot(&self) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
+        reject_store_symlink(&self.path)?;
         if !self.path.exists() {
             if let Some(legacy_path) = legacy_default_store_path_for(&self.path)
                 && legacy_path.exists()
@@ -625,6 +657,7 @@ fn android_lock_file(file: &std::fs::File, nonblocking: bool) -> std::io::Result
 }
 
 pub(crate) fn persist_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
+    reject_store_symlink(path)?;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let mut temp_file = NamedTempFile::new_in(parent)?;
     temp_file.write_all(bytes)?;
@@ -634,6 +667,33 @@ pub(crate) fn persist_atomically(path: &Path, bytes: &[u8]) -> Result<(), std::i
         .persist(path)
         .map_err(|error| std::io::Error::new(error.error.kind(), error.error))?;
     Ok(())
+}
+
+fn reject_store_symlink(path: &Path) -> std::io::Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            // 作者: long。原子替换会替换链接本身；拒绝队列别名，防止同一任务静默分叉到两份 JSON。
+            if metadata.file_type().is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "队列或检查点不能是符号链接，请使用真实文件路径",
+                ));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "队列或检查点不能是重解析链接",
+                    ));
+                }
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
 }
 
 fn now_ms() -> u128 {

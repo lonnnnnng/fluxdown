@@ -34,6 +34,7 @@ import appMark from "../src-tauri/icons/source.svg";
 import packageInfo from "../package.json";
 import { VirtualTaskList } from "./VirtualTaskList";
 import { applyQueueDelta } from "./queueSnapshot";
+import { persistSettings, stripSftpJumpPassword } from "./settingsStorage";
 import type { QueueDelta, QueueSnapshot } from "./queueSnapshot";
 import "./App.css";
 
@@ -493,27 +494,11 @@ function loadSettings(): Settings {
   }
 }
 
-function saveSettings(settings: Settings) {
+function saveSettings(settings: Settings): string | null {
   try {
-    // 作者: long
-    // 跳板地址只允许作为无密码的连接入口落盘；密码应由 SSH agent 提供，避免误把 URL 凭据写入浏览器存储。
-    const persisted = { ...settings, sftpJump: stripSftpJumpPassword(settings.sftpJump) };
-    window.localStorage.setItem(settingsKey, JSON.stringify(persisted));
+    return persistSettings(settings, window.localStorage, settingsKey);
   } catch {
-    // Local storage can be unavailable in restricted web previews.
-  }
-}
-
-function stripSftpJumpPassword(value: string): string {
-  const trimmed = value.trim();
-  if (!trimmed) return "";
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol.toLowerCase() !== "sftp:" || !parsed.password) return trimmed;
-    parsed.password = "";
-    return parsed.toString();
-  } catch {
-    return trimmed;
+    return "无法访问本机设置存储，请检查权限后重试保存。";
   }
 }
 
@@ -881,6 +866,7 @@ function App() {
   const [page, setPage] = useState<Page>("queue");
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [settingsError, setSettingsError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   const [message, setMessage] = useState("就绪");
   const [searchQuery, setSearchQuery] = useState("");
@@ -1080,8 +1066,18 @@ function App() {
     }
   }, [settings, refreshTasks]);
 
+  const persistCurrentSettings = useCallback((value: Settings) => {
+    const error = saveSettings(value);
+    setSettingsError(error);
+    return error;
+  }, []);
+
   useEffect(() => {
-    saveSettings(settings);
+    const error = saveSettings(settings);
+    let active = true;
+    // 作者: long。存储结果在本轮 effect 完成后反馈，清理时丢弃旧设置的迟到结果。
+    queueMicrotask(() => { if (active) setSettingsError(error); });
+    return () => { active = false; };
   }, [settings]);
 
   const runUpdateCheck = useCallback(async () => {
@@ -1110,9 +1106,22 @@ function App() {
     }
   }, []);
 
-  const closeUpdateDialog = useCallback(() => {
+  const closeUpdateDialog = useCallback(async () => {
+    const generation = updateGeneration.current;
+    try {
+      const cancelled = await invoke<boolean>("cancel_update");
+      if (generation !== updateGeneration.current) return;
+      if (cancelled === false) {
+        setUpdateDialogState("installReady");
+        return;
+      }
+    } catch (error) {
+      if (generation !== updateGeneration.current) return;
+      setUpdateError(safeErrorText(error));
+      setUpdateDialogState("error");
+      return;
+    }
     updateGeneration.current++;
-    void invoke("cancel_update").catch(() => null);
     setUpdateDialogState("closed");
     setUpdateError("");
   }, []);
@@ -2086,6 +2095,8 @@ function App() {
         </main>
       ) : (
           <SettingsPage
+            persistenceError={settingsError}
+            onSave={persistCurrentSettings}
             doctorReport={doctorReport}
             onBack={() => setPage("queue")}
             onChange={updateSettings}
@@ -3329,6 +3340,8 @@ function PropertyDialog({
 }
 
 function SettingsPage({
+  persistenceError,
+  onSave,
   doctorReport,
   onBack,
   onChange,
@@ -3338,6 +3351,8 @@ function SettingsPage({
   onRefreshDoctor,
   settings,
 }: {
+  persistenceError: string | null;
+  onSave: (settings: Settings) => string | null;
   doctorReport: DoctorReport | null;
   onBack: () => void;
   onChange: (patch: Partial<Settings>) => void;
@@ -3380,7 +3395,7 @@ function SettingsPage({
     // 作者: long
     // 设置页变更会影响新建任务和队列运行参数，统一走外层状态更新，再由根组件持久化到本机存储。
     onChange(patch);
-    setNotice(`${label} 已更新，设置会自动保存`);
+    setNotice(`${label} 已修改`);
   }
 
   async function saveCredential() {
@@ -3433,8 +3448,8 @@ function SettingsPage({
         }
       }
     }
-    saveSettings(nextSettings);
-    setNotice("设置已保存到本机");
+    const error = onSave(nextSettings);
+    setNotice(error ?? "设置已保存到本机");
   }
 
   function commitSpeedLimit() {
@@ -3533,7 +3548,7 @@ function SettingsPage({
           </div>
         </header>
         <div className="settingsNotice" data-settings-notice="detail">
-          {notice}
+          {persistenceError ?? notice}
         </div>
 
         <div className="settingsLayout">

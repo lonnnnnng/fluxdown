@@ -219,6 +219,42 @@ void main() {
   );
 
   test(
+    'Dart HLS format rejection preserves TS through the download entry point',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final listening = server.listen((request) async {
+        if (request.uri.path.endsWith('.m3u8')) {
+          request.response.write(
+            '#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n',
+          );
+        } else {
+          request.response.add([0x47, 0, 1]);
+        }
+        await request.response.close();
+      });
+      try {
+        final result = await MobileDownloadRunner().downloadM3u8(
+          task.copyWith(source: 'http://127.0.0.1:${server.port}/movie.m3u8'),
+          threadCount: 1,
+          onProgress: (_) {},
+        );
+        expect(result.state, DownloadState.failed);
+        expect(result.hlsPendingFinalize, isTrue);
+        expect(result.error, contains('不完整'));
+        expect(await File('${directory.path}/movie.ts').readAsBytes(), [
+          0x47,
+          0,
+          1,
+        ]);
+        expect(await File('${directory.path}/movie.mp4').exists(), isFalse);
+      } finally {
+        await server.close(force: true);
+        await listening.cancel();
+      }
+    },
+  );
+
+  test(
     'oversized PES preserves input and removes temporary spool files',
     () async {
       final source = File('${directory.path}/large.ts');

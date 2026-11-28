@@ -14,6 +14,10 @@ class TsRemuxLimit extends FormatException {
   const TsRemuxLimit() : super('TS 单个媒体包或轨道数量超过安全上限，请选择保留 TS。');
 }
 
+class TsRemuxInvalid extends FormatException {
+  const TsRemuxInvalid(super.message);
+}
+
 const maxDartTsPesBytes = 8 * 1024 * 1024;
 
 Future<int> remuxTsFileToFragmentedMp4({
@@ -45,6 +49,8 @@ Future<int> remuxTsFileToFragmentedMp4({
       completion.completeError(const TsRemuxLimit());
     } else if (message is Map && message['cancelled'] == true) {
       completion.completeError(const TsRemuxCancelled());
+    } else if (message is Map && message['invalid'] is String) {
+      completion.completeError(TsRemuxInvalid(message['invalid'] as String));
     } else if (message is String) {
       completion.completeError(FormatException(message));
     } else if (message is List) {
@@ -108,6 +114,8 @@ Future<void> _remuxWorker(List<Object> args) async {
     reply.send({'limit': true});
   } on TsRemuxCancelled {
     reply.send({'cancelled': true});
+  } on TsRemuxInvalid catch (error) {
+    reply.send({'invalid': error.message});
   } catch (error) {
     reply.send(error.toString());
   } finally {
@@ -140,6 +148,9 @@ Future<int> _remuxBounded(
       }
       pending = available - complete;
       buffer.setRange(0, pending, buffer, complete);
+    }
+    if (pending != 0) {
+      throw const TsRemuxInvalid('TS 文件尾部不完整，请重新下载或保留 TS。');
     }
     final program = parser.finish();
     await spool.finish();
@@ -180,7 +191,10 @@ class _TsProgramParser {
 
   void addPacket(Uint8List packet) {
     if (packet[0] != 0x47) {
-      throw const FormatException('MPEG-TS sync byte is missing.');
+      throw const TsRemuxInvalid('MPEG-TS sync byte is missing.');
+    }
+    if ((packet[1] & 0x80) != 0) {
+      throw const TsRemuxInvalid('TS 包包含传输错误，不能封装为完整 MP4。');
     }
 
     final payloadStart = (packet[1] & 0x40) != 0;
@@ -261,6 +275,12 @@ class _TsProgramParser {
       final infoLength =
           ((section[offset + 3] & 0x0f) << 8) | section[offset + 4];
       if (streamType == 0x1b || streamType == 0x0f) {
+        // 作者: long。当前输出只定义一条视频与一条音频轨，不能把不同 PID 的样本混进同一轨。
+        if (_streamTypes.entries.any(
+          (entry) => entry.key != pid && entry.value == streamType,
+        )) {
+          throw const TsRemuxInvalid('暂不支持多视频或多音轨 TS 转封装，请选择保留 TS。');
+        }
         _streamTypes[pid] = streamType;
         if (_streamTypes.length > 8) throw const TsRemuxLimit();
       }
@@ -429,6 +449,11 @@ class _PesPacket {
       return null;
     }
     final flags = (bytes[7] >> 6) & 0x03;
+    final packetLength = (bytes[4] << 8) | bytes[5];
+    final end = packetLength == 0 ? bytes.length : 6 + packetLength;
+    if (end > bytes.length) {
+      throw const TsRemuxInvalid('TS 媒体包被截断，不能封装为完整 MP4。');
+    }
     final headerLength = bytes[8];
     int? pts;
     int? dts;
@@ -439,12 +464,12 @@ class _PesPacket {
       dts = _readPts(bytes, 14);
     }
     final payloadOffset = 9 + headerLength;
-    if (payloadOffset > bytes.length) {
-      return null;
+    if (payloadOffset > end) {
+      throw const TsRemuxInvalid('TS 媒体包头不完整。');
     }
     return _PesPacket(
       streamType: streamType,
-      payload: Uint8List.sublistView(bytes, payloadOffset),
+      payload: Uint8List.sublistView(bytes, payloadOffset, end),
       pts: pts,
       dts: dts,
     );

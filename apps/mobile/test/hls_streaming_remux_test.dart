@@ -32,6 +32,7 @@ void main() {
         int seconds = 3,
         bool audio = true,
         bool large = false,
+        bool multipleAudio = false,
       }) async {
         final source = File('${directory.path}/$name.ts');
         final process = await Process.run('ffmpeg', [
@@ -50,6 +51,7 @@ void main() {
           ],
           '-t',
           '$seconds',
+          if (multipleAudio) ...['-map', '0:v', '-map', '1:a', '-map', '1:a'],
           '-c:v',
           'libx264',
           '-preset',
@@ -142,6 +144,42 @@ void main() {
             await verify(source, output, audio: audio);
           },
         );
+      }
+
+      test('multiple AAC tracks fail without publishing a mixed MP4', () async {
+        final source = await fixture('multi-audio', multipleAudio: true);
+        final output = File('${directory.path}/output.mp4');
+        await output.writeAsString('KEEP');
+        await expectLater(
+          remuxTsFileToFragmentedMp4(sourceTs: source, outputMp4: output),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              contains('多音轨'),
+            ),
+          ),
+        );
+        expect(await output.readAsString(), 'KEEP');
+        expect(await source.length(), greaterThan(0));
+      });
+
+      for (final corruption in ['tail', 'transport-error']) {
+        test('$corruption fails without publishing a damaged MP4', () async {
+          final source = await fixture('damaged');
+          final bytes = await source.readAsBytes();
+          if (corruption == 'transport-error') bytes[1] |= 0x80;
+          await source.writeAsBytes(
+            corruption == 'tail' ? bytes.sublist(0, bytes.length - 7) : bytes,
+          );
+          final output = File('${directory.path}/output.mp4');
+          await output.writeAsString('KEEP');
+          await expectLater(
+            remuxTsFileToFragmentedMp4(sourceTs: source, outputMp4: output),
+            throwsA(isA<FormatException>()),
+          );
+          expect(await output.readAsString(), 'KEEP');
+        });
       }
 
       test(

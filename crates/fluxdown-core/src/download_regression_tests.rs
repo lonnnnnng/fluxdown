@@ -2,6 +2,290 @@ use super::*;
 use crate::{DownloadState, QueueRunner, QueueRunnerOptions, TaskStore};
 use tokio::net::TcpListener;
 
+#[cfg(unix)]
+#[tokio::test]
+async fn output_parent_symlink_cannot_create_files_outside_root() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join("Bundle")).await.unwrap();
+    std::os::unix::fs::symlink(outside.path(), dir.path().join("Bundle/sub")).unwrap();
+    let request = DownloadRequest::new(
+        "magnet:?xt=urn:btih:0123456789012345678901234567890123456789",
+        dir.path(),
+    );
+    assert!(
+        claim_paths(
+            &request,
+            vec![dir.path().join("Bundle/sub/new/file.bin")],
+            false
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+    assert!(
+        claim_paths(
+            &request,
+            vec![dir.path().join("Bundle/normal/file.bin")],
+            false
+        )
+        .await
+        .is_ok()
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn queue_symlink_is_rejected_without_replacing_the_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = TaskStore::new(dir.path().join("queue.json"));
+    let task = original
+        .enqueue(DownloadRequest::new(
+            "https://example.test/file.bin",
+            dir.path(),
+        ))
+        .await
+        .unwrap();
+    let alias_path = dir.path().join("alias.json");
+    std::os::unix::fs::symlink(original.path(), &alias_path).unwrap();
+    let alias = TaskStore::new(&alias_path);
+    assert!(alias.list().await.is_err());
+    assert!(alias.request_restart(&task.id).await.is_err());
+    assert!(alias.try_lock_task(&task.id).await.is_err());
+    assert!(
+        std::fs::symlink_metadata(alias_path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        original.get(&task.id).await.unwrap().revision,
+        task.revision
+    );
+}
+
+#[tokio::test]
+async fn last_modified_checkpoint_does_not_splice_replaced_content() {
+    let modified = "Sat, 28 Nov 2026 00:00:00 GMT";
+    let (base, server) = serve(move |request| {
+        assert!(!request.to_ascii_lowercase().contains("range:"));
+        response("200 OK", &format!("Last-Modified: {modified}\r\n"), "NEW!")
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let source = format!("{base}/file.bin");
+    seed(dir.path(), &source, b"OL").await;
+    let checkpoint_path = http_resume_path(&dir.path().join("file.bin"));
+    let mut checkpoint: HttpCheckpoint =
+        serde_json::from_slice(&fs::read(&checkpoint_path).await.unwrap()).unwrap();
+    checkpoint.validator = Some(HttpValidator {
+        kind: "last-modified".into(),
+        value: modified.into(),
+    });
+    fs::write(checkpoint_path, serde_json::to_vec(&checkpoint).unwrap())
+        .await
+        .unwrap();
+    let summary = DownloadEngine::new()
+        .download(DownloadRequest::new(source, dir.path()))
+        .await
+        .unwrap();
+    assert_eq!(summary.resumed_from, 0);
+    assert_eq!(fs::read(summary.output_path).await.unwrap(), b"NEW!");
+    server.abort();
+}
+
+#[tokio::test]
+async fn hls_variant_preview_rejects_oversized_metadata() {
+    let (base, server) =
+        serve(|_| "HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\nConnection: close\r\n\r\n".into())
+            .await;
+    let result = hls_variants(&format!("{base}/index.m3u8")).await;
+    assert!(result.unwrap_err().to_string().contains("安全大小"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn implicit_ftps_protection_commands_precede_data_transfer() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut socket = BufReader::new(socket);
+        socket.get_mut().write_all(b"220 ready\r\n").await.unwrap();
+        for expected in ["PBSZ 0\r\n", "PROT P\r\n"] {
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            assert_eq!(line, expected);
+            socket.get_mut().write_all(b"200 ok\r\n").await.unwrap();
+        }
+    });
+    let mut ftp = AsyncFtpStream::connect(address).await.unwrap();
+    protect_ftp_data(&mut ftp).await.unwrap();
+    server.await.unwrap();
+    assert!(matches!(
+        map_ftp_data_error(
+            Protocol::Ftps,
+            suppaftp::FtpError::ConnectionError(std::io::ErrorKind::TimedOut.into())
+        ),
+        DownloadError::Ftp(_)
+    ));
+}
+
+#[tokio::test]
+async fn transient_store_corruption_cancels_running_transfer_and_settles_after_restore() {
+    for restore_after_ms in [600, 2800] {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut input = [0; 8192];
+            assert!(socket.read(&mut input).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\nETag: \"v1\"\r\n\r\n")
+                .await
+                .unwrap();
+            for _ in 0..1024 {
+                if socket.write_all(&[1; 1024]).await.is_err() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(dir.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new(
+                format!("http://{address}/file.bin"),
+                dir.path(),
+            ))
+            .await
+            .unwrap();
+        let runner = QueueRunner::new(store.clone());
+        let run = tokio::spawn(async move {
+            runner
+                .run_queued_with_options(
+                    1,
+                    QueueRunnerOptions {
+                        retry_attempts: 0,
+                        download: DownloadOptions {
+                            thread_count: 1,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                )
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while store.get(&task.id).await.unwrap().downloaded_bytes == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .unwrap();
+        let snapshot = fs::read(store.path()).await.unwrap();
+        fs::write(store.path(), b"{").await.unwrap();
+        tokio::time::sleep(Duration::from_millis(restore_after_ms)).await;
+        assert_eq!(fs::read(store.path()).await.unwrap(), b"{");
+        fs::write(store.path(), snapshot).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), run)
+                .await
+                .unwrap()
+                .unwrap()
+                .is_err()
+        );
+        store
+            .recover_stale_running(Duration::from_secs(300))
+            .await
+            .unwrap();
+        let settled = store.get(&task.id).await.unwrap();
+        assert_eq!(settled.state, DownloadState::Paused);
+        assert!(store.try_lock_task(&task.id).await.unwrap().is_some());
+        let bytes = fs::metadata(dir.path().join("file.bin"))
+            .await
+            .unwrap()
+            .len();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(
+            fs::metadata(dir.path().join("file.bin"))
+                .await
+                .unwrap()
+                .len(),
+            bytes
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
+async fn resumed_prefix_is_not_reported_as_fresh_download_speed() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut input = [0; 8192];
+        assert!(socket.read(&mut input).await.unwrap() > 0);
+        socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Length: 1\r\nContent-Range: bytes 65536-65536/65537\r\nETag: \"v1\"\r\n\r\n").await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::new(dir.path().join("queue.json"));
+    let source = format!("http://{address}/file.bin");
+    let task = store
+        .enqueue(DownloadRequest::new(&source, dir.path()))
+        .await
+        .unwrap();
+    let path = dir.path().join("file.bin");
+    let bytes = vec![1; 65536];
+    drop(claim_output_paths(&task.request(), false).await.unwrap());
+    fs::write(&path, &bytes).await.unwrap();
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    save_http_checkpoint(
+        &http_resume_path(&path),
+        &sha256_bytes(&source),
+        &sha256_bytes(&source),
+        Some(HttpValidator {
+            kind: "etag".into(),
+            value: "\"v1\"".into(),
+        }),
+        Some(65537),
+        65536,
+        &hasher,
+    )
+    .unwrap();
+    let runner = QueueRunner::new(store.clone());
+    let id = task.id.clone();
+    let run = tokio::spawn(async move { runner.run_task(&id).await });
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while store.get(&task.id).await.unwrap().downloaded_bytes == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        store
+            .get(&task.id)
+            .await
+            .unwrap()
+            .current_speed_bytes_per_second,
+        0
+    );
+    store
+        .set_state(&task.id, DownloadState::Paused)
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(3), run)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    server.abort();
+}
+
 #[test]
 fn hls_credentials_are_not_forwarded_to_other_origins() {
     let base = Url::parse("https://user:secret@example.test/master.m3u8").unwrap();
