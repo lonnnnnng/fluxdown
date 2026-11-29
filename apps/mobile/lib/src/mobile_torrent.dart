@@ -36,23 +36,51 @@ class TorrentFileSelection {
   final List<int> selectedIndexes;
 }
 
-/// 串行处理原生 torrent 状态，避免异步进度写回顺序反转。
+/// 串行合并原生 torrent 状态，避免慢存储积压旧进度和文件清单。
 ///
-/// 作者: long
-/// libtorrent 的状态回调可能在上一次 Dart 持久化尚未完成时继续到达；
-/// 将每次处理排到同一条链上，才能保证 finished 不会被迟到的 downloading 覆盖。
+/// 作者: long。仅保留一个执行中和一个待处理快照；完成/错误不能被后来的普通进度替换。
 class TorrentUpdateSerializer {
-  Future<void> _tail = Future<void>.value();
+  TorrentUpdateSerializer({required this.onError});
 
-  Future<void> enqueue(Future<void> Function() action) {
-    final result = _tail.then<void>((_) => action());
-    // 作者: long
-    // 单次状态处理失败不能毒化整个更新链，后续 native 状态仍需继续送达。
-    _tail = result.then<void>(
-      (_) {},
-      onError: (Object error, StackTrace stackTrace) {},
-    );
-    return result;
+  final void Function(Object error, StackTrace stackTrace) onError;
+  Future<void> Function()? _pending;
+  bool _pendingTerminal = false;
+  bool _running = false;
+  bool _closed = false;
+  Completer<void>? _idle;
+
+  Future<void> get idle => _idle?.future ?? Future<void>.value();
+
+  void enqueue(Future<void> Function() action, {bool terminal = false}) {
+    if (_closed || _pendingTerminal) return;
+    _pending = action;
+    _pendingTerminal = terminal;
+    if (!_running) {
+      _running = true;
+      _idle = Completer<void>();
+      unawaited(_drain());
+    }
+  }
+
+  Future<void> _drain() async {
+    while (_pending != null) {
+      final action = _pending!;
+      _pending = null;
+      _pendingTerminal = false;
+      try {
+        await action();
+      } catch (error, stackTrace) {
+        onError(error, stackTrace);
+      }
+    }
+    _running = false;
+    _idle!.complete();
+  }
+
+  void close() {
+    _closed = true;
+    _pending = null;
+    _pendingTerminal = false;
   }
 }
 
@@ -147,6 +175,7 @@ class MobileTorrentRunner {
     StreamSubscription<Map<int, TorrentInfo>>? subscription;
     Timer? cancelPoller;
     Timer? statePoller;
+    TorrentUpdateSerializer? updateSerializer;
     var preserveHandleOnCancel = false;
     try {
       var current = task.copyWith(
@@ -354,6 +383,7 @@ class MobileTorrentRunner {
         );
         await onProgress(current);
 
+        if (completion.isCompleted) return;
         // 作者: long
         // 只有 native 完成状态代表 piece 已校验并准备好落盘；totalDone 可能在磁盘写入完成前
         // 先达到目标值，不能用它提前结束任务，否则 handle 被移除后会留下空文件或半成品。
@@ -398,15 +428,22 @@ class MobileTorrentRunner {
         }
       }
 
-      final updateSerializer = TorrentUpdateSerializer();
-      Future<void> dispatch(TorrentInfo info) async {
-        try {
-          await updateSerializer.enqueue(() => emit(info));
-        } catch (error, stackTrace) {
+      final updates = TorrentUpdateSerializer(
+        onError: (error, stackTrace) {
           if (!completion.isCompleted) {
             completion.completeError(error, stackTrace);
           }
-        }
+        },
+      );
+      updateSerializer = updates;
+      void dispatch(TorrentInfo info) {
+        updates.enqueue(
+          () => emit(info),
+          terminal:
+              info.state == TorrentState.error ||
+              info.isFinished ||
+              info.state.isDone,
+        );
       }
 
       subscription = engine.torrentUpdates.listen(
@@ -415,7 +452,7 @@ class MobileTorrentRunner {
           if (info == null) {
             return;
           }
-          unawaited(dispatch(info));
+          dispatch(info);
         },
         onError: (Object error, StackTrace stackTrace) {
           if (!completion.isCompleted) {
@@ -429,27 +466,21 @@ class MobileTorrentRunner {
       }
       final initial = engine.torrents[torrentId];
       if (initial != null) {
-        await dispatch(initial);
+        dispatch(initial);
       }
 
-      var pollDispatchInFlight = false;
       // 作者: long
       // 原生最后一个完成事件可能早于文件 flush 到达 Dart，且某些 libtorrent 版本不会再次发出相同快照；
       // 低频读取当前 torrent 状态，确保输出文件就绪后仍能完成任务并持久化最终进度。
       statePoller = Timer.periodic(const Duration(milliseconds: 500), (_) {
-        if (completion.isCompleted || pollDispatchInFlight) {
+        if (completion.isCompleted) {
           return;
         }
         final snapshot = engine.torrents[torrentId];
         if (snapshot == null) {
           return;
         }
-        pollDispatchInFlight = true;
-        unawaited(
-          dispatch(snapshot).whenComplete(() {
-            pollDispatchInFlight = false;
-          }),
-        );
+        dispatch(snapshot);
       });
 
       cancelPoller = Timer.periodic(const Duration(milliseconds: 250), (_) {
@@ -467,6 +498,7 @@ class MobileTorrentRunner {
     } finally {
       cancelPoller?.cancel();
       statePoller?.cancel();
+      updateSerializer?.close();
       await subscription?.cancel();
       final discardRequested = _discardRequested.contains(task.id);
       final keepPausedHandle = preserveHandleOnCancel && !discardRequested;

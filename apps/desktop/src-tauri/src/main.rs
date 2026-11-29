@@ -559,6 +559,7 @@ fn runner_options_with_known_hosts(
 ) -> Result<QueueRunnerOptions, String> {
     let sftp_jump = normalize_sftp_jump(sftp_jump, sftp_jump_known_hosts)?;
     Ok(QueueRunnerOptions {
+        include_task_reports: false,
         retry_attempts: retry_attempts.unwrap_or(DEFAULT_RETRY_ATTEMPTS).min(10),
         download: DownloadOptions::new(
             // 作者: long
@@ -2438,8 +2439,14 @@ mod tests {
         assert_eq!(report.started, 1);
         assert_eq!(report.finished, 0);
         assert_eq!(report.failed, 1);
-        assert_eq!(report.tasks[0].state, DownloadState::Failed);
-        let error = report.tasks[0].error.as_deref().unwrap_or_default();
+        assert!(report.tasks.is_empty());
+        // 作者: long。GUI 轻报告只保留统计，错误详情必须仍可从持久化任务读取。
+        let saved = TaskStore::new(default_store_path())
+            .get(&task.id)
+            .await
+            .unwrap();
+        assert_eq!(saved.state, DownloadState::Failed);
+        let error = saved.error.as_deref().unwrap_or_default();
         assert!(error.contains("SHA-256 mismatch"), "{error}");
         assert!(error.contains(wrong_sha256), "{error}");
     }
@@ -2868,8 +2875,7 @@ mod tests {
         assert_eq!(report.started, 1);
         assert_eq!(report.finished, 0);
         assert_eq!(report.failed, 0);
-        assert_eq!(report.tasks[0].id, task_id);
-        assert_eq!(report.tasks[0].state, DownloadState::Paused);
+        assert!(report.tasks.is_empty());
         assert!(list_downloads().await.unwrap().is_empty());
     }
 
@@ -2912,7 +2918,7 @@ mod tests {
         assert_eq!(report.started, 1);
         assert_eq!(report.finished, 0);
         assert_eq!(report.failed, 0);
-        assert_eq!(report.tasks[0].state, DownloadState::Paused);
+        assert!(report.tasks.is_empty());
 
         let paused_task = list_downloads()
             .await

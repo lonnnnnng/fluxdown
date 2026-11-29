@@ -75,6 +75,7 @@ pub struct QueueRunnerOptions {
     pub restart_existing: bool,
     pub concurrency: Option<usize>,
     pub task_ids: Option<HashSet<String>>,
+    pub include_task_reports: bool,
 }
 
 impl Default for QueueRunnerOptions {
@@ -85,6 +86,7 @@ impl Default for QueueRunnerOptions {
             restart_existing: false,
             concurrency: None,
             task_ids: None,
+            include_task_reports: true,
         }
     }
 }
@@ -136,36 +138,37 @@ impl QueueRunner {
         let mut poll_interval = tokio::time::interval(Duration::from_millis(250));
         let result = async {
             loop {
-                let snapshot = self.store.list().await?;
+                let snapshot = self.store.scheduling_snapshot().await?;
                 let external_running = snapshot
                     .iter()
-                    .filter(|task| {
-                        task.state == DownloadState::Running && !active_ids.contains(&task.id)
+                    .filter(|(id, state)| {
+                        *state == DownloadState::Running && !active_ids.contains(id)
                     })
                     .count();
                 let queued = snapshot
                     .into_iter()
-                    .filter(|task| {
-                        task.state == DownloadState::Queued
-                            && !active_ids.contains(&task.id)
-                            && options
-                                .task_ids
-                                .as_ref()
-                                .is_none_or(|ids| ids.contains(&task.id))
+                    .filter(|(id, state)| {
+                        *state == DownloadState::Queued
+                            && !active_ids.contains(id)
+                            && options.task_ids.as_ref().is_none_or(|ids| ids.contains(id))
                     })
+                    .map(|(id, _)| id)
                     .collect::<Vec<_>>();
                 let queued_count = queued.len();
 
-                for task in &queued {
-                    if seen_queued_ids.insert(task.id.clone()) {
+                for id in &queued {
+                    if seen_queued_ids.insert(id.clone()) {
                         total_queued += 1;
                     }
                 }
 
                 let available_slots =
                     concurrency.saturating_sub(external_running.saturating_add(active_ids.len()));
-                for task in queued.into_iter().take(available_slots) {
-                    let task_id = task.id.clone();
+                for task_id in queued.into_iter().take(available_slots) {
+                    let task = match self.store.queued_task(&task_id).await? {
+                        Some(task) => task,
+                        None => continue,
+                    };
                     active_ids.insert(task_id.clone());
                     let store = self.store.clone();
                     let engine = self.engine.clone();
@@ -219,7 +222,10 @@ impl QueueRunner {
                             DownloadState::Failed => failed += 1,
                             _ => {}
                         }
-                        tasks.push(task);
+                        // 作者: long。GUI 从 store 刷新详情，持续队列无需再累积一份已完成任务的完整元数据。
+                        if options.include_task_reports {
+                            tasks.push(task);
+                        }
                     }
                     _ = poll_interval.tick() => {}
                 }
@@ -509,8 +515,8 @@ async fn run_one(
                     cancel.cancel();
                     break;
                 }
-                match store.get(&task_id).await {
-                    Ok(current) if current.state != DownloadState::Running => {
+                match store.state(&task_id).await {
+                    Ok(state) if state != DownloadState::Running => {
                         cancel.cancel();
                         break;
                     }
@@ -911,6 +917,7 @@ mod tests {
                 2,
                 QueueRunnerOptions {
                     download: DownloadOptions::new(1, None),
+                    include_task_reports: false,
                     ..Default::default()
                 },
             )
@@ -922,6 +929,7 @@ mod tests {
         assert_eq!(report.started, 3);
         assert_eq!(report.finished, 3);
         assert_eq!(report.failed, 0);
+        assert!(report.tasks.is_empty());
         assert_eq!(max_active.load(Ordering::SeqCst), 2);
         assert!(
             tasks

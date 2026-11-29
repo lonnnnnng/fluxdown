@@ -2,6 +2,20 @@ use fluxdown_core::DownloadTask;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
+use std::io::{self, Write};
+
+struct FingerprintWriter(Sha256);
+
+impl Write for FingerprintWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct QueueSnapshotCache {
@@ -33,7 +47,10 @@ impl QueueSnapshotCache {
         let mut digest = Sha256::new();
         for task in tasks {
             // 作者: long。恢复备份或外部编辑可能保留旧 revision；对完整记录取指纹，不能漏掉同版本内容变化。
-            let fingerprint: [u8; 32] = Sha256::digest(serde_json::to_vec(&task)?).into();
+            // 作者: long。序列化直接进入摘要，避免每次刷新为大型文件清单分配完整 JSON 字节副本。
+            let mut writer = FingerprintWriter(Sha256::new());
+            serde_json::to_writer(&mut writer, &task)?;
+            let fingerprint: [u8; 32] = writer.0.finalize().into();
             digest.update(fingerprint);
             order.push(task.id.clone());
             fingerprints.insert(task.id.clone(), fingerprint);

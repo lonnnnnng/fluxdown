@@ -872,6 +872,10 @@ fn queue_options_from_json(raw: &str) -> Result<(usize, QueueRunnerOptions), Str
         concurrency,
         QueueRunnerOptions {
             concurrency: Some(concurrency),
+            include_task_reports: object
+                .get("includeTaskReports")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
             // 作者: long。Flutter 的凭据快照仅覆盖本次允许的任务，私钥和后来加入的任务必须留给下一轮调度。
             task_ids: object
                 .get("taskIds")
@@ -1098,6 +1102,18 @@ mod tests {
 
     #[test]
     fn native_queue_allowlist_distinguishes_empty_from_unrestricted() {
+        assert!(
+            queue_options_from_json("{}")
+                .unwrap()
+                .1
+                .include_task_reports
+        );
+        assert!(
+            !queue_options_from_json(r#"{"includeTaskReports":false}"#)
+                .unwrap()
+                .1
+                .include_task_reports
+        );
         let (_, options) =
             queue_options_from_json(r#"{"taskIds":["http-1"],"concurrency":1}"#).unwrap();
         assert_eq!(

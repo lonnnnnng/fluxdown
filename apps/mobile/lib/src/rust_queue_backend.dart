@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+import 'package:pointycastle/digests/sha256.dart';
+
 import 'download_task.dart';
 import 'core_bridge.dart';
 import 'ffi/fluxdown_ffi.dart';
@@ -29,6 +32,14 @@ class RustQueueBackend {
   final String storePath;
   String? _knownHosts;
   final _persisted = <String, String>{};
+
+  @visibleForTesting
+  int get rememberedTaskCount => _persisted.length;
+
+  String _fingerprint(Map<String, Object?> payload) => SHA256Digest()
+      .process(utf8.encode(jsonEncode(payload)))
+      .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+      .join();
 
   void setSftpKnownHosts(String? content) {
     _knownHosts = content?.trim().isNotEmpty == true ? content!.trim() : null;
@@ -93,7 +104,7 @@ class RustQueueBackend {
     for (final task in tasks) {
       if (supportsTask(task)) {
         final payload = _taskPayload(task);
-        if (_persisted[task.id] == jsonEncode(payload)) continue;
+        if (_persisted[task.id] == _fingerprint(payload)) continue;
         payloads.add(payload);
       }
     }
@@ -108,12 +119,16 @@ class RustQueueBackend {
   void _remember(FluxDownCoreTask task) {
     final projected = task.toDownloadTask();
     if (projected != null) {
-      _persisted[task.id] = jsonEncode(_taskPayload(projected));
+      // 作者: long。去重仍比较完整内容，但只驻留固定长度摘要，避免重复保存大型 Torrent 文件清单。
+      _persisted[task.id] = _fingerprint(_taskPayload(projected));
     }
   }
 
   List<FluxDownCoreTask> list() {
     final tasks = core.queueList(storePath);
+    final ids = tasks.map((task) => task.id).toSet();
+    // 作者: long。其他执行器也可删除任务，成功读取后的清扫避免已删除任务的缓存永久增长。
+    _persisted.removeWhere((id, _) => !ids.contains(id));
     for (final task in tasks) {
       _remember(task);
     }
@@ -124,7 +139,10 @@ class RustQueueBackend {
 
   FluxDownCoreTask resume(String taskId) => core.queueResume(storePath, taskId);
 
-  void remove(String taskId) => core.queueRemove(storePath, taskId);
+  void remove(String taskId) {
+    core.queueRemove(storePath, taskId);
+    _persisted.remove(taskId);
+  }
 
   FluxDownCoreTask reset(String taskId) => core.queueReset(storePath, taskId);
 
@@ -143,6 +161,7 @@ class RustQueueBackend {
     try {
       final handle = core.queueRunQueuedAsync(storePath, {
         'taskIds': ?taskIds,
+        'includeTaskReports': false,
         'concurrency': concurrency,
         'threadCount': threadCount,
         'retryAttempts': retryAttempts,

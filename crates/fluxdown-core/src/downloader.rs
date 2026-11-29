@@ -2062,7 +2062,7 @@ impl DownloadEngine {
             self.decode_hls_segment(
                 &media_playlist_url,
                 key,
-                &bytes.bytes,
+                bytes.bytes,
                 0,
                 &mut HashMap::new(),
             )
@@ -2134,7 +2134,7 @@ impl DownloadEngine {
                         .decode_hls_segment(
                             &playlist_url,
                             segment.key.as_ref(),
-                            bytes.bytes.as_slice(),
+                            bytes.bytes,
                             segment.media_sequence,
                             &mut key_cache,
                         )
@@ -2143,15 +2143,22 @@ impl DownloadEngine {
                     // 先写临时文件再改名，暂停或进程崩溃时不会留下可被误认成完整分片的半文件。
                     let temporary_cache_path = hls_segment_cache_temp_file(&segment_cache_path);
                     let _ = fs::remove_file(&temporary_cache_path).await;
-                    fs::write(&temporary_cache_path, &segment_bytes).await?;
+                    // 作者: long。fs::write 会为阻塞线程复制整片；File 的分批写入只使用有界的内部缓冲。
+                    let mut cache_file = File::create(&temporary_cache_path).await?;
+                    cache_file.write_all(&segment_bytes).await?;
+                    cache_file.flush().await?;
+                    drop(cache_file);
                     fs::rename(&temporary_cache_path, &segment_cache_path).await?;
                     let cached_sha256 = sha256_bytes(&segment_bytes);
+                    let segment_length = segment_bytes.len() as u64;
+                    // 作者: long。文件已经落盘，等待索引锁/fsync 时不再保留整片媒体载荷。
+                    drop(segment_bytes);
                     {
                         let mut checkpoint = cache_manifest.lock().await;
                         let (manifest, last_persist) = &mut *checkpoint;
                         if let Some(metadata) = manifest.segments.get_mut(segment.index)
                         {
-                            metadata.cached_length = Some(segment_bytes.len() as u64);
+                            metadata.cached_length = Some(segment_length);
                             metadata.cached_sha256 = Some(cached_sha256);
                             metadata.remote_etag = bytes.etag;
                             metadata.final_url_sha256 = Some(bytes.final_url_sha256);
@@ -2164,10 +2171,10 @@ impl DownloadEngine {
                             *last_persist = Instant::now();
                         }
                     }
-                    let total = downloaded.fetch_add(segment_bytes.len() as u64, Ordering::SeqCst)
-                        + segment_bytes.len() as u64;
+                    let total = downloaded.fetch_add(segment_length, Ordering::SeqCst)
+                        + segment_length;
                     emit_progress(&progress, total, None);
-                    Ok((segment.index, segment_bytes.len() as u64))
+                    Ok((segment.index, segment_length))
                 }
             })
             // 作者: long。每片最多 32 MiB，限制并发解密输入，避免手机内存随线程设置无界增长。
@@ -2439,16 +2446,16 @@ impl DownloadEngine {
         &self,
         playlist_url: &Url,
         key: Option<&Key>,
-        segment_bytes: &[u8],
+        segment_bytes: Vec<u8>,
         media_sequence: u64,
         key_cache: &mut HashMap<String, [u8; 16]>,
     ) -> Result<Vec<u8>, DownloadError> {
         let Some(key) = key else {
-            return Ok(segment_bytes.to_vec());
+            return Ok(segment_bytes);
         };
 
         match &key.method {
-            KeyMethod::None => Ok(segment_bytes.to_vec()),
+            KeyMethod::None => Ok(segment_bytes),
             KeyMethod::AES128 => {
                 let key_bytes = self.fetch_hls_key(playlist_url, key, key_cache).await?;
                 let iv = hls_segment_iv(key, media_sequence)?;
@@ -3865,13 +3872,17 @@ fn parse_hls_hex_iv(value: &str) -> Result<[u8; 16], DownloadError> {
 }
 
 fn decrypt_hls_aes128(
-    ciphertext: &[u8],
+    mut ciphertext: Vec<u8>,
     key: [u8; 16],
     iv: [u8; 16],
 ) -> Result<Vec<u8>, DownloadError> {
-    Aes128CbcDec::new(&key.into(), &iv.into())
-        .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
-        .map_err(|error| DownloadError::HlsDecrypt(error.to_string()))
+    // 作者: long。下载缓冲已独占，直接就地解密并去 padding，避免密文/明文各占一份大分片。
+    let length = Aes128CbcDec::new(&key.into(), &iv.into())
+        .decrypt_padded_mut::<Pkcs7>(&mut ciphertext)
+        .map_err(|error| DownloadError::HlsDecrypt(error.to_string()))?
+        .len();
+    ciphertext.truncate(length);
+    Ok(ciphertext)
 }
 
 // FTPS 数据连接建立阶段的 TLS 错误通常是服务器强制会话复用（vsftpd/Rebex 类）所致；
@@ -5612,10 +5623,30 @@ fn main() {{
         let plain = b"clear transport stream bytes";
         let ciphertext =
             Aes128CbcEnc::new(&key.into(), &iv.into()).encrypt_padded_vec_mut::<Pkcs7>(plain);
+        let allocation = ciphertext.as_ptr();
 
-        let decrypted = decrypt_hls_aes128(&ciphertext, key, iv).unwrap();
+        let decrypted = decrypt_hls_aes128(ciphertext, key, iv).unwrap();
 
         assert_eq!(decrypted, plain);
+        assert_eq!(decrypted.as_ptr(), allocation);
+    }
+
+    #[tokio::test]
+    async fn plaintext_hls_keeps_download_buffer() {
+        let bytes = vec![7_u8; 1024];
+        let allocation = bytes.as_ptr();
+        let decoded = DownloadEngine::new()
+            .decode_hls_segment(
+                &Url::parse("https://example.test/index.m3u8").unwrap(),
+                None,
+                bytes,
+                0,
+                &mut HashMap::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(decoded.as_ptr(), allocation);
+        assert_eq!(decoded, vec![7_u8; 1024]);
     }
 
     #[test]

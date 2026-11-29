@@ -94,6 +94,31 @@ impl TaskStore {
         Ok(self.read_snapshot().await?.file.tasks.clone())
     }
 
+    pub async fn scheduling_snapshot(
+        &self,
+    ) -> Result<Vec<(String, DownloadState)>, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        // 作者: long。调度只依赖 ID/状态，不能每 250ms 复制所有历史任务的 Torrent 文件清单。
+        Ok(self
+            .read_snapshot()
+            .await?
+            .file
+            .tasks
+            .iter()
+            .map(|task| (task.id.clone(), task.state))
+            .collect())
+    }
+
+    pub async fn state(&self, id: &str) -> Result<DownloadState, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let snapshot = self.read_snapshot().await?;
+        snapshot
+            .indices
+            .get(id)
+            .map(|index| snapshot.file.tasks[*index].state)
+            .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
+    }
+
     pub async fn enqueue(&self, request: DownloadRequest) -> Result<DownloadTask, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
@@ -451,6 +476,21 @@ impl TaskStore {
             .get(id)
             .map(|index| snapshot.file.tasks[*index].clone())
             .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
+    }
+
+    pub(crate) async fn queued_task(
+        &self,
+        id: &str,
+    ) -> Result<Option<DownloadTask>, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let snapshot = self.read_snapshot().await?;
+        // 作者: long。扫描后用户可能已经暂停/删除；只向领取锁传递仍在排队的快照，不能把新的暂停态当成启动授权。
+        Ok(snapshot
+            .indices
+            .get(id)
+            .map(|index| &snapshot.file.tasks[*index])
+            .filter(|task| task.state == DownloadState::Queued)
+            .cloned())
     }
 
     pub async fn recover_stale_running(
@@ -857,6 +897,50 @@ mod tests {
     use super::*;
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     use std::ffi::OsString;
+
+    #[tokio::test]
+    async fn lightweight_reads_observe_external_pause_removal_and_corruption() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("queue.json");
+        let store = TaskStore::new(&path);
+        let task = store
+            .enqueue(DownloadRequest::new(
+                "https://example.test/file",
+                temp.path(),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(store.state(&task.id).await.unwrap(), DownloadState::Queued);
+        let candidates = store.scheduling_snapshot().await.unwrap();
+        assert!(store.queued_task(&candidates[0].0).await.unwrap().is_some());
+        let before = std::fs::metadata(&path).unwrap();
+        let original = std::fs::read_to_string(&path).unwrap();
+        let edited = original.replace("\"queued\"", "\"paused\"");
+        assert_eq!(edited.len(), original.len());
+        std::fs::write(&path, edited).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(before.modified().unwrap()))
+            .unwrap();
+        assert_eq!(store.state(&task.id).await.unwrap(), DownloadState::Paused);
+        assert!(store.queued_task(&candidates[0].0).await.unwrap().is_none());
+        assert_eq!(
+            store.scheduling_snapshot().await.unwrap(),
+            vec![(task.id.clone(), DownloadState::Paused)]
+        );
+        store.remove(&task.id).await.unwrap();
+        assert!(store.scheduling_snapshot().await.unwrap().is_empty());
+        assert!(store.queued_task(&candidates[0].0).await.unwrap().is_none());
+        assert!(matches!(
+            store.state(&task.id).await,
+            Err(TaskStoreError::NotFound(_))
+        ));
+        std::fs::write(&path, b"broken").unwrap();
+        assert!(store.state(&task.id).await.is_err());
+        assert!(store.scheduling_snapshot().await.is_err());
+    }
 
     #[tokio::test]
     async fn cached_reads_observe_same_size_same_mtime_edits_and_atomic_replacement() {

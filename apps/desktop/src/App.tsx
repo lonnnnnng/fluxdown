@@ -1049,7 +1049,7 @@ function App() {
         sftpJump: settings.sftpJump.trim() || null,
         sftpJumpKnownHosts: settings.sftpJumpKnownHosts.trim() || null,
       });
-      if (report.tasks.length > 0) {
+      if (report.started > 0) {
         await refreshTasks();
         setMessage(
           `队列完成：${report.finished} 个完成，${report.handed_off} 个已移交，${report.failed} 个失败`,

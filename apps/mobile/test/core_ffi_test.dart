@@ -253,6 +253,51 @@ void main() {
       );
 
       test(
+        'queue fingerprints deduplicate content and evict deleted tasks',
+        () {
+          final backend = RustQueueBackend(core: core, storePath: storePath);
+          final first = DownloadTask.create(
+            source: 'https://example.com/bundle.torrent',
+            outputFolder: directory.path,
+            torrentName: 'bundle',
+            selectedTorrentFileIndexes: const [0],
+            torrentFiles: List.generate(
+              2000,
+              (i) => TorrentFileEntry(
+                index: i,
+                path: 'bundle/file-$i.bin',
+                name: 'file-$i.bin',
+                size: 1024,
+                isStreamable: false,
+              ),
+            ),
+          );
+          final second = DownloadTask.create(
+            source: 'https://example.com/second.bin',
+            outputFolder: directory.path,
+          );
+          backend.upsertTasks([first, second]);
+          final tasks = backend
+              .list()
+              .map((task) => task.toDownloadTask()!)
+              .toList();
+          expect(backend.upsertTasks(tasks), isEmpty);
+          expect(backend.rememberedTaskCount, 2);
+
+          // 作者: long。同 revision 的恢复记录仍需按内容写回，不能为省内存只比较版本号。
+          final changed = tasks
+              .firstWhere((task) => task.id == first.id)
+              .copyWith(fileName: 'renamed');
+          expect(backend.upsertTasks([changed]), hasLength(1));
+          backend.remove(first.id);
+          expect(backend.rememberedTaskCount, 1);
+          core.queueRemove(storePath, second.id);
+          expect(backend.list(), isEmpty);
+          expect(backend.rememberedTaskCount, 0);
+        },
+      );
+
+      test(
         'round trips the complete Flutter task schema through Rust import',
         () async {
           final createdAt = DateTime.utc(2026, 9, 27, 1, 2, 3);

@@ -843,11 +843,11 @@ class MobileDownloadRunner {
           throw const DownloadCancelled();
         }
         final cachedFile = segmentFiles[index];
-        final cached = await cachedFile.exists()
-            ? await cachedFile.readAsBytes()
-            : null;
-        if (cached != null && cached.isNotEmpty) {
-          downloaded += cached.length;
+        final cachedLength = await cachedFile.exists()
+            ? await cachedFile.length()
+            : 0;
+        if (cachedLength > 0) {
+          downloaded += cachedLength;
           completedSegments += 1;
           await reportProgress(force: completedSegments == segments.length);
           return;
@@ -1555,17 +1555,18 @@ class MobileDownloadRunner {
 
   Future<Uint8List> _decodeHlsSegment(
     HlsSegment segment,
-    List<int> bytes,
+    Uint8List bytes,
     Map<Uri, Future<Uint8List>> keyCache,
   ) async {
     final key = segment.key;
     if (key == null) {
-      return Uint8List.fromList(bytes);
+      // 作者: long。读取结果已是独立字节缓冲，明文不再复制，两个分片并发也只保留各自一份载荷。
+      return bytes;
     }
 
     final keyBytes = await _hlsKeyBytes(key.uri, keyCache);
     final iv = key.iv ?? _hlsSequenceIv(segment.sequence);
-    return _decryptAes128Cbc(Uint8List.fromList(bytes), keyBytes, iv);
+    return _decryptAes128Cbc(bytes, keyBytes, iv);
   }
 
   Future<Uint8List> _hlsKeyBytes(
