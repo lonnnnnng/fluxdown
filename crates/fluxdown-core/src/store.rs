@@ -12,6 +12,11 @@ use thiserror::Error;
 use tokio::fs;
 use tokio::sync::Mutex;
 
+mod batch;
+mod maintenance;
+pub(crate) use batch::ProgressUpdate;
+pub use maintenance::QueueBackup;
+
 static TASK_STORE_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static STORE_READ_CACHE: LazyLock<Mutex<VecDeque<(PathBuf, Arc<StoreSnapshot>)>>> =
     LazyLock::new(|| Mutex::new(VecDeque::new()));
@@ -22,6 +27,7 @@ static INTERRUPTED_RUNS: LazyLock<std::sync::Mutex<HashSet<(PathBuf, String)>>> 
 
 struct StoreSnapshot {
     bytes: Vec<u8>,
+    cursor: String,
     file: TaskStoreFile,
     indices: HashMap<String, usize>,
 }
@@ -94,17 +100,41 @@ impl TaskStore {
         Ok(self.read_snapshot().await?.file.tasks.clone())
     }
 
+    pub async fn delta(
+        &self,
+        base: Option<&str>,
+        cache: &mut crate::QueueSnapshotCache,
+    ) -> Result<crate::QueueDelta, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let snapshot = self.read_snapshot().await?;
+        Ok(cache.diff_snapshot(base, &snapshot.file.tasks, Some(&snapshot.cursor))?)
+    }
+
     pub async fn scheduling_snapshot(
         &self,
     ) -> Result<Vec<(String, DownloadState)>, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         // 作者: long。调度只依赖 ID/状态，不能每 250ms 复制所有历史任务的 Torrent 文件清单。
-        Ok(self
-            .read_snapshot()
-            .await?
-            .file
-            .tasks
-            .iter()
+        let snapshot = self.read_snapshot().await?;
+        let mut tasks = snapshot.file.tasks.iter().collect::<Vec<_>>();
+        // 作者: long。默认先进先出，等待每半小时提升一级（最高高优先级），避免持续新增饿死旧任务。
+        let now = now_ms();
+        tasks.sort_by_key(|task| {
+            let age = (now.saturating_sub(task.created_at_ms) / (30 * 60 * 1000)).min(2) as i8;
+            let priority = (task.queue_priority.clamp(-1, 1) + age).min(1);
+            (
+                -priority,
+                if task.queue_order == 0 {
+                    task.created_at_ms.min(i64::MAX as u128) as i64
+                } else {
+                    task.queue_order
+                },
+                task.created_at_ms,
+                &task.id,
+            )
+        });
+        Ok(tasks
+            .into_iter()
             .map(|task| (task.id.clone(), task.state))
             .collect())
     }
@@ -453,19 +483,10 @@ impl TaskStore {
     }
 
     pub async fn remove(&self, id: &str) -> Result<DownloadTask, TaskStoreError> {
-        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
-        let _process_guard = self.lock_for_write().await?;
-        let mut file = self.read_file().await?;
-        let removed = file
-            .tasks
-            .iter()
-            .position(|candidate| candidate.id == id)
-            .map(|index| file.tasks.remove(index));
-        // 作者: long
-        // 即使任务已经被迟到写回删除，也要持久化 tombstone；下一次 upsert 会先检查它，避免删除操作失效。
-        file.deleted_task_ids.insert(id.to_string(), now_ms());
-        self.write_file(&file).await?;
-        removed.ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
+        self.remove_many(&[id.to_string()])
+            .await?
+            .pop()
+            .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
     }
 
     pub async fn get(&self, id: &str) -> Result<DownloadTask, TaskStoreError> {
@@ -607,6 +628,7 @@ impl TaskStore {
             }
             return Ok(Arc::new(StoreSnapshot {
                 bytes: Vec::new(),
+                cursor: "empty".into(),
                 file: TaskStoreFile::default(),
                 indices: HashMap::new(),
             }));
@@ -783,7 +805,9 @@ async fn read_store_file(path: &Path) -> Result<Arc<StoreSnapshot>, TaskStoreErr
     if file.schema_version == 0 {
         file.schema_version = TASK_STORE_SCHEMA_VERSION;
     }
+    use sha2::{Digest, Sha256};
     let snapshot = Arc::new(StoreSnapshot {
+        cursor: format!("{:x}", Sha256::digest(&bytes)),
         bytes,
         file,
         indices,

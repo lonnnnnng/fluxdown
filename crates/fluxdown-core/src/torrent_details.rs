@@ -94,13 +94,18 @@ pub(crate) fn register_runtime_handle(task_id: &str, handle: TorrentHandle) {
     }
 }
 
-pub(crate) fn unregister_runtime_handle(task_id: &str) {
+pub(crate) fn unregister_runtime_handle_if_matches(task_id: &str, handle: &TorrentHandle) {
     if let Ok(mut guard) = runtime_handles().lock() {
-        guard.remove(task_id);
+        if guard
+            .get(task_id)
+            .is_some_and(|current| Arc::ptr_eq(current, handle))
+        {
+            guard.remove(task_id);
+        }
     }
 }
 
-fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
+pub fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
     let handle = {
         let guard = runtime_handles().lock().ok()?;
         guard.get(task_id)?.clone()
@@ -138,7 +143,15 @@ fn runtime_details(task_id: &str) -> Option<TorrentDetails> {
                         is_streamable: is_streamable_path(&path),
                         path,
                         size: file.len,
-                        progress_bytes: stats.file_progress.get(index).copied(),
+                        // 作者: long。初始化时这是校验扫描量，不得冒充有效下载进度。
+                        progress_bytes: if matches!(
+                            stats.state,
+                            librqbit::TorrentStatsState::Initializing
+                        ) {
+                            None
+                        } else {
+                            stats.file_progress.get(index).copied()
+                        },
                     }
                 })
                 .collect::<Vec<_>>();
@@ -383,6 +396,7 @@ async fn metadata_details_from_magnet(source: &str) -> Result<TorrentDetails, Do
     .map_err(|error| {
         DownloadError::TorrentSourceUnreadable(format!("初始化 magnet 解析失败: {error}"))
     })?;
+    let mut lifecycle = crate::torrent_lifecycle::TorrentLifecycle::new(session.clone());
 
     let response = tokio::time::timeout(
         crate::downloader::TORRENT_METADATA_TIMEOUT,
@@ -395,7 +409,7 @@ async fn metadata_details_from_magnet(source: &str) -> Result<TorrentDetails, Do
     // 作者: long
     // metadata 预览不应把临时 session 留在后台；无论获取成功、失败还是文件列表解析失败，
     // 都先停止 session，再把原始错误交给上层回退为可保存任务。
-    let _ = session.stop().await;
+    lifecycle.stop().await;
     let response = response
         .map_err(|_| {
             DownloadError::TorrentSourceUnreadable(
@@ -442,10 +456,7 @@ pub async fn torrent_details(
         let bytes = crate::downloader::read_torrent_bytes_from_url(trimmed).await?;
         return static_details_from_torrent_bytes(&bytes);
     }
-    let local_path = trimmed.strip_prefix("file://").unwrap_or(trimmed);
-    let bytes = tokio::fs::read(local_path).await.map_err(|error| {
-        DownloadError::TorrentSourceUnreadable(format!("读取种子文件失败: {error}"))
-    })?;
+    let bytes = crate::downloader::read_local_torrent(trimmed).await?;
     static_details_from_torrent_bytes(&bytes)
 }
 

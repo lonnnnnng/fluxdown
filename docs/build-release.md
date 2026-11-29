@@ -10,7 +10,7 @@
 - Rust workspace `Cargo.toml`
 - Flutter `apps/mobile/pubspec.yaml`
 
-当前版本号为 `1.0.31`，Flutter 源版本为 `1.0.31+33`，见 [发行说明](releases/1.0.31.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
+当前版本号为 `1.0.32`，Flutter 源版本为 `1.0.32+34`，见 [发行说明](releases/1.0.32.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
 
 README 只维护产品介绍、当前能力、安装使用和文档入口，不追加版本变更记录。每次发版在 `docs/releases/<version>.md` 编写中文说明，流水线据此生成 Release Notes；内部校验清单不展示到公开页面。Kotlin 重写版属于独立 KDown 仓库，不混入 FluxDown 的发布流程。
 
@@ -236,7 +236,7 @@ bash scripts/build-ios-ffi.sh
 - 脚本默认构建真机 arm64 静态库；Runner 的 `Build FluxDown FFI` 阶段会根据 `PLATFORM_NAME` / `ARCHS` 构建真机或模拟器库，多模拟器架构使用 `lipo` 合并。
 - Rust 与 C 依赖共用 `IPHONEOS_DEPLOYMENT_TARGET=15.0`，与 Runner 对齐。不要让 Rust 默认部署目标与 Xcode SDK/Runner 目标分离。
 - 产物分别位于 `target/ffi-ios/iphoneos/libfluxdown_ffi.a` 和 `target/ffi-ios/iphonesimulator/libfluxdown_ffi.a`，不能因为两者都是 arm64 就混用。
-- `ios/Flutter/FluxDownFfi.xcconfig` 链入静态库和系统依赖，并保留当前 18 个 C ABI 导出（含 Torrent/Magnet metadata 异步读取、异步运行与队列控制），避免 Release dead-strip 后 `DynamicLibrary.process()` 找不到符号。Debug/Release 配置均包含该文件。
+- `ios/Flutter/FluxDownFfi.xcconfig` 链入静态库和系统依赖，并保留当前 27 个 C ABI 导出（含 Torrent/Magnet metadata 异步读取、异步运行与队列控制），避免 Release dead-strip 后 `DynamicLibrary.process()` 找不到符号。Debug/Release 配置均包含该文件。
 - 手动 CI 复用同一脚本，并上传真机静态库 `fluxdown-ffi-ios-static`。静态库 artifact 不是可安装 App，也不能单独证明 Runner 已正确链接。
 
 ### FFI 回归测试
@@ -290,7 +290,7 @@ npm run mobile:ios:simulator:verify
 npm run mobile:ios:verify
 ```
 
-这两个入口检查 App 内 `Runner` / `Runner.debug.dylib` 的当前 18 个 FFI 导出符号。符号检查和 unsigned 构建不代替 iOS App 运行验证或签名验证。
+这两个入口检查 App 内 `Runner` / `Runner.debug.dylib` 的当前 27 个 FFI 导出符号。符号检查和 unsigned 构建不代替 iOS App 运行验证或签名验证。
 
 iOS framework 验证：
 

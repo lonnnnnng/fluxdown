@@ -19,6 +19,8 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
 | `id` | string | Rust 任务 ID，格式 `task-<uuid>` |
+| `queue_priority` / `queue_order` | integer | 优先级 -1/0/1；排序默认创建毫秒，旧任务0按创建时间处理；运行中任务不抢占 |
+| `hls_audio_language` | string/null | 外置音轨的语言或名称；空值选默认音轨；Flutter/FFI对应 hlsAudioLanguage |
 | `source` | string | 原始下载源可能含凭据；CLI/桌面展示边界负责脱敏，存储并非脱敏副本 |
 | `protocol` | string | `http`/`https`/`webdav`/`webdavs`/`ftp`/`ftps`/`m3u8`/`sftp`/`smb`/`torrent`/`magnet`/`ed2k`/`unknown` |
 | `support` | object | `SupportStatus`：`protocol`/`backend`/`executable`；不含运行态的 `configured`/`missing_command`/`note` |
@@ -90,6 +92,10 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 - `fluxdown_queue_upsert(store_path, task_json)` 按任务 ID 幂等导入移动端任务；只用于迁移，不改变普通 `queue_add` 的新建语义。
 - `options_json` 支持 `concurrency`（1-30）、`threadCount`（1-32）、`retryAttempts`（0-10）和 `speedLimitKbps`（KiB/s 字节限速，0/缺省不限速），边界由 Rust 核心统一收敛。
 - `taskIds` 为本次队列允许执行的任务 ID 数组；省略时扫描全部 queued，空数组表示不领取任务。Flutter 每轮只传已解析凭据的允许集合，私钥 SFTP 和后来加入的任务留给端侧/下一轮处理；单任务入口也传当前并发设置。
+- 可选ABI1增量入口：`fluxdown_queue_delta(path,cursor)`返回`base_cursor/cursor/reset/changed/removed/order`；游标落后返回reset。`fluxdown_queue_remove_many`返回已确认ID；`fluxdown_queue_operate_many`在锁内批量仲裁暂停/继续/重试/排序。旧库缺符号不影响加载。
+- `fluxdown_torrent_runtime_details(id)`只返回运行句柄详情，缺失返回null；不会因详情页轮询而重新联网获取metadata。`fluxdown_hls_variants_async`复用run status/forget读取清晰度和音轨。
+- `fluxdown_bandwidth_reserve`的JSON参数`bytes/limit`：bytes=0配置总预算；非零只消耗已产生配额，返回`grantedBytes`，调用方短间隔重试剩余字节。未预约未来配额，取消不会留下等待债务。
+- `fluxdown_queue_maintenance`提供export/preview/import/importMobile/diagnostics/storage/deleteFiles；清理必须回传previewToken。备份版本1独立于队列schema2；导入保留删除记录，新增任务暂停，重定位清空旧进度/产物/收尾状态。Flutter透传`completedOutputPath`，平台完成HLS后更新为MP4。
 - `restart_pending` / Flutter `restartPending` 默认为 false；重下先持久化该标记，取得输出锁并完成清理后才由执行进度清除。容量不足、清理失败或启动前中断不会丢失重下意图。旧 schema 缺失按 false，C ABI 仍为 1。
 - `queue_upsert` 同时接受 `taskId`、`task_id`、`id`；多个别名必须一致且非空，不再为 canonical `id` 生成新任务。
 - `sftpKnownHosts` 是 OpenSSH 文件路径，不是正文。Flutter 导入的正文在每次运行前写入独立策略快照，单任务/队列入口都透传，清空配置后不再传旧路径；任务 JSON 不保存策略路径或正文。

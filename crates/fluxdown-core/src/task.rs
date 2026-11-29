@@ -44,6 +44,8 @@ pub struct DownloadRequest {
     /// HLS master playlist 的清晰度 variant 下标；None 表示取第一个 variant。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_variant_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_audio_language: Option<String>,
     /// HLS 保留 TS 原始流（跳过 ffmpeg 转封装）；None/Some(false) 表示按默认转封装。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_keep_transport_stream: Option<bool>,
@@ -65,6 +67,7 @@ impl DownloadRequest {
             torrent_files: Vec::new(),
             speed_limit_mbps: None,
             hls_variant_index: None,
+            hls_audio_language: None,
             hls_keep_transport_stream: None,
             task_id: None,
         }
@@ -90,6 +93,10 @@ pub enum DownloadState {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTask {
     pub id: String,
+    #[serde(default)]
+    pub queue_priority: i8,
+    #[serde(default)]
+    pub queue_order: i64,
     pub source: String,
     pub protocol: Protocol,
     pub support: SupportStatus,
@@ -120,6 +127,8 @@ pub struct DownloadTask {
     pub speed_limit_mbps: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hls_variant_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hls_audio_language: Option<String>,
     #[serde(default)]
     pub hls_keep_transport_stream: bool,
     /// 作者: long。移动平台封装/最终哈希尚未完成，重启后继续收尾，不能重新下载或提前显示完成。
@@ -164,6 +173,8 @@ impl DownloadTask {
 
         Self {
             id: task_id,
+            queue_priority: 0,
+            queue_order: millis.min(i64::MAX as u128) as i64,
             protocol,
             support: support_status(protocol),
             source: request.source,
@@ -181,6 +192,7 @@ impl DownloadTask {
             torrent_files: normalize_torrent_file_metadata(request.torrent_files),
             speed_limit_mbps: normalize_speed_limit_mbps(request.speed_limit_mbps),
             hls_variant_index: request.hls_variant_index,
+            hls_audio_language: request.hls_audio_language,
             hls_keep_transport_stream: request.hls_keep_transport_stream.unwrap_or(false),
             hls_pending_finalize: false,
             restart_pending: false,
@@ -213,6 +225,7 @@ impl DownloadTask {
             torrent_files: normalize_torrent_file_metadata(self.torrent_files.clone()),
             speed_limit_mbps: normalize_speed_limit_mbps(self.speed_limit_mbps),
             hls_variant_index: self.hls_variant_index,
+            hls_audio_language: self.hls_audio_language.clone(),
             hls_keep_transport_stream: Some(self.hls_keep_transport_stream),
             task_id: Some(self.id.clone()),
         }

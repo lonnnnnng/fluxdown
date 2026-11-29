@@ -1,13 +1,14 @@
 {
   "name": "fluxdown-desktop",
   "private": true,
-  "version": "1.0.31",
+  "version": "1.0.32",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "test:queue": "node --test ../../scripts/queue-snapshot.test.mjs",
+    "test": "node --test ../../scripts/queue-snapshot.test.mjs ../../scripts/settings-storage.test.mjs",
     "preview": "vite preview",
     "tauri:dev": "tauri dev",
     "tauri:build": "node ../../scripts/clean-tauri-temp.mjs && node ../../scripts/tauri-build.mjs",

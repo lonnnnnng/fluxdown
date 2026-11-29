@@ -203,6 +203,60 @@ void main() {
       });
 
       test(
+        'bulk queue actions preserve priority across Flutter projection',
+        () {
+          final backend = RustQueueBackend(core: core, storePath: storePath);
+          final task = DownloadTask.create(
+            source: 'https://example.com/a.bin',
+            outputFolder: directory.path,
+          );
+          backend.enqueue(task);
+          final promoted = backend.operateMany([task.id], 'high').single;
+          expect(promoted.toDownloadTask()!.queuePriority, 1);
+          backend.upsertTasks([
+            promoted.toDownloadTask()!.copyWith(fileName: 'renamed.bin'),
+          ]);
+          expect(backend.list().single.queuePriority, 1);
+          expect(
+            backend.operateMany([task.id], 'pause').single.state,
+            'paused',
+          );
+          expect(
+            backend.operateMany([task.id], 'resume').single.state,
+            'queued',
+          );
+        },
+      );
+
+      test(
+        'delta detects edits deletion and invalid cursors without metadata replay',
+        () {
+          final task = core.queueAdd(storePath, {
+            'source': 'https://example.com/file.bin',
+            'outputDir': directory.path,
+          });
+          final first = core.queueDelta(storePath, null)!;
+          expect(first['reset'], isTrue);
+          final same = core.queueDelta(storePath, first['cursor'] as String)!;
+          expect(same['changed'], isEmpty);
+          core.queuePause(storePath, task.id);
+          final changed = core.queueDelta(storePath, same['cursor'] as String)!;
+          expect((changed['changed'] as List).single['state'], 'paused');
+          expect(core.torrentRuntimeDetails('absent'), isNull);
+          core.queueRemoveMany(storePath, [task.id, 'missing']);
+          final deleted = core.queueDelta(
+            storePath,
+            changed['cursor'] as String,
+          )!;
+          expect(deleted['removed'], [task.id]);
+          expect(core.queueDelta(storePath, 'stale')!['reset'], isTrue);
+          final saved = File(storePath).readAsStringSync();
+          core.queueRemoveMany(storePath, [task.id, 'missing']);
+          expect(File(storePath).readAsStringSync(), saved);
+        },
+      );
+
+      test(
         'routes selected Torrent and Magnet tasks through the Rust queue',
         () {
           final backend = RustQueueBackend(core: core, storePath: storePath);

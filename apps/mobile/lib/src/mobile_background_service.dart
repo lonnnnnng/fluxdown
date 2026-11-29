@@ -59,6 +59,19 @@ class MobileBackgroundService {
     }
   }
 
+  Future<void> reportFinished(int finished, int failed) async {
+    try {
+      await _channel.invokeMethod<void>('reportQueueFinished', {
+        'finished': finished,
+        'failed': failed,
+      });
+    } on MissingPluginException {
+      /* 主机测试无通知。 */
+    } on PlatformException {
+      /* 通知拒绝不改变下载结果。 */
+    }
+  }
+
   Future<void> beginIosBackgroundWindow() async {
     try {
       await _channel.invokeMethod<void>('beginBackgroundWindow');

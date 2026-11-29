@@ -32,7 +32,10 @@ use tauri::{WebviewUrl, WebviewWindowBuilder};
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const MIN_CONCURRENCY: usize = 1;
 const MAX_CONCURRENCY: usize = 30;
+mod incoming;
+mod maintenance;
 mod queue_snapshot;
+use tauri_plugin_deep_link::DeepLinkExt;
 static QUEUE_SNAPSHOT: tokio::sync::Mutex<Option<(PathBuf, queue_snapshot::QueueSnapshotCache)>> =
     tokio::sync::Mutex::const_new(None);
 mod update_control;
@@ -57,6 +60,8 @@ struct AddPayload {
     speed_limit_mbps: Option<f64>,
     #[serde(default)]
     hls_variant_index: Option<usize>,
+    #[serde(default)]
+    hls_audio_language: Option<String>,
     #[serde(default)]
     hls_keep_transport_stream: Option<bool>,
 }
@@ -102,6 +107,7 @@ async fn enqueue_download(payload: AddPayload) -> Result<DownloadTask, String> {
         .speed_limit_mbps
         .filter(|limit| limit.is_finite() && *limit > 0.0);
     request.hls_variant_index = payload.hls_variant_index;
+    request.hls_audio_language = payload.hls_audio_language;
     request.hls_keep_transport_stream = payload.hls_keep_transport_stream;
     TaskStore::new(default_store_path())
         .enqueue(request)
@@ -264,6 +270,22 @@ async fn task_output_path(id: String) -> Result<String, String> {
     Ok(resolve_task_output_path(&task)
         .to_string_lossy()
         .into_owned())
+}
+
+#[tauri::command]
+async fn operate_downloads(ids: Vec<String>, action: String) -> Result<Vec<DownloadTask>, String> {
+    let store = TaskStore::new(default_store_path());
+    if action == "remove" {
+        store
+            .remove_many(&ids)
+            .await
+            .map_err(|error| error.to_string())
+    } else {
+        store
+            .operate_many(&ids, &action)
+            .await
+            .map_err(|error| error.to_string())
+    }
 }
 
 #[tauri::command]
@@ -560,6 +582,7 @@ fn runner_options_with_known_hosts(
     let sftp_jump = normalize_sftp_jump(sftp_jump, sftp_jump_known_hosts)?;
     Ok(QueueRunnerOptions {
         include_task_reports: false,
+        total_speed_limit_bps: speed_limit_mbps_to_bps(speed_limit_mbps),
         retry_attempts: retry_attempts.unwrap_or(DEFAULT_RETRY_ATTEMPTS).min(10),
         download: DownloadOptions::new(
             // 作者: long
@@ -1422,17 +1445,25 @@ fn write_clipboard_text(app: tauri::AppHandle, text: String) -> Result<(), Strin
 }
 
 fn main() {
+    incoming::accept(std::env::args().skip(1));
     tauri::Builder::default()
         // 作者: long
         // 单实例必须是第一个插件：重复启动时把已有主窗口带到前台并退出新进程，
         // 避免两个进程并发写同一个 JSON 队列。
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            incoming::accept_at(args.into_iter().skip(1), Some(std::path::Path::new(&cwd)));
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
         }))
+        .plugin(tauri_plugin_deep_link::init())
+        .on_window_event(|_, event| {
+            if let tauri::WindowEvent::DragDrop(tauri::DragDropEvent::Drop { paths, .. }) = event {
+                incoming::accept(paths.iter().map(|path| path.to_string_lossy().into_owned()));
+            }
+        })
         // 作者: long
         // 窗口大小/位置由官方 window-state 插件在窗口变化与退出时持久化，下次启动自动恢复。
         .plugin(tauri_plugin_window_state::Builder::default().build())
@@ -1440,6 +1471,12 @@ fn main() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(|_app| {
+            if let Ok(Some(urls)) = _app.deep_link().get_current() {
+                incoming::accept(urls.into_iter().map(|url| url.to_string()));
+            }
+            _app.deep_link().on_open_url(|event| {
+                incoming::accept(event.urls().iter().map(|url| url.to_string()));
+            });
             tauri::async_runtime::block_on(async {
                 let store = TaskStore::new(default_store_path());
                 recover_desktop_interrupted_tasks(&store).await
@@ -1463,6 +1500,12 @@ fn main() {
             pause_download,
             resume_download,
             remove_download,
+            operate_downloads,
+            incoming::take_incoming_downloads,
+            maintenance::queue_maintenance,
+            maintenance::task_storage,
+            maintenance::set_total_download_limit,
+            maintenance::save_maintenance_export,
             task_output_path,
             open_task_output,
             open_torrent_file,
@@ -1483,8 +1526,16 @@ fn main() {
             e2e_window_metrics,
             e2e_quit_app
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running FluxDown desktop app");
+        .build(tauri::generate_context!())
+        .expect("error while building FluxDown desktop app")
+        .run(|_app, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::RunEvent::Opened { urls } = event {
+                incoming::accept(urls.into_iter().map(|url| url.to_string()));
+            }
+            #[cfg(not(target_os = "macos"))]
+            let _ = event;
+        });
 }
 
 #[cfg(target_os = "windows")]

@@ -9,8 +9,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use thiserror::Error;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
+
+mod progress;
+use crate::store::ProgressUpdate;
+use progress::ProgressWriter;
 
 const STALE_RUNNING_TASK_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
@@ -76,6 +80,7 @@ pub struct QueueRunnerOptions {
     pub concurrency: Option<usize>,
     pub task_ids: Option<HashSet<String>>,
     pub include_task_reports: bool,
+    pub total_speed_limit_bps: Option<u64>,
 }
 
 impl Default for QueueRunnerOptions {
@@ -87,6 +92,7 @@ impl Default for QueueRunnerOptions {
             concurrency: None,
             task_ids: None,
             include_task_reports: true,
+            total_speed_limit_bps: None,
         }
     }
 }
@@ -119,7 +125,7 @@ impl QueueRunner {
         self.store
             .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
             .await?;
-        let write_lock = Arc::new(Mutex::new(()));
+        let progress_writer = ProgressWriter::start(self.store.clone());
         let mut join_set: JoinSet<(String, Result<(bool, TaskRunReport), QueueRunnerError>)> =
             JoinSet::new();
         let mut active_ids = HashSet::new();
@@ -172,7 +178,7 @@ impl QueueRunner {
                     active_ids.insert(task_id.clone());
                     let store = self.store.clone();
                     let engine = self.engine.clone();
-                    let write_lock = Arc::clone(&write_lock);
+                    let progress_writer = Arc::clone(&progress_writer);
                     let task_options = options.clone();
                     let shutdown = shutdown.clone();
                     join_set.spawn(async move {
@@ -180,7 +186,7 @@ impl QueueRunner {
                             store,
                             engine,
                             task,
-                            write_lock,
+                            progress_writer,
                             task_options,
                             Some(concurrency),
                             shutdown,
@@ -291,7 +297,7 @@ impl QueueRunner {
             self.store.clone(),
             self.engine.clone(),
             task,
-            Arc::new(Mutex::new(())),
+            ProgressWriter::start(self.store.clone()),
             options,
             concurrency,
             CancelToken::default(),
@@ -305,7 +311,7 @@ async fn run_one_with_retry(
     store: TaskStore,
     engine: DownloadEngine,
     mut task: DownloadTask,
-    write_lock: Arc<Mutex<()>>,
+    progress_writer: Arc<ProgressWriter>,
     options: QueueRunnerOptions,
     concurrency: Option<usize>,
     shutdown: CancelToken,
@@ -325,6 +331,13 @@ async fn run_one_with_retry(
     // 每任务限速优先于队列全局限速：任务自带配置是用户对单任务的显式意愿，
     // 没配置时保持全局策略不变。
     let mut download_options = options.download.clone();
+    if options.total_speed_limit_bps.is_some() {
+        download_options.speed_limit_bps = None;
+    }
+    download_options.total_budget = Some(crate::bandwidth::BandwidthBudget::shared(
+        &store.path().to_string_lossy(),
+        options.total_speed_limit_bps,
+    ));
     // 作者: long
     // 移动端凭据只在本次运行参数中按任务 ID 取出，绝不回写 DownloadTask 或 queue.json。
     download_options.runtime_credential =
@@ -368,7 +381,7 @@ async fn run_one_with_retry(
             store.clone(),
             engine.clone(),
             task,
-            Arc::clone(&write_lock),
+            Arc::clone(&progress_writer),
             attempt_options,
             shutdown.clone(),
         )
@@ -426,7 +439,7 @@ async fn run_one(
     store: TaskStore,
     engine: DownloadEngine,
     mut task: DownloadTask,
-    write_lock: Arc<Mutex<()>>,
+    progress_writer: Arc<ProgressWriter>,
     download_options: DownloadOptions,
     shutdown: CancelToken,
 ) -> Result<RunAttemptReport, QueueRunnerError> {
@@ -441,12 +454,9 @@ async fn run_one(
     // 作者: long。慢盘时只保留最新进度，避免每个网络块排队累积无界内存。
     let (progress_tx, mut progress_rx) = watch::channel::<Option<DownloadProgress>>(None);
     let progress_task = {
-        let store = store.clone();
-        let write_lock = Arc::clone(&write_lock);
-        let mut progress_task = task.clone();
+        let task_id = task.id.clone();
         let cancel = cancel.clone();
         tokio::spawn(async move {
-            let mut last_persist = Instant::now() - Duration::from_millis(500);
             let mut last_speed_sample_at = Instant::now();
             let mut last_speed_sample_bytes = None;
             while progress_rx.changed().await.is_ok() {
@@ -454,42 +464,33 @@ async fn run_one(
                 // Torrent/Magnet 在等待首个 Peer 时通常会先拿到总大小但仍是 0 字节；
                 // 这次快照也要落盘，否则移动端只能显示“0 B/未知”，用户无法区分
                 // 正在等待节点和元数据尚未解析完成。
-                tokio::time::sleep(
-                    Duration::from_millis(250).saturating_sub(last_persist.elapsed()),
-                )
-                .await;
                 let Some(progress) = progress_rx.borrow_and_update().clone() else {
                     continue;
                 };
-                progress_task.set_progress(progress.downloaded_bytes, progress.total_bytes);
-                last_persist = Instant::now();
-                let _guard = write_lock.lock().await;
-                // 作者: long。set_progress_if_running 已在锁内检查状态，不必为每次进度重复读取整库。
                 let speed_elapsed = last_speed_sample_at.elapsed();
                 let current_speed = if speed_elapsed.is_zero() {
                     0
                 } else {
                     // 作者: long。首个回调包含恢复前的字节，只作基线，不能算成本轮下载速度。
                     let delta = last_speed_sample_bytes
-                        .map(|bytes| progress_task.downloaded_bytes.saturating_sub(bytes))
+                        .map(|bytes| progress.downloaded_bytes.saturating_sub(bytes))
                         .unwrap_or(0);
                     (delta as f64 / speed_elapsed.as_secs_f64()).round() as u64
                 };
                 last_speed_sample_at = Instant::now();
-                last_speed_sample_bytes = Some(progress_task.downloaded_bytes);
-                match store
-                    .set_progress_if_running(
-                        &progress_task.id,
-                        progress_task.downloaded_bytes,
-                        progress_task.total_bytes,
-                        current_speed,
-                    )
+                last_speed_sample_bytes = Some(progress.downloaded_bytes);
+                match progress_writer
+                    .submit(ProgressUpdate {
+                        id: task_id.clone(),
+                        downloaded: progress.downloaded_bytes,
+                        total: progress.total_bytes,
+                        speed: current_speed,
+                        cancel: cancel.clone(),
+                    })
                     .await
                 {
-                    Ok(Some(updated)) => {
-                        progress_task = updated;
-                    }
-                    Ok(None) => {
+                    Ok(true) => {}
+                    Ok(false) => {
                         cancel.cancel();
                     }
                     Err(TaskStoreError::NotFound(_)) => {
@@ -616,7 +617,6 @@ async fn run_one(
     let _ = progress_task.await;
     cancel_task.abort();
 
-    let _guard = write_lock.lock().await;
     // 作者: long
     // 用户删除运行中任务时，删除动作本身就是取消并移出队列；下载协程收尾不能把任务重新写回，也不能让队列运行因为 NotFound 失败。
     // 作者: long。临时读写错误可能很快恢复；只重试锁内终态提交，不覆盖损坏文件或重新启动网络。

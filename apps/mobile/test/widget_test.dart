@@ -1072,7 +1072,7 @@ test-private-key
     }
   });
 
-  test('mobile controller passes speed limit to downloads', () async {
+  test('mobile controller reserves global limit instead of duplicating a per-task cap', () async {
     final tempDir = await Directory.systemTemp.createTemp(
       'fluxdown_mobile_speed_limit_test_',
     );
@@ -1090,7 +1090,7 @@ test-private-key
 
       await controller.start(task.id, speedLimitKbps: 1024);
 
-      expect(runner.speedLimitKbpsValues, [1024]);
+      expect(runner.speedLimitKbpsValues, [0]);
       expect(controller.tasks.single.state, DownloadState.finished);
     } finally {
       await tempDir.delete(recursive: true);

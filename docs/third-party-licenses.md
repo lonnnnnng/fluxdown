@@ -40,6 +40,11 @@
 | `keyring` | 桌面系统安全凭据存储 | MIT OR Apache-2.0 |
 | `libc` | 系统接口和进程控制 | MIT OR Apache-2.0 |
 
+`librqbit` 8.1.1 源码位于 `vendor/librqbit`，本地修改只增加跨协议带宽预算接口。
+来源版本、上游提交及变更说明见该目录的 `FLUXDOWN-PATCH.md`，上游许可证声明保留在 `LICENSE`。
+
+桌面 `tauri-plugin-deep-link` 采用 MIT OR Apache-2.0，负责系统链接进入确认流程。
+
 ### 桌面前端
 
 | 依赖 | 用途 | 许可证 |
@@ -47,6 +52,7 @@
 | `@tauri-apps/api` | 前端调用 Tauri command | Apache-2.0 OR MIT |
 | `@tauri-apps/plugin-dialog` | 桌面端原生文件夹选择 | MIT OR Apache-2.0 |
 | `react` / `react-dom` | 桌面 GUI 视图层 | MIT |
+| `@tanstack/react-virtual` | 大队列虚拟列表 | MIT |
 | `lucide-react` | 桌面 GUI 操作与状态图标 | ISC |
 | `vite` | 前端构建 | MIT |
 | `typescript` | 类型检查和构建 | Apache-2.0 |

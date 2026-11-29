@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
@@ -8,6 +9,7 @@ import 'download_task.dart';
 import 'hls_ts_remuxer.dart';
 import 'mobile_downloader.dart' show DownloadCancelled;
 import 'safe_download_output.dart';
+import 'output_file_lock.dart';
 
 typedef HlsRemux =
     Future<void> Function(File source, File output, String operationId);
@@ -41,6 +43,7 @@ class MobileHlsFinalizer {
     final source = File(p.join(task.outputFolder, task.fileName));
     final destination = File(p.setExtension(source.path, '.mp4'));
     SafeDownloadOutput? output;
+    final inputGuards = <OutputFileLock>[];
     void checkActive() {
       if (_cancelled.contains(operation) || !stillActive()) {
         throw const DownloadCancelled();
@@ -56,11 +59,87 @@ class MobileHlsFinalizer {
       if (!await source.exists() || await source.length() == 0) {
         throw const FormatException('HLS 下载产物缺失，请重新下载。');
       }
+      if (await FileSystemEntity.type(source.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        throw const FormatException('媒体产物不是普通文件');
+      }
+      final bundle = p.extension(source.path).toLowerCase() == '.hlsbundle';
       final needsRemux = p.extension(source.path).toLowerCase() != '.mp4';
       final temporary = output.staging;
       if (needsRemux) {
         try {
-          await (_remux ?? _remuxFile)(source, temporary, operation);
+          if (bundle) {
+            if (!Platform.isAndroid) {
+              throw const FormatException('当前平台尚不支持外置音轨合并，原始媒体已保留');
+            }
+            if (await source.length() > 65536) {
+              throw const FormatException('媒体清单过大');
+            }
+            final manifest = jsonDecode(await source.readAsString()) as Map;
+            if (manifest['version'] != 1) {
+              throw const FormatException('不支持的媒体清单版本');
+            }
+            final root = await Directory(
+              task.outputFolder,
+            ).resolveSymbolicLinks();
+            final tracksName =
+                '.${p.basenameWithoutExtension(destination.path)}.hls-tracks';
+            final tracks = p.join(root, tracksName);
+            if (await FileSystemEntity.type(tracks, followLinks: false) !=
+                FileSystemEntityType.directory) {
+              throw const FormatException('媒体目录无效');
+            }
+            final marker = File(p.join(root, '.$tracksName.fluxdown-owner'));
+            if (await FileSystemEntity.type(marker.path, followLinks: false) !=
+                FileSystemEntityType.file) {
+              throw const FormatException('媒体归属标记无效');
+            }
+            final inputGuard = await OutputFileLock.acquire(marker);
+            inputGuards.add(inputGuard);
+            // 作者: long。平台收尾期间同时持轨道目录锁，避免清理或另一执行器改写输入；拒绝清单中的链接和目录外路径。
+            final outputMarker = File(
+              p.join(
+                destination.parent.path,
+                '.${p.basename(destination.path)}.fluxdown-owner',
+              ),
+            );
+            if (await inputGuard.readIdentity(marker) !=
+                await output.guard.readIdentity(outputMarker)) {
+              throw const FormatException('媒体不属于当前任务');
+            }
+            Future<String> checkedPath(Object? relative) async {
+              if (relative is! String ||
+                  p.isAbsolute(relative) ||
+                  p.split(relative).contains('..')) {
+                throw const FormatException('无效媒体路径');
+              }
+              final path = p.normalize(p.join(root, relative));
+              if (p.dirname(path) != tracks ||
+                  ![
+                    'video.ts',
+                    'audio.ts',
+                    'video.mp4',
+                    'audio.mp4',
+                  ].contains(p.basename(path))) {
+                throw const FormatException('媒体路径超出保存目录');
+              }
+              if (await FileSystemEntity.type(path, followLinks: false) !=
+                      FileSystemEntityType.file ||
+                  !p.isWithin(root, await File(path).resolveSymbolicLinks())) {
+                throw const FormatException('媒体文件是链接或缺失');
+              }
+              return path;
+            }
+
+            await _channel.invokeMethod<void>('mergeAudioVideo', {
+              'sourcePath': await checkedPath(manifest['video']),
+              'audioPath': await checkedPath(manifest['audio']),
+              'outputPath': temporary.path,
+              'operationId': operation,
+            });
+          } else {
+            await (_remux ?? _remuxFile)(source, temporary, operation);
+          }
         } on TsRemuxCancelled {
           throw const DownloadCancelled();
         }
@@ -95,6 +174,7 @@ class MobileHlsFinalizer {
       }
       return task.copyWith(
         fileName: p.basename(destination.path),
+        completedOutputPath: p.basename(destination.path),
         downloadedBytes: size,
         totalBytes: size,
         hlsPendingFinalize: false,
@@ -108,6 +188,9 @@ class MobileHlsFinalizer {
       _operations.remove(task.id);
       _cancelled.remove(operation);
       await output?.close();
+      for (final guard in inputGuards) {
+        await guard.close();
+      }
     }
   }
 

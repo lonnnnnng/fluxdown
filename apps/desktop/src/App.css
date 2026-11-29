@@ -541,7 +541,7 @@ textarea:focus-visible,
 
 .metric.accent {
   background: var(--panel-blue);
-  box-shadow: inset 3px 0 var(--primary);
+  box-shadow: none;
 }
 
 .metric > span {
@@ -981,7 +981,7 @@ textarea:focus-visible,
   border-color: var(--line);
   background: var(--primary-soft);
   color: var(--primary-ink);
-  box-shadow: inset 3px 0 var(--primary);
+  box-shadow: none;
 }
 
 .settingsNavButton strong,
@@ -1727,6 +1727,21 @@ textarea:focus-visible,
     transition-duration: 0.01ms !important;
   }
 }
+
+.batchImportDialog { width: min(720px, calc(100vw - 32px)); max-height: 85vh; display: flex; flex-direction: column; }
+.batchImportBody { padding: 16px 24px; overflow: auto; display: grid; gap: 12px; }
+.batchImportBody textarea { width: 100%; resize: vertical; min-height: 140px; font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px; }
+.batchImportPreview { max-height: 260px; overflow: auto; }
+.batchImportPreview > div { display:flex; gap: 12px; justify-content:space-between; padding: 8px 0; border-bottom:1px solid var(--line); }
+.batchImportPreview span { min-width:0; overflow-wrap:anywhere; }
+.batchImportPreview small { white-space:nowrap; }
+.batchActions { display:flex; align-items:center; gap:8px; padding:8px 16px; flex-wrap:wrap; }
+.batchActions select { font:inherit; color:var(--ink); background:var(--panel); border:1px solid var(--line); padding:6px; border-radius:6px; }
+.maintenanceDialog { width: min(620px, calc(100vw - 32px)); max-height: 85vh; overflow: auto; }
+.maintenanceDialog .batchActions { padding: 10px 0; }
+.maintenanceDialog footer { justify-content: flex-end; }
+.dialogHint, .dialogStatus { font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.restoreSettings { display: flex; align-items: center; gap: 8px; padding: 12px 0; font-size: 13px; }
 
 /* ---- 检查更新对话框 ---- */
 .updateDialog {

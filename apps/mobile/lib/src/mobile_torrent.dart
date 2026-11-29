@@ -177,6 +177,15 @@ class MobileTorrentRunner {
     Timer? statePoller;
     TorrentUpdateSerializer? updateSerializer;
     var preserveHandleOnCancel = false;
+    DownloadSpeedLimiter.beginLegacyTorrent(
+      (limit) => engine.setDownloadLimit(
+        speedLimitKbps > 0
+            ? (limit > 0
+                  ? limit.clamp(1, speedLimitKbps * 1024)
+                  : speedLimitKbps * 1024)
+            : limit,
+      ),
+    );
     try {
       var current = task.copyWith(
         state: DownloadState.running,
@@ -496,6 +505,7 @@ class MobileTorrentRunner {
 
       return await completion.future;
     } finally {
+      DownloadSpeedLimiter.endLegacyTorrent();
       cancelPoller?.cancel();
       statePoller?.cancel();
       updateSerializer?.close();

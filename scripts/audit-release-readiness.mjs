@@ -148,8 +148,8 @@ const checks = [
   {
     label: 'Desktop HLS supports master playlists and AES-128 segments',
     kind: 'source-contains',
-    file: 'crates/fluxdown-core/src/downloader.rs',
-    values: ['downloads_hls_master_playlist_through_first_variant', 'downloads_aes128_hls_playlist', 'MasterPlaylist', 'AES-128'],
+    file: 'crates/fluxdown-core/src/downloader/unit_tests.rs',
+    values: ['downloads_hls_master_playlist_through_first_variant', 'downloads_aes128_hls_playlist', 'EXT-X-STREAM-INF', 'AES-128'],
   },
   {
     label: 'Mobile HLS supports master playlists and AES-128 segments',

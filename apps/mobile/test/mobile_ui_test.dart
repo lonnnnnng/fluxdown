@@ -38,6 +38,7 @@ void main() {
                         selectedTorrentFileIndexes,
                         expectedSha256,
                         hlsVariantIndex,
+                        hlsAudioLanguage,
                         hlsKeepTransportStream = false,
                       }) async {
                         attempts++;
@@ -150,6 +151,7 @@ void main() {
                           selectedTorrentFileIndexes,
                           expectedSha256,
                           hlsVariantIndex,
+                          hlsAudioLanguage,
                           hlsKeepTransportStream = false,
                         }) async {
                           creates++;
@@ -400,6 +402,7 @@ void main() {
                   selectedTorrentFileIndexes,
                   expectedSha256,
                   hlsVariantIndex,
+                  hlsAudioLanguage,
                   hlsKeepTransportStream = false,
                 }) async {
                   createCount += 1;
@@ -661,6 +664,7 @@ void main() {
                     expectedSha256,
                     credentialRef,
                     hlsVariantIndex,
+                    hlsAudioLanguage,
                     hlsKeepTransportStream = false,
                   }) async {
                     credentialReference = credentialRef;
@@ -1157,6 +1161,7 @@ void main() {
                   selectedTorrentFileIndexes,
                   expectedSha256,
                   hlsVariantIndex,
+                  hlsAudioLanguage,
                   hlsKeepTransportStream = false,
                 }) async {
                   createCount += 1;
@@ -1445,6 +1450,7 @@ Future<bool> _acceptTask({
   List<int>? selectedTorrentFileIndexes,
   String? expectedSha256,
   int? hlsVariantIndex,
+  String? hlsAudioLanguage,
   bool hlsKeepTransportStream = false,
 }) async {
   return true;

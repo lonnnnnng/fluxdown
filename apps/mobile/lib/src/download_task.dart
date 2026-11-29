@@ -52,6 +52,9 @@ class DownloadTask {
     required this.createdAt,
     required this.updatedAt,
     this.revision = 0,
+    this.queuePriority = 0,
+    this.queueOrder = 0,
+    this.completedOutputPath,
     this.downloadedBytes = 0,
     this.totalBytes,
     this.error,
@@ -68,6 +71,7 @@ class DownloadTask {
     this.credentialRef,
     this.speedLimitMbps,
     this.hlsVariantIndex,
+    this.hlsAudioLanguage,
     this.hlsKeepTransportStream = false,
     this.hlsPendingFinalize = false,
     this.restartPending = false,
@@ -85,6 +89,7 @@ class DownloadTask {
     String? credentialRef,
     double? speedLimitMbps,
     int? hlsVariantIndex,
+    String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
   }) {
     final now = DateTime.now().toUtc();
@@ -113,6 +118,7 @@ class DownloadTask {
           : credentialRef?.trim(),
       speedLimitMbps: speedLimitMbps,
       hlsVariantIndex: hlsVariantIndex,
+      hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
     );
   }
@@ -134,6 +140,9 @@ class DownloadTask {
       createdAt: DateTime.parse(json['createdAt'] as String),
       updatedAt: updatedAt,
       revision: json['revision'] as int? ?? 0,
+      queuePriority: json['queuePriority'] as int? ?? 0,
+      queueOrder: json['queueOrder'] as int? ?? 0,
+      completedOutputPath: json['completedOutputPath'] as String?,
       downloadedBytes: json['downloadedBytes'] as int? ?? 0,
       totalBytes: json['totalBytes'] as int?,
       error: json['error'] as String?,
@@ -163,6 +172,7 @@ class DownloadTask {
       credentialRef: json['credentialRef'] as String?,
       speedLimitMbps: _doubleFromJson(json['speedLimitMbps']),
       hlsVariantIndex: _intFromJson(json['hlsVariantIndex']),
+      hlsAudioLanguage: json['hlsAudioLanguage'] as String?,
       hlsKeepTransportStream: json['hlsKeepTransportStream'] as bool? ?? false,
       hlsPendingFinalize: json['hlsPendingFinalize'] as bool? ?? false,
       restartPending: json['restartPending'] as bool? ?? false,
@@ -181,6 +191,9 @@ class DownloadTask {
   final DateTime createdAt;
   final DateTime updatedAt;
   final int revision;
+  final int queuePriority;
+  final int queueOrder;
+  final String? completedOutputPath;
   final DateTime? startedAt;
   final DateTime? pausedAt;
   final DateTime? finishedAt;
@@ -198,6 +211,7 @@ class DownloadTask {
   final String? credentialRef;
   final double? speedLimitMbps;
   final int? hlsVariantIndex;
+  final String? hlsAudioLanguage;
   final bool hlsKeepTransportStream;
   final bool hlsPendingFinalize;
   final bool restartPending;
@@ -304,6 +318,10 @@ class DownloadTask {
     DateTime? createdAt,
     DateTime? updatedAt,
     int? revision,
+    int? queuePriority,
+    int? queueOrder,
+    String? completedOutputPath,
+    bool clearCompletedOutputPath = false,
     DateTime? startedAt,
     bool clearStartedAt = false,
     DateTime? pausedAt,
@@ -324,6 +342,7 @@ class DownloadTask {
     String? credentialRef,
     double? speedLimitMbps,
     int? hlsVariantIndex,
+    String? hlsAudioLanguage,
     bool? hlsKeepTransportStream,
     bool? hlsPendingFinalize,
     bool? restartPending,
@@ -347,6 +366,11 @@ class DownloadTask {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? nextUpdate,
       revision: revision ?? this.revision,
+      queuePriority: queuePriority ?? this.queuePriority,
+      queueOrder: queueOrder ?? this.queueOrder,
+      completedOutputPath: clearCompletedOutputPath
+          ? null
+          : completedOutputPath ?? this.completedOutputPath,
       startedAt: clearStartedAt ? null : startedAt ?? this.startedAt,
       pausedAt: clearPausedAt ? null : pausedAt ?? this.pausedAt,
       finishedAt: clearFinishedAt ? null : finishedAt ?? this.finishedAt,
@@ -370,6 +394,7 @@ class DownloadTask {
       credentialRef: credentialRef ?? this.credentialRef,
       speedLimitMbps: speedLimitMbps ?? this.speedLimitMbps,
       hlsVariantIndex: hlsVariantIndex ?? this.hlsVariantIndex,
+      hlsAudioLanguage: hlsAudioLanguage ?? this.hlsAudioLanguage,
       hlsKeepTransportStream:
           hlsKeepTransportStream ?? this.hlsKeepTransportStream,
       hlsPendingFinalize: hlsPendingFinalize ?? this.hlsPendingFinalize,
@@ -391,6 +416,9 @@ class DownloadTask {
       'createdAt': createdAt.toIso8601String(),
       'updatedAt': updatedAt.toIso8601String(),
       'revision': revision,
+      'queuePriority': queuePriority,
+      'queueOrder': queueOrder,
+      'completedOutputPath': completedOutputPath,
       'startedAt': startedAt?.toIso8601String(),
       'pausedAt': pausedAt?.toIso8601String(),
       'finishedAt': finishedAt?.toIso8601String(),
@@ -404,6 +432,7 @@ class DownloadTask {
       'credentialRef': credentialRef,
       'speedLimitMbps': speedLimitMbps,
       'hlsVariantIndex': hlsVariantIndex,
+      'hlsAudioLanguage': hlsAudioLanguage,
       'hlsKeepTransportStream': hlsKeepTransportStream,
       'hlsPendingFinalize': hlsPendingFinalize,
       'restartPending': restartPending,

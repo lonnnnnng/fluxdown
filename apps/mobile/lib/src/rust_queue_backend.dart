@@ -8,6 +8,7 @@ import 'package:pointycastle/digests/sha256.dart';
 import 'download_task.dart';
 import 'core_bridge.dart';
 import 'ffi/fluxdown_ffi.dart';
+import 'native_queue_snapshot.dart';
 
 /// Rust 队列异步运行的统一结果，保留核心报告或错误供控制器决定回退策略。
 class RustQueueRunResult {
@@ -32,6 +33,32 @@ class RustQueueBackend {
   final String storePath;
   String? _knownHosts;
   final _persisted = <String, String>{};
+  final _snapshot = NativeQueueSnapshot();
+  final _removedIds = <String>{};
+  List<FluxDownCoreTask> _changedTasks = [];
+  bool _didChange = false;
+
+  Set<String> takeRemovedTaskIds() {
+    final removed = Set<String>.of(_removedIds);
+    _removedIds.clear();
+    return removed;
+  }
+
+  final _acknowledgedDeletes = <String>{};
+
+  void resetDeletionAcknowledgements() => _acknowledgedDeletes.clear();
+
+  void synchronizeDeletions(Iterable<String> ids) {
+    final pending = ids
+        .where((id) => !_acknowledgedDeletes.contains(id))
+        .toList();
+    if (pending.isEmpty) return;
+    final confirmed = core.queueRemoveMany(storePath, pending);
+    _acknowledgedDeletes.addAll(confirmed);
+    for (final id in confirmed) {
+      _persisted.remove(id);
+    }
+  }
 
   @visibleForTesting
   int get rememberedTaskCount => _persisted.length;
@@ -82,6 +109,7 @@ class RustQueueBackend {
 
   FluxDownCoreTask enqueue(DownloadTask task) {
     final added = core.queueAdd(storePath, _requestFor(task));
+    _acknowledgedDeletes.remove(task.id);
     _remember(added);
     return added;
   }
@@ -125,23 +153,50 @@ class RustQueueBackend {
   }
 
   List<FluxDownCoreTask> list() {
+    _refresh();
+    return _snapshot.cursor == null ? _changedTasks : _snapshot.tasks;
+  }
+
+  void _refresh() {
+    final delta = core.queueDelta(storePath, _snapshot.cursor);
+    if (delta != null) {
+      try {
+        _snapshot.apply(delta);
+      } on FluxDownCoreException {
+        _snapshot.apply(core.queueDelta(storePath, null)!);
+      }
+      _changedTasks = _snapshot.changed;
+      _didChange = _snapshot.didChange;
+      _removedIds.addAll(_snapshot.removed);
+      for (final id in _snapshot.removed) {
+        _persisted.remove(id);
+      }
+      for (final task in _changedTasks) {
+        _removedIds.remove(task.id);
+        _remember(task);
+      }
+      return;
+    }
     final tasks = core.queueList(storePath);
     final ids = tasks.map((task) => task.id).toSet();
-    // 作者: long。其他执行器也可删除任务，成功读取后的清扫避免已删除任务的缓存永久增长。
+    _removedIds.addAll(_persisted.keys.where((id) => !ids.contains(id)));
     _persisted.removeWhere((id, _) => !ids.contains(id));
+    _changedTasks = tasks;
+    _didChange = true;
     for (final task in tasks) {
       _remember(task);
     }
-    return tasks;
   }
 
   FluxDownCoreTask pause(String taskId) => core.queuePause(storePath, taskId);
 
+  List<FluxDownCoreTask> operateMany(List<String> ids, String action) =>
+      core.queueOperateMany(storePath, ids, action);
+
   FluxDownCoreTask resume(String taskId) => core.queueResume(storePath, taskId);
 
   void remove(String taskId) {
-    core.queueRemove(storePath, taskId);
-    _persisted.remove(taskId);
+    synchronizeDeletions([taskId]);
   }
 
   FluxDownCoreTask reset(String taskId) => core.queueReset(storePath, taskId);
@@ -234,9 +289,17 @@ class RustQueueBackend {
     FutureOr<void> Function(List<FluxDownCoreTask> tasks)? onProgress,
   }) async {
     try {
+      var initial = true;
       while (true) {
-        final tasks = list();
-        await onProgress?.call(tasks);
+        _refresh();
+        if (initial || _didChange) {
+          await onProgress?.call(
+            initial && _snapshot.cursor != null
+                ? _snapshot.tasks
+                : _changedTasks,
+          );
+          initial = false;
+        }
         final status = core.queueRunStatus(runId);
         final state = status['state'] as String? ?? 'failed';
         if (state == 'finished' || state == 'failed') {
@@ -265,6 +328,7 @@ class RustQueueBackend {
       'source': task.source,
       'outputDir': task.outputFolder,
       'fileName': task.fileName,
+      'completedOutputPath': task.completedOutputPath,
       'expectedSha256': task.expectedSha256,
       'credentialRef': task.credentialRef,
       'torrentFileIndices': task.selectedTorrentFileIndexes,
@@ -281,6 +345,7 @@ class RustQueueBackend {
           )
           .toList(growable: false),
       'hlsVariantIndex': task.hlsVariantIndex,
+      'hlsAudioLanguage': task.hlsAudioLanguage,
       'hlsKeepTransportStream': task.hlsKeepTransportStream,
       'hlsPendingFinalize': task.hlsPendingFinalize,
       'restartPending': task.restartPending,
@@ -293,6 +358,8 @@ class RustQueueBackend {
       'createdAtMs': task.createdAt.millisecondsSinceEpoch,
       'updatedAtMs': task.updatedAt.millisecondsSinceEpoch,
       'revision': task.revision,
+      'queuePriority': task.queuePriority,
+      'queueOrder': task.queueOrder,
       'startedAtMs': task.startedAt?.millisecondsSinceEpoch,
       'finishedAtMs': task.finishedAt?.millisecondsSinceEpoch,
       'handoffBackend': task.handoffBackend,
@@ -301,4 +368,12 @@ class RustQueueBackend {
   }
 
   Map<String, Object?> _taskPayload(DownloadTask task) => _requestFor(task);
+  int restoreMobileTasks(Iterable<DownloadTask> tasks, String? outputDir) =>
+      (core.queueMaintenance(storePath, {
+                'action': 'importMobile',
+                'tasks': tasks.map(_requestFor).toList(),
+                'outputDir': outputDir,
+              })['imported']
+              as num)
+          .toInt();
 }

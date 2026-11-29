@@ -15,6 +15,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'src/download_controller.dart';
+import 'src/core_bridge.dart';
 import 'src/app_theme.dart';
 import 'src/download_defaults.dart';
 import 'src/download_task.dart';
@@ -29,6 +30,17 @@ import 'src/protocol_e2e_runner.dart';
 import 'src/protocol.dart';
 import 'src/ffi/fluxdown_ffi.dart';
 import 'src/rust_queue_backend.dart';
+import 'src/torrent_progress.dart';
+import 'src/batch_import_dialog.dart';
+import 'src/queue_selection.dart';
+import 'src/queue_order.dart';
+import 'src/incoming_downloads.dart';
+import 'src/maintenance_dialog.dart';
+export 'src/torrent_progress.dart' show TorrentFileProgressLoader;
+
+part 'src/settings_ui.dart';
+part 'src/new_task_ui.dart';
+part 'src/task_ui.dart';
 
 const _protocolE2eAutoRun = bool.fromEnvironment('FLUXDOWN_E2E_AUTO_RUN');
 
@@ -526,8 +538,8 @@ class AppStrings {
   String get fileSize => language == AppLanguage.zh ? '文件大小' : 'File size';
   String get fileFormat => language == AppLanguage.zh ? '文件格式' : 'File format';
   String get torrentFileProgressHint => language == AppLanguage.zh
-      ? '文件级进度按实际写入数据统计，速度为当前采样值'
-      : 'File progress uses written data; speed is sampled locally';
+      ? '文件进度来自下载引擎，暂无有效数据时显示未知'
+      : 'File progress comes from the engine; unavailable values remain unknown';
   String get unknownFileFormat => language == AppLanguage.zh ? '未知' : 'Unknown';
   String get protocol => language == AppLanguage.zh ? '协议' : 'Protocol';
   String get sourceRequired =>
@@ -787,6 +799,7 @@ class _DownloadHomeState extends State<DownloadHome>
   var _exitDialogShowing = false;
   var _backgroundExpired = false;
   final backgroundService = MobileBackgroundService();
+  final incomingDownloads = IncomingDownloads();
   late final _runTracker = DownloadRunTracker(backgroundService);
 
   AppStrings get strings => widget.strings;
@@ -817,6 +830,7 @@ class _DownloadHomeState extends State<DownloadHome>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    incomingDownloads.stop();
     backgroundService.setExpirationHandler(null);
     unawaited(backgroundService.stop());
     outputController.dispose();
@@ -900,6 +914,7 @@ class _DownloadHomeState extends State<DownloadHome>
       _sftpKnownHostsPreferenceKey,
     );
     controller.setSftpKnownHosts(savedSftpKnownHosts);
+    controller.configureTotalLimit((savedSpeedLimit ?? 0).clamp(0, 1 << 53));
     await controller.load();
     if (!mounted) return;
     setState(() {
@@ -921,6 +936,41 @@ class _DownloadHomeState extends State<DownloadHome>
           : savedSftpKnownHosts?.trim();
       loading = false;
     });
+    incomingDownloads.start((item) async {
+      if (!mounted) return;
+      final action = item['action'];
+      if (action != null) {
+        await operateTasks(
+          controller.tasks.map((task) => task.id).toList(),
+          action,
+        );
+        return;
+      }
+      if (item['error'] != null) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('导入失败'),
+            content: Text(item['error']!),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        );
+        return;
+      }
+      final source = item['source'];
+      if (source != null) {
+        if (source.trim().contains('\n')) {
+          await showBatchImport(initialText: source);
+        } else {
+          await showNewTaskDialog(initialSource: source);
+        }
+      }
+    });
     _scheduleQueue();
   }
 
@@ -941,6 +991,7 @@ class _DownloadHomeState extends State<DownloadHome>
     String? expectedSha256,
     String? credentialRef,
     int? hlsVariantIndex,
+    String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
   }) async {
     final normalizedSource = source.trim();
@@ -985,6 +1036,7 @@ class _DownloadHomeState extends State<DownloadHome>
       expectedSha256: expectedSha256,
       credentialRef: credentialRef,
       hlsVariantIndex: hlsVariantIndex,
+      hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
     );
     setState(() {
@@ -1007,7 +1059,16 @@ class _DownloadHomeState extends State<DownloadHome>
               onTorrentMetadata: selectTorrentFiles,
             ),
           )
-          .then<void>((_) {})
+          .then<void>((report) {
+            if (report.started > 0) {
+              unawaited(
+                backgroundService.reportFinished(
+                  report.finished,
+                  report.failed,
+                ),
+              );
+            }
+          })
           .catchError((Object error) {
             if (mounted) _showSnack('队列启动失败，请重试');
           }),
@@ -1043,11 +1104,21 @@ class _DownloadHomeState extends State<DownloadHome>
     );
   }
 
-  void showNewTaskDialog() {
-    showDialog<void>(
+  Future<bool?> showNewTaskDialog({
+    String initialSource = '',
+    bool fromBatch = false,
+  }) {
+    return showDialog<bool>(
       context: context,
       barrierDismissible: false,
       builder: (_) => NewTaskDialog(
+        initialSource: initialSource,
+        onBatchImport: fromBatch
+            ? null
+            : () {
+                Navigator.pop(context);
+                unawaited(showBatchImport());
+              },
         strings: strings,
         defaultOutputFolder: outputController.text,
         onPickOutputFolder: pickOutputFolderForNewTask,
@@ -1058,6 +1129,102 @@ class _DownloadHomeState extends State<DownloadHome>
         onCreate: createTask,
         credentialReferences: credentialReferences,
         onCreateWithCredential: createTask,
+      ),
+    );
+  }
+
+  Future<void> showBatchImport({String initialText = ''}) async {
+    final sources = await showDialog<List<String>>(
+      context: context,
+      builder: (_) => BatchImportDialog(
+        initialText: initialText,
+        existing: controller.tasks.map((task) => task.source).toSet(),
+      ),
+    );
+    if (sources == null || !mounted) return;
+    var created = 0;
+    for (final source in sources) {
+      if (!mounted) return;
+      if (await showNewTaskDialog(initialSource: source, fromBatch: true) !=
+          true) {
+        break;
+      }
+      created++;
+    }
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('批量导入'),
+        content: Text('已创建 $created 项，剩余 ${sources.length - created} 项未创建'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('确定'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Future<void> operateTasks(List<String> ids, String action) async {
+    await controller.operateMany(ids, action);
+    if (action == 'resume' || action == 'retry') _scheduleQueue();
+  }
+
+  void showMaintenance() {
+    showDialog<void>(
+      context: context,
+      builder: (_) => MaintenanceDialog(
+        controller: controller,
+        settings: {
+          'concurrency': queueConcurrency,
+          'threads': downloadThreadCount,
+          'retries': retryAttempts,
+          'speedLimitKbps': speedLimitKbps,
+          'theme': widget.themeMode.name,
+          'language': widget.language.name,
+          'outputFolder': outputController.text,
+        },
+        onRestoreSettings: (settings) async {
+          if (settings['concurrency'] is int) {
+            await setQueueConcurrency(
+              clampQueueConcurrency(settings['concurrency'] as int),
+            );
+          }
+          if (settings['threads'] is int) {
+            await setDownloadThreadCount(
+              clampDownloadThreadCount(settings['threads'] as int),
+            );
+          }
+          if (settings['retries'] is int) {
+            await setRetryAttempts(
+              clampRetryAttempts(settings['retries'] as int),
+            );
+          }
+          if (settings['speedLimitKbps'] is int) {
+            await setSpeedLimitKbps(
+              (settings['speedLimitKbps'] as int).clamp(0, 1 << 53),
+            );
+          }
+          for (final mode in ThemeMode.values) {
+            if (mode.name == settings['theme']) await setThemeMode(mode);
+          }
+          for (final language in AppLanguage.values) {
+            if (language.name == settings['language']) {
+              widget.onLanguageChanged(language);
+            }
+          }
+          final folder = settings['outputFolder'];
+          if (folder is String &&
+              p.isAbsolute(folder) &&
+              await Directory(folder).exists()) {
+            final preferences = await SharedPreferences.getInstance();
+            await preferences.setString(_outputFolderPreferenceKey, folder);
+            outputController.text = folder;
+            unawaited(refreshSettingsStorageStats());
+          }
+        },
       ),
     );
   }
@@ -1282,6 +1449,7 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> setSpeedLimitKbps(int value) async {
+    controller.configureTotalLimit(value);
     final normalized = value.clamp(0, 1 << 53).toInt();
     setState(() {
       speedLimitKbps = normalized;
@@ -1421,6 +1589,10 @@ class _DownloadHomeState extends State<DownloadHome>
         onTorrentMetadata: selectTorrentFiles,
       ),
     );
+    final completed = controller.tasks.where((task)=>task.id==id).firstOrNull;
+    if(completed != null && (completed.state==DownloadState.finished || completed.state==DownloadState.failed)) {
+      await backgroundService.reportFinished(completed.state==DownloadState.finished?1:0,completed.state==DownloadState.failed?1:0);
+    }
     _scheduleQueue();
   }
 
@@ -1446,7 +1618,85 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> removeTask(String id) async {
-    await controller.remove(id);
+    if (!mounted) return;
+    final mode = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('移除任务'),
+        content: const Text('仅移除记录会保留下载文件与断点数据。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(context, 'files'),
+            child: const Text('查看文件占用'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, 'record'),
+            child: const Text('仅移除记录'),
+          ),
+        ],
+      ),
+    );
+    if (mode == 'record') {
+      await controller.remove(id);
+      return;
+    }
+    if (mode != 'files' || !mounted) return;
+    try {
+      final preview = controller.taskStorage(id);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('删除文件和任务'),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Text(
+                '共 ${preview['bytes']} 字节\n${(preview['files'] as List).map((file) => file['path']).join('\n')}',
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('删除以上文件'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed == true) {
+        controller.taskStorage(
+          id,
+          delete: true,
+          previewToken: preview['previewToken'] as String,
+        );
+        await controller.remove(id);
+      }
+    } catch (error) {
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('未能清理'),
+            content: Text('$error'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        );
+      }
+    }
   }
 
   Future<void> copyTaskSource(DownloadTask task) async {
@@ -1623,6 +1873,7 @@ class _DownloadHomeState extends State<DownloadHome>
       onPickSftpKnownHosts: pickSftpKnownHosts,
       onClearSftpKnownHosts: clearSftpKnownHosts,
       onCheckForUpdates: checkForUpdates,
+      onMaintenance: showMaintenance,
       onPickOutputFolder: pickOutputFolder,
       storageStats: settingsStorageStats,
       storageLoading: settingsStorageLoading,
@@ -1678,6 +1929,7 @@ class _DownloadHomeState extends State<DownloadHome>
                       onOpenFile: openTaskFile,
                       onShareFile: shareTaskFile,
                       onRedownloadTask: redownloadTask,
+                      onBatchAction: operateTasks,
                     ),
                     settingsView,
                   ],
@@ -1687,7 +1939,7 @@ class _DownloadHomeState extends State<DownloadHome>
             ? null
             : FloatingActionButton(
                 key: const ValueKey('new-task-fab'),
-                onPressed: showNewTaskDialog,
+                onPressed: () => showNewTaskDialog(),
                 tooltip: strings.newTask,
                 child: const Icon(Icons.add),
               ),
@@ -1910,6 +2162,7 @@ class QueueView extends StatelessWidget {
     required this.onOpenFile,
     required this.onShareFile,
     required this.onRedownloadTask,
+    this.onBatchAction,
     super.key,
   });
 
@@ -1926,77 +2179,87 @@ class QueueView extends StatelessWidget {
   final ValueChanged<DownloadTask> onOpenFile;
   final ValueChanged<DownloadTask> onShareFile;
   final ValueChanged<String> onRedownloadTask;
+  final Future<void> Function(List<String>, String)? onBatchAction;
 
   @override
   Widget build(BuildContext context) {
-    final visibleTasks = tasks
-        .where((task) => _matchesFilter(task, filter))
-        .toList(growable: false);
+    final visibleTasks = orderWaitingTasks(
+      tasks,
+    ).where((task) => _matchesFilter(task, filter)).toList(growable: false);
 
-    return Column(
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-          child: Column(
-            children: [
-              Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  strings.tabQueue,
-                  key: const ValueKey('queue-page-title'),
-                  style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                    fontSize: 24,
-                    height: 1.25,
-                    fontWeight: FontWeight.w400,
+    return QueueSelection(
+      ids: visibleTasks.map((task) => task.id).toList(),
+      onAction: onBatchAction ?? (_, _) async {},
+      builder: (toolbar, wrap) => Column(
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
+            child: Column(
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    strings.tabQueue,
+                    key: const ValueKey('queue-page-title'),
+                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                      fontSize: 24,
+                      height: 1.25,
+                      fontWeight: FontWeight.w400,
+                    ),
                   ),
                 ),
-              ),
-              const SizedBox(height: 16),
-              QueueFilterTabs(
-                strings: strings,
-                tasks: tasks,
-                selected: filter,
-                onSelected: onFilterChanged,
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: visibleTasks.isEmpty
-              ? ListView(
-                  padding: const EdgeInsets.fromLTRB(20, 36, 20, 120),
-                  children: [EmptyQueueCard(strings: strings)],
-                )
-              : ListView.builder(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 136),
-                  itemCount: visibleTasks.length,
-                  itemBuilder: (context, index) {
-                    final task = visibleTasks[index];
-                    return DownloadTaskCard(
-                      strings: strings,
-                      task: task,
-                      onToggle: () {
-                        if (task.canPause) {
-                          onPauseTask(task.id);
-                        } else if (task.canRun) {
-                          onStartTask(task.id);
-                        }
-                      },
-                      onStart: () => onStartTask(task.id),
-                      onPause: () => onPauseTask(task.id),
-                      onRemove: () => onRemoveTask(task.id),
-                      onCopySource: () => onCopySource(task),
-                      onShowProperties: () => onShowProperties(task),
-                      onOpenDetails: () => onOpenTaskDetails(task),
-                      onOpenFile: () => onOpenFile(task),
-                      onShareFile: () => onShareFile(task),
-                      onRedownload: () => onRedownloadTask(task.id),
-                    );
-                  },
+                const SizedBox(height: 16),
+                if (onBatchAction != null)
+                  Align(alignment: Alignment.centerRight, child: toolbar),
+                QueueFilterTabs(
+                  strings: strings,
+                  tasks: tasks,
+                  selected: filter,
+                  onSelected: onFilterChanged,
                 ),
-        ),
-      ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Expanded(
+            child: visibleTasks.isEmpty
+                ? ListView(
+                    padding: const EdgeInsets.fromLTRB(20, 36, 20, 120),
+                    children: [EmptyQueueCard(strings: strings)],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 136),
+                    itemCount: visibleTasks.length,
+                    itemBuilder: (context, index) {
+                      final task = visibleTasks[index];
+                      return wrap(
+                        task.id,
+                        DownloadTaskCard(
+                          strings: strings,
+                          task: task,
+                          onToggle: () {
+                            if (task.canPause) {
+                              onPauseTask(task.id);
+                            } else if (task.canRun) {
+                              onStartTask(task.id);
+                            }
+                          },
+                          onStart: () => onStartTask(task.id),
+                          onPause: () => onPauseTask(task.id),
+                          onRemove: () => onRemoveTask(task.id),
+                          onCopySource: () => onCopySource(task),
+                          onShowProperties: () => onShowProperties(task),
+                          onOpenDetails: () => onOpenTaskDetails(task),
+                          onOpenFile: () => onOpenFile(task),
+                          onShareFile: () => onShareFile(task),
+                          onRedownload: () => onRedownloadTask(task.id),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -2012,600 +2275,6 @@ class QueueView extends StatelessWidget {
             task.state == DownloadState.handedOff,
       QueueFilter.failed => task.state == DownloadState.failed,
     };
-  }
-}
-
-class NewTaskDialog extends StatefulWidget {
-  const NewTaskDialog({
-    required this.strings,
-    required this.defaultOutputFolder,
-    required this.onPickOutputFolder,
-    required this.onReadClipboard,
-    required this.onScanQr,
-    required this.onLoadStorageStats,
-    required this.onInspectTorrentMetadata,
-    required this.onCreate,
-    this.credentialReferences = const [],
-    this.onCreateWithCredential,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final String defaultOutputFolder;
-  final Future<String?> Function() onPickOutputFolder;
-  final Future<String?> Function() onReadClipboard;
-  final Future<String?> Function() onScanQr;
-  final Future<StorageStats?> Function(String path) onLoadStorageStats;
-  final Future<TorrentMetadata?> Function(String source)
-  onInspectTorrentMetadata;
-  final Future<bool> Function({
-    required String source,
-    required String outputFolder,
-    String? fileName,
-    String? torrentName,
-    List<TorrentFileEntry> torrentFiles,
-    List<int>? selectedTorrentFileIndexes,
-    String? expectedSha256,
-    int? hlsVariantIndex,
-    bool hlsKeepTransportStream,
-  })
-  onCreate;
-  final List<String> credentialReferences;
-  final Future<bool> Function({
-    required String source,
-    required String outputFolder,
-    String? fileName,
-    String? torrentName,
-    List<TorrentFileEntry> torrentFiles,
-    List<int>? selectedTorrentFileIndexes,
-    String? expectedSha256,
-    String? credentialRef,
-    int? hlsVariantIndex,
-    bool hlsKeepTransportStream,
-  })?
-  onCreateWithCredential;
-
-  @override
-  State<NewTaskDialog> createState() => _NewTaskDialogState();
-}
-
-class _NewTaskDialogState extends State<NewTaskDialog> {
-  final sourceController = TextEditingController();
-  final fileNameController = TextEditingController();
-  final outputFolderController = TextEditingController();
-  final sha256Controller = TextEditingController();
-  final hlsVariantController = TextEditingController();
-  var busy = false;
-  var preparingMetadata = false;
-  String? errorText;
-  var fileNameEdited = false;
-  var hlsKeepTransportStream = false;
-  String? selectedCredentialReference;
-  StorageStats? storageStats;
-  var storageLoading = false;
-  var storageUnavailable = false;
-  var storageRequestId = 0;
-
-  AppStrings get strings => widget.strings;
-
-  @override
-  void initState() {
-    super.initState();
-    outputFolderController.text = widget.defaultOutputFolder;
-    unawaited(refreshStorageStats());
-  }
-
-  @override
-  void dispose() {
-    sourceController.dispose();
-    fileNameController.dispose();
-    outputFolderController.dispose();
-    sha256Controller.dispose();
-    hlsVariantController.dispose();
-    super.dispose();
-  }
-
-  Future<void> createFromInput() async {
-    await createFromSource(sourceController.text);
-  }
-
-  Future<void> pickOutputFolder() async {
-    final selected = await widget.onPickOutputFolder();
-    if (!mounted || selected == null || selected.trim().isEmpty) return;
-    setState(() {
-      outputFolderController.text = selected.trim();
-    });
-    await refreshStorageStats();
-  }
-
-  Future<void> pasteSource() async {
-    final source = await widget.onReadClipboard();
-    if (!mounted) return;
-    if (source == null || source.trim().isEmpty) {
-      setState(() => errorText = strings.clipboardEmpty);
-      return;
-    }
-    setSource(source);
-  }
-
-  Future<void> scanSource() async {
-    final source = await widget.onScanQr();
-    if (!mounted || source == null || source.trim().isEmpty) return;
-    setSource(source);
-  }
-
-  void setSource(String source) {
-    final normalized = source.trim();
-    sourceController.value = TextEditingValue(
-      text: normalized,
-      selection: TextSelection.collapsed(offset: normalized.length),
-    );
-    syncSuggestedFileName(normalized);
-    setState(() => errorText = null);
-  }
-
-  Future<void> refreshStorageStats() async {
-    final requestId = ++storageRequestId;
-    final path = outputFolderController.text.trim();
-    if (mounted) {
-      setState(() {
-        storageLoading = true;
-        storageUnavailable = false;
-      });
-    }
-    final stats = path.isEmpty ? null : await widget.onLoadStorageStats(path);
-    if (!mounted || requestId != storageRequestId) return;
-    setState(() {
-      storageStats = stats;
-      storageLoading = false;
-      storageUnavailable = stats == null;
-    });
-  }
-
-  Future<void> createFromSource(String source) async {
-    final normalized = source.trim();
-    if (normalized.isEmpty) {
-      setState(() {
-        errorText = strings.sourceRequired;
-      });
-      return;
-    }
-    if (normalized.length > _maxDownloadSourceLength) {
-      setState(() {
-        errorText = strings.sourceTooLong;
-      });
-      return;
-    }
-    final expectedSha256 = normalizeSha256Text(sha256Controller.text);
-    if (expectedSha256 != null && !isValidSha256(expectedSha256)) {
-      setState(() {
-        errorText = strings.sha256Invalid;
-      });
-      return;
-    }
-    final protocol = detectProtocol(normalized);
-    if (protocol == 'unknown') {
-      setState(() {
-        errorText = strings.sourceUnsupported;
-      });
-      return;
-    }
-    if (selectedCredentialReference != null &&
-        !supportsMobileCredentialProtocol(protocol)) {
-      setState(() {
-        busy = false;
-        errorText = strings.credentialUnsupportedProtocol;
-      });
-      return;
-    }
-    int? hlsVariantIndex;
-    if (protocol == 'm3u8' && hlsVariantController.text.trim().isNotEmpty) {
-      hlsVariantIndex = int.tryParse(hlsVariantController.text.trim());
-      if (hlsVariantIndex == null || hlsVariantIndex < 0) {
-        setState(() {
-          errorText = strings.hlsVariantInvalid;
-        });
-        return;
-      }
-    }
-    setState(() {
-      busy = true;
-      preparingMetadata = protocol == 'torrent' || protocol == 'magnet';
-      errorText = null;
-    });
-    var effectiveFileName = fileNameController.text;
-    String? torrentName;
-    var torrentFiles = const <TorrentFileEntry>[];
-    List<int>? selectedTorrentFileIndexes;
-    if (protocol == 'torrent' || protocol == 'magnet') {
-      try {
-        // 作者: long
-        // Torrent/Magnet 的文件选择是新建参数，必须在写入队列前完成，取消时不会留下暂停的半成品任务。
-        final metadata = await widget.onInspectTorrentMetadata(normalized);
-        if (!mounted) return;
-        if (metadata == null) {
-          setState(() {
-            busy = false;
-            errorText = strings.torrentMetadataFailed;
-          });
-          return;
-        }
-
-        final selection = await selectTorrentFilesForMetadata(metadata);
-        if (!mounted) return;
-        if (selection == null) {
-          setState(() {
-            busy = false;
-          });
-          return;
-        }
-        if (selection.selectedIndexes.isEmpty) {
-          setState(() {
-            busy = false;
-            errorText = strings.torrentSelectionRequired;
-          });
-          return;
-        }
-
-        torrentName = metadata.name;
-        torrentFiles = metadata.files;
-        selectedTorrentFileIndexes = selection.selectedIndexes;
-        effectiveFileName = torrentDisplayName(
-          metadata,
-          selectedIndexes: selectedTorrentFileIndexes,
-        );
-      } catch (_) {
-        if (!mounted) return;
-        setState(() {
-          busy = false;
-          errorText = strings.torrentMetadataFailed;
-        });
-        return;
-      }
-    }
-    // 作者: long。准备阶段可退出且迟到结果不入队；真正提交队列时暂时锁定关闭，避免用户误以为已取消。
-    setState(() => preparingMetadata = false);
-    try {
-      final created = widget.onCreateWithCredential == null
-          ? await widget.onCreate(
-              source: normalized,
-              outputFolder: outputFolderController.text,
-              fileName: effectiveFileName,
-              torrentName: torrentName,
-              torrentFiles: torrentFiles,
-              selectedTorrentFileIndexes: selectedTorrentFileIndexes,
-              expectedSha256: expectedSha256,
-              hlsVariantIndex: hlsVariantIndex,
-              hlsKeepTransportStream: hlsKeepTransportStream,
-            )
-          : await widget.onCreateWithCredential!(
-              source: normalized,
-              outputFolder: outputFolderController.text,
-              fileName: effectiveFileName,
-              torrentName: torrentName,
-              torrentFiles: torrentFiles,
-              selectedTorrentFileIndexes: selectedTorrentFileIndexes,
-              expectedSha256: expectedSha256,
-              credentialRef: selectedCredentialReference,
-              hlsVariantIndex: hlsVariantIndex,
-              hlsKeepTransportStream: hlsKeepTransportStream,
-            );
-      if (!mounted) return;
-      if (created) {
-        Navigator.of(context).pop();
-        return;
-      }
-    } catch (_) {
-      // 作者: long。凭据或磁盘异常只留在当前弹框，释放操作锁后允许修改、重试或关闭，不泄露底层凭据错误。
-      if (mounted) setState(() => errorText = '无法保存下载任务，请检查存储空间和凭据后重试。');
-    } finally {
-      if (mounted) setState(() => busy = false);
-    }
-  }
-
-  Future<TorrentFileSelection?> selectTorrentFilesForMetadata(
-    TorrentMetadata metadata,
-  ) {
-    if (!metadata.hasMultipleFiles) {
-      return Future.value(
-        TorrentFileSelection(
-          selectedIndexes: metadata.files.map((file) => file.index).toList(),
-        ),
-      );
-    }
-    return showTorrentFileSelectionDialog(
-      context,
-      strings: strings,
-      metadata: metadata,
-    );
-  }
-
-  void syncSuggestedFileName(String source) {
-    if (fileNameEdited) return;
-    final normalized = source.trim();
-    fileNameController.text = normalized.isEmpty
-        ? ''
-        : suggestedFileName(normalized);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    final chinese = strings.language == AppLanguage.zh;
-    Widget field(
-      TextEditingController controller,
-      String label,
-      String key, {
-      int lines = 1,
-      Widget? suffix,
-      ValueChanged<String>? onChanged,
-    }) => TextField(
-      key: ValueKey(key),
-      controller: controller,
-      enabled: !busy,
-      minLines: lines,
-      maxLines: lines == 1 ? 3 : lines,
-      style: const TextStyle(fontSize: 14, height: 1.4),
-      decoration: InputDecoration(
-        labelText: label,
-        suffixIcon: suffix,
-        alignLabelWithHint: true,
-      ),
-      onChanged: onChanged,
-    );
-    return PopScope(
-      canPop: !busy || preparingMetadata,
-      child: Dialog(
-        insetPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 16),
-        alignment: MediaQuery.sizeOf(context).width < 600
-            ? Alignment.bottomCenter
-            : Alignment.center,
-        clipBehavior: Clip.antiAlias,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxWidth: 500,
-            maxHeight: MediaQuery.sizeOf(context).height * 0.88,
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 8, 8),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        strings.newDownload,
-                        style: const TextStyle(fontSize: 18),
-                      ),
-                    ),
-                    IconButton(
-                      key: const ValueKey('new-task-paste'),
-                      tooltip: strings.createFromClipboard,
-                      onPressed: busy ? null : pasteSource,
-                      icon: const Icon(Icons.content_paste_outlined),
-                    ),
-                    IconButton(
-                      key: const ValueKey('new-task-scan'),
-                      tooltip: strings.scanQr,
-                      onPressed: busy ? null : scanSource,
-                      icon: const Icon(Icons.qr_code_scanner),
-                    ),
-                    IconButton(
-                      key: const ValueKey('new-task-close'),
-                      tooltip: strings.close,
-                      onPressed: busy && !preparingMetadata
-                          ? null
-                          : () => Navigator.of(context).pop(),
-                      icon: const Icon(Icons.close),
-                    ),
-                  ],
-                ),
-              ),
-              Flexible(
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(20, 8, 20, 12),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      TextField(
-                        key: const ValueKey('new-task-source'),
-                        controller: sourceController,
-                        minLines: 5,
-                        maxLines: 5,
-                        enabled: !busy,
-                        keyboardType: TextInputType.multiline,
-                        style: const TextStyle(fontSize: 14, height: 1.4),
-                        decoration: InputDecoration(
-                          labelText: strings.sourceLink,
-                          alignLabelWithHint: true,
-                          errorText: errorText,
-                          errorMaxLines: 5,
-                        ),
-                        onChanged: (value) {
-                          syncSuggestedFileName(value);
-                          if (errorText != null) {
-                            setState(() => errorText = null);
-                          }
-                        },
-                      ),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: sourceController,
-                        builder: (context, value, _) {
-                          final protocol = detectProtocol(value.text.trim());
-                          if (protocol == 'unknown') {
-                            return const SizedBox(height: 16);
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 12),
-                            child: Row(
-                              children: [
-                                Icon(
-                                  Icons.link,
-                                  color: colors.primary,
-                                  size: 16,
-                                ),
-                                const SizedBox(width: 8),
-                                Text(
-                                  protocolLabel(protocol),
-                                  style: TextStyle(
-                                    color: colors.primary,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      field(
-                        fileNameController,
-                        strings.fileName,
-                        'new-task-file-name',
-                        onChanged: (_) => fileNameEdited = true,
-                      ),
-                      const SizedBox(height: 16),
-                      field(
-                        outputFolderController,
-                        strings.outputFolder,
-                        'new-task-output-folder',
-                        suffix: IconButton(
-                          key: const ValueKey('new-task-pick-folder'),
-                          tooltip: strings.chooseFolder,
-                          onPressed: busy ? null : pickOutputFolder,
-                          icon: const Icon(Icons.folder_open_outlined),
-                        ),
-                        onChanged: (_) => unawaited(refreshStorageStats()),
-                      ),
-                      const SizedBox(height: 12),
-                      StorageStatsPanel(
-                        key: const ValueKey('new-task-storage-stats'),
-                        strings: strings,
-                        stats: storageStats,
-                        loading: storageLoading,
-                        unavailable: storageUnavailable,
-                      ),
-                      ValueListenableBuilder<TextEditingValue>(
-                        valueListenable: sourceController,
-                        builder: (context, value, _) {
-                          if (detectProtocol(value.text.trim()) != 'm3u8') {
-                            return const SizedBox.shrink();
-                          }
-                          return Padding(
-                            padding: const EdgeInsets.only(top: 16),
-                            child: Column(
-                              children: [
-                                TextField(
-                                  key: const ValueKey('new-task-hls-variant'),
-                                  controller: hlsVariantController,
-                                  enabled: !busy,
-                                  keyboardType: TextInputType.number,
-                                  decoration: InputDecoration(
-                                    labelText: strings.hlsVariantSetting,
-                                    helperText: strings.hlsVariantHint,
-                                  ),
-                                ),
-                                SwitchListTile.adaptive(
-                                  key: const ValueKey('new-task-hls-keep-ts'),
-                                  contentPadding: EdgeInsets.zero,
-                                  title: Text(
-                                    strings.hlsKeepTsSetting,
-                                    style: const TextStyle(fontSize: 14),
-                                  ),
-                                  value: hlsKeepTransportStream,
-                                  onChanged: busy
-                                      ? null
-                                      : (value) => setState(
-                                          () => hlsKeepTransportStream = value,
-                                        ),
-                                ),
-                              ],
-                            ),
-                          );
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      ExpansionTile(
-                        key: const ValueKey('new-task-advanced'),
-                        tilePadding: EdgeInsets.zero,
-                        shape: const Border(),
-                        collapsedShape: const Border(),
-                        title: Text(
-                          chinese ? '更多选项' : 'More options',
-                          style: const TextStyle(fontSize: 14),
-                        ),
-                        children: [
-                          if (widget.credentialReferences.isNotEmpty) ...[
-                            DropdownButtonFormField<String>(
-                              key: const ValueKey(
-                                'new-task-credential-reference',
-                              ),
-                              initialValue: selectedCredentialReference ?? '',
-                              isExpanded: true,
-                              decoration: InputDecoration(
-                                labelText: strings.credentialReference,
-                              ),
-                              items: [
-                                DropdownMenuItem(
-                                  value: '',
-                                  child: Text(strings.credentialNone),
-                                ),
-                                ...widget.credentialReferences.map(
-                                  (reference) => DropdownMenuItem(
-                                    value: reference,
-                                    child: Text(reference),
-                                  ),
-                                ),
-                              ],
-                              onChanged: busy
-                                  ? null
-                                  : (value) => setState(
-                                      () => selectedCredentialReference =
-                                          value == null || value.isEmpty
-                                          ? null
-                                          : value,
-                                    ),
-                            ),
-                            const SizedBox(height: 16),
-                          ],
-                          field(
-                            sha256Controller,
-                            chinese ? 'SHA-256（可选）' : 'SHA-256 (optional)',
-                            'new-task-sha256',
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              const Divider(height: 1),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 12, 20, 16),
-                // 作者: long。提交保持在面板底部，元数据等待与字段错误不关闭表单、不丢失用户输入。
-                child: FilledButton.icon(
-                  key: const ValueKey('new-task-submit'),
-                  onPressed: busy ? null : createFromInput,
-                  icon: busy
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.download_outlined, size: 20),
-                  label: Text(
-                    busy
-                        ? (chinese ? '正在准备资源…' : 'Preparing resource…')
-                        : strings.startDownload,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
   }
 }
 
@@ -3311,1213 +2980,6 @@ class QueueFilterTabButton extends StatelessWidget {
   }
 }
 
-class SettingsPage extends StatelessWidget {
-  const SettingsPage({
-    required this.strings,
-    required this.settings,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final SettingsView settings;
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 44,
-        title: Text(
-          strings.settings,
-          style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w400),
-        ),
-      ),
-      body: SafeArea(
-        child: MediaQuery(
-          data: MediaQuery.of(
-            context,
-          ).copyWith(textScaler: MediaQuery.textScalerOf(context)),
-          child: settings,
-        ),
-      ),
-    );
-  }
-}
-
-class SettingsView extends StatelessWidget {
-  const SettingsView({
-    required this.strings,
-    required this.language,
-    this.themeMode = ThemeMode.system,
-    this.onThemeModeChanged,
-    required this.queueConcurrency,
-    required this.downloadThreadCount,
-    required this.retryAttempts,
-    required this.speedLimitKbps,
-    required this.outputFolderListenable,
-    this.currentVersion = mobileAppVersion,
-    this.updateChecking = false,
-    required this.onLanguageChanged,
-    required this.onConcurrencyChanged,
-    required this.onDownloadThreadCountChanged,
-    required this.onRetryAttemptsChanged,
-    required this.onSpeedLimitChanged,
-    this.credentialReferences = const [],
-    this.onAddCredential,
-    this.onDeleteCredential,
-    this.sftpKnownHostsConfigured = false,
-    this.onPickSftpKnownHosts,
-    this.onClearSftpKnownHosts,
-    this.onCheckForUpdates,
-    required this.onPickOutputFolder,
-    required this.storageStats,
-    required this.storageLoading,
-    required this.storageUnavailable,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final AppLanguage language;
-  final ThemeMode themeMode;
-  final ValueChanged<ThemeMode>? onThemeModeChanged;
-  final int queueConcurrency;
-  final int downloadThreadCount;
-  final int retryAttempts;
-  final int speedLimitKbps;
-  final ValueListenable<TextEditingValue> outputFolderListenable;
-  final String currentVersion;
-  final bool updateChecking;
-  final ValueChanged<AppLanguage> onLanguageChanged;
-  final ValueChanged<int> onConcurrencyChanged;
-  final ValueChanged<int> onDownloadThreadCountChanged;
-  final ValueChanged<int> onRetryAttemptsChanged;
-  final ValueChanged<int> onSpeedLimitChanged;
-  final List<String> credentialReferences;
-  final VoidCallback? onAddCredential;
-  final ValueChanged<String>? onDeleteCredential;
-  final bool sftpKnownHostsConfigured;
-  final VoidCallback? onPickSftpKnownHosts;
-  final VoidCallback? onClearSftpKnownHosts;
-  final VoidCallback? onCheckForUpdates;
-  final VoidCallback onPickOutputFolder;
-  final StorageStats? storageStats;
-  final bool storageLoading;
-  final bool storageUnavailable;
-
-  @override
-  Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
-
-    // 作者: long。标题属于固定页面导航，只有设置项滚动，避免长列表滑动后丢失页面标识。
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
-          padding: const EdgeInsets.all(20),
-          child: Text(
-            strings.settings,
-            key: const ValueKey('settings-page-title'),
-            style: textTheme.titleLarge?.copyWith(
-              fontSize: 24,
-              height: 1.25,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-        ),
-        Expanded(
-          child: ListView(
-            key: const ValueKey('settings-content-scroll'),
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 136),
-            children: [
-              _SettingsGroupLabel(title: strings.appearance),
-              SettingsGroupCard(
-                children: [
-                  PopupMenuButton<ThemeMode>(
-                    key: const ValueKey('settings-theme-mode'),
-                    tooltip: strings.themeSetting,
-                    initialValue: themeMode,
-                    enabled: onThemeModeChanged != null,
-                    onSelected: onThemeModeChanged,
-                    position: PopupMenuPosition.under,
-                    itemBuilder: (context) => [
-                      for (final mode in [
-                        ThemeMode.dark,
-                        ThemeMode.light,
-                        ThemeMode.system,
-                      ])
-                        CheckedPopupMenuItem<ThemeMode>(
-                          key: ValueKey('settings-theme-${mode.name}'),
-                          value: mode,
-                          checked: themeMode == mode,
-                          child: Text(strings.themeModeLabel(mode)),
-                        ),
-                    ],
-                    child: SettingsCompactRow(
-                      icon: Icons.brightness_6_outlined,
-                      title: strings.themeSetting,
-                      subtitle: strings.themeModeLabel(themeMode),
-                      trailing: const Icon(Icons.expand_more, size: 20),
-                    ),
-                  ),
-                ],
-              ),
-              _SettingsGroupLabel(
-                title: language == AppLanguage.zh ? '存储' : 'Storage',
-              ),
-              SettingsGroupCard(
-                children: [
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: outputFolderListenable,
-                    builder: (context, value, _) {
-                      return SettingsCompactRow(
-                        icon: Icons.folder_outlined,
-                        title: strings.outputFolder,
-                        subtitle: value.text,
-                        trailing: IconButton(
-                          tooltip: strings.chooseFolder,
-                          onPressed: onPickOutputFolder,
-                          icon: const Icon(
-                            Icons.drive_folder_upload_outlined,
-                            size: 20,
-                          ),
-                          constraints: const BoxConstraints.tightFor(
-                            width: 44,
-                            height: 44,
-                          ),
-                          padding: EdgeInsets.zero,
-                        ),
-                      );
-                    },
-                  ),
-                  ValueListenableBuilder<TextEditingValue>(
-                    valueListenable: outputFolderListenable,
-                    builder: (context, value, _) => StorageStatsPanel(
-                      key: const ValueKey('settings-storage-stats'),
-                      strings: strings,
-                      stats: storageStats,
-                      loading: storageLoading,
-                      unavailable: storageUnavailable,
-                    ),
-                  ),
-                ],
-              ),
-              _SettingsGroupLabel(
-                title: language == AppLanguage.zh ? '下载' : 'Downloads',
-              ),
-              SettingsGroupCard(
-                children: [
-                  SettingsNumberInput(
-                    key: const ValueKey('settings-concurrency'),
-                    icon: Icons.download_outlined,
-                    title: strings.concurrencySetting,
-                    subtitle: strings.concurrencySettingHint,
-                    valueText: '$queueConcurrency',
-                    hintText: '$defaultQueueConcurrency',
-                    suffixText: language == AppLanguage.zh ? '个' : '',
-                    onSubmitted: (value) {
-                      final parsed = parseBoundedInteger(
-                        value,
-                        min: 1,
-                        max: maxQueueConcurrency,
-                      );
-                      if (parsed != null) onConcurrencyChanged(parsed);
-                    },
-                  ),
-                  SettingsNumberInput(
-                    key: const ValueKey('settings-thread-count'),
-                    icon: Icons.settings_outlined,
-                    title: strings.downloadThreadsSetting,
-                    subtitle: strings.downloadThreadsHint,
-                    valueText: '$downloadThreadCount',
-                    hintText: '$defaultDownloadThreadCount',
-                    suffixText: language == AppLanguage.zh ? '线程' : '',
-                    onSubmitted: (value) {
-                      final parsed = parseBoundedInteger(
-                        value,
-                        min: 1,
-                        max: maxDownloadThreadCount,
-                      );
-                      if (parsed != null) onDownloadThreadCountChanged(parsed);
-                    },
-                  ),
-                  SettingsNumberInput(
-                    key: const ValueKey('settings-retry-attempts'),
-                    icon: Icons.restart_alt,
-                    title: strings.retryAttemptsSetting,
-                    subtitle: strings.retryAttemptsHint,
-                    valueText: '$retryAttempts',
-                    hintText: '$defaultRetryAttempts',
-                    suffixText: language == AppLanguage.zh ? '次' : '',
-                    onSubmitted: (value) {
-                      final parsed = parseBoundedInteger(
-                        value,
-                        min: 0,
-                        max: maxRetryAttempts,
-                      );
-                      if (parsed != null) onRetryAttemptsChanged(parsed);
-                    },
-                  ),
-                  SettingsNumberInput(
-                    key: const ValueKey('settings-speed-limit'),
-                    icon: Icons.speed_outlined,
-                    title: strings.speedLimitSetting,
-                    subtitle: strings.speedLimitHint,
-                    valueText: speedLimitInputValue(speedLimitKbps),
-                    hintText: language == AppLanguage.zh ? '不限速' : 'Unlimited',
-                    suffixText: 'MB/s',
-                    allowDecimal: true,
-                    allowEmpty: true,
-                    onSubmitted: (value) {
-                      final parsed = parseSpeedLimitInputKbps(value);
-                      if (parsed != null) onSpeedLimitChanged(parsed);
-                    },
-                  ),
-                ],
-              ),
-              _SettingsGroupLabel(
-                title: language == AppLanguage.zh ? '安全与应用' : 'Security & app',
-              ),
-              SettingsGroupCard(
-                children: [
-                  if (onAddCredential != null)
-                    MobileCredentialSettingsSection(
-                      strings: strings,
-                      references: credentialReferences,
-                      onAdd: onAddCredential!,
-                      onDelete: onDeleteCredential,
-                    ),
-                  if (onPickSftpKnownHosts != null)
-                    MobileSftpHostKeySettingsSection(
-                      strings: strings,
-                      configured: sftpKnownHostsConfigured,
-                      onPick: onPickSftpKnownHosts!,
-                      onClear: onClearSftpKnownHosts,
-                    ),
-                  SettingsCompactRow(
-                    icon: Icons.info_outline,
-                    title: strings.currentVersion,
-                    subtitle: 'v$currentVersion',
-                    trailing: updateChecking
-                        ? const SizedBox(
-                            width: 44,
-                            height: 44,
-                            child: Center(
-                              child: SizedBox(
-                                width: 16,
-                                height: 16,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            ),
-                          )
-                        : IconButton(
-                            key: const ValueKey('settings-check-updates'),
-                            tooltip: strings.checkForUpdates,
-                            onPressed: onCheckForUpdates,
-                            icon: const Icon(Icons.system_update_alt, size: 16),
-                            constraints: const BoxConstraints.tightFor(
-                              width: 44,
-                              height: 44,
-                            ),
-                            padding: EdgeInsets.zero,
-                          ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class MobileCredentialDraft {
-  const MobileCredentialDraft({
-    required this.reference,
-    required this.username,
-    required this.password,
-    this.privateKeyPem,
-    this.passphrase,
-  });
-
-  final String reference;
-  final String username;
-  final String password;
-  final String? privateKeyPem;
-  final String? passphrase;
-}
-
-class MobileCredentialSettingsSection extends StatelessWidget {
-  const MobileCredentialSettingsSection({
-    required this.strings,
-    required this.references,
-    required this.onAdd,
-    this.onDelete,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final List<String> references;
-  final VoidCallback onAdd;
-  final ValueChanged<String>? onDelete;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SettingsCompactRow(
-          icon: Icons.key_outlined,
-          title: strings.credentialSettings,
-          subtitle: strings.credentialSettingsHint,
-          trailing: IconButton(
-            key: const ValueKey('settings-add-credential'),
-            tooltip: strings.addCredential,
-            onPressed: onAdd,
-            icon: const Icon(Icons.add, size: 17),
-            constraints: const BoxConstraints.tightFor(width: 38, height: 38),
-            padding: EdgeInsets.zero,
-          ),
-        ),
-        if (references.isEmpty)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(32, 2, 4, 4),
-            child: Text(
-              strings.noCredentials,
-              style: textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                fontSize: 11,
-                height: 1.15,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-          )
-        else
-          for (final reference in references)
-            Padding(
-              padding: const EdgeInsets.only(left: 32, top: 1, bottom: 1),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.lock_outline,
-                    size: 14,
-                    color: colorScheme.primary,
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      reference,
-                      key: ValueKey('settings-credential-$reference'),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: textTheme.bodySmall?.copyWith(
-                        color: colorScheme.onSurface,
-                        fontSize: 11,
-                        height: 1.1,
-                        fontWeight: FontWeight.w400,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    key: ValueKey('settings-delete-credential-$reference'),
-                    tooltip: strings.credentialDelete,
-                    onPressed: onDelete == null
-                        ? null
-                        : () => onDelete!(reference),
-                    icon: const Icon(Icons.delete_outline, size: 15),
-                    constraints: const BoxConstraints.tightFor(
-                      width: 32,
-                      height: 32,
-                    ),
-                    padding: EdgeInsets.zero,
-                  ),
-                ],
-              ),
-            ),
-      ],
-    );
-  }
-}
-
-class MobileSftpHostKeySettingsSection extends StatelessWidget {
-  const MobileSftpHostKeySettingsSection({
-    required this.strings,
-    required this.configured,
-    required this.onPick,
-    this.onClear,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final bool configured;
-  final VoidCallback onPick;
-  final VoidCallback? onClear;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        SettingsCompactRow(
-          icon: Icons.verified_user_outlined,
-          title: strings.sftpHostKeySettings,
-          subtitle: configured
-              ? strings.sftpHostKeyConfigured
-              : strings.sftpHostKeyNotConfigured,
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                key: const ValueKey('settings-import-known-hosts'),
-                tooltip: strings.importKnownHosts,
-                onPressed: onPick,
-                icon: const Icon(Icons.file_open_outlined, size: 16),
-                constraints: const BoxConstraints.tightFor(
-                  width: 34,
-                  height: 38,
-                ),
-                padding: EdgeInsets.zero,
-              ),
-              if (configured)
-                IconButton(
-                  key: const ValueKey('settings-clear-known-hosts'),
-                  tooltip: strings.clearKnownHosts,
-                  onPressed: onClear,
-                  icon: Icon(
-                    Icons.delete_outline,
-                    size: 16,
-                    color: colorScheme.error,
-                  ),
-                  constraints: const BoxConstraints.tightFor(
-                    width: 34,
-                    height: 38,
-                  ),
-                  padding: EdgeInsets.zero,
-                ),
-            ],
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(32, 1, 4, 4),
-          child: Text(
-            strings.sftpHostKeyHint,
-            style: textTheme.bodySmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontSize: 11,
-              height: 1.15,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class MobileCredentialEditorDialog extends StatefulWidget {
-  const MobileCredentialEditorDialog({required this.strings, super.key});
-
-  final AppStrings strings;
-
-  @override
-  State<MobileCredentialEditorDialog> createState() =>
-      _MobileCredentialEditorDialogState();
-}
-
-class _MobileCredentialEditorDialogState
-    extends State<MobileCredentialEditorDialog> {
-  final referenceController = TextEditingController();
-  final usernameController = TextEditingController();
-  final passwordController = TextEditingController();
-  final privateKeyController = TextEditingController();
-  final passphraseController = TextEditingController();
-  var usePrivateKey = false;
-  String? errorText;
-
-  @override
-  void dispose() {
-    referenceController.dispose();
-    usernameController.dispose();
-    passwordController.dispose();
-    privateKeyController.dispose();
-    passphraseController.dispose();
-    super.dispose();
-  }
-
-  void save() {
-    final reference = referenceController.text.trim();
-    final username = usernameController.text.trim();
-    if (reference.isEmpty) {
-      setState(() => errorText = widget.strings.credentialReferenceRequired);
-      return;
-    }
-    if (username.isEmpty) {
-      setState(() => errorText = widget.strings.credentialUsernameRequired);
-      return;
-    }
-    final privateKeyPem = privateKeyController.text.trim();
-    if (usePrivateKey && privateKeyPem.isEmpty) {
-      setState(() => errorText = widget.strings.credentialPrivateKeyRequired);
-      return;
-    }
-    Navigator.of(context).pop(
-      MobileCredentialDraft(
-        reference: reference,
-        username: username,
-        password: passwordController.text,
-        privateKeyPem: usePrivateKey ? privateKeyPem : null,
-        passphrase: usePrivateKey ? passphraseController.text : null,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      insetPadding: const EdgeInsets.symmetric(horizontal: 22, vertical: 24),
-      titlePadding: const EdgeInsets.fromLTRB(20, 16, 20, 0),
-      title: Text(
-        widget.strings.addCredential,
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w400),
-      ),
-      contentPadding: const EdgeInsets.fromLTRB(20, 12, 20, 4),
-      content: SizedBox(
-        width: 320,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              key: const ValueKey('credential-reference'),
-              controller: referenceController,
-              autofocus: true,
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
-              decoration: InputDecoration(
-                labelText: widget.strings.credentialReference,
-                errorText: errorText,
-                errorStyle: const TextStyle(fontSize: 10),
-              ),
-              onChanged: (_) {
-                if (errorText != null) setState(() => errorText = null);
-              },
-            ),
-            const SizedBox(height: 8),
-            TextField(
-              key: const ValueKey('credential-username'),
-              controller: usernameController,
-              textInputAction: TextInputAction.next,
-              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400),
-              decoration: InputDecoration(
-                labelText: widget.strings.credentialUsername,
-              ),
-            ),
-            const SizedBox(height: 8),
-            DropdownButtonFormField<bool>(
-              key: const ValueKey('credential-auth-type'),
-              initialValue: usePrivateKey,
-              decoration: InputDecoration(
-                labelText: widget.strings.credentialAuthType,
-              ),
-              items: [
-                DropdownMenuItem<bool>(
-                  value: false,
-                  child: Text(
-                    widget.strings.credentialPasswordAuth,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-                DropdownMenuItem<bool>(
-                  value: true,
-                  child: Text(
-                    widget.strings.credentialPrivateKeyAuth,
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-              ],
-              onChanged: (value) {
-                if (value == null) return;
-                setState(() {
-                  usePrivateKey = value;
-                  errorText = null;
-                });
-              },
-            ),
-            const SizedBox(height: 8),
-            if (!usePrivateKey)
-              TextField(
-                key: const ValueKey('credential-password'),
-                controller: passwordController,
-                obscureText: true,
-                textInputAction: TextInputAction.done,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w400,
-                ),
-                decoration: InputDecoration(
-                  labelText: widget.strings.credentialPassword,
-                ),
-                onSubmitted: (_) => save(),
-              ),
-            if (usePrivateKey) ...[
-              TextField(
-                key: const ValueKey('credential-private-key'),
-                controller: privateKeyController,
-                minLines: 4,
-                maxLines: 8,
-                textInputAction: TextInputAction.newline,
-                style: const TextStyle(
-                  fontSize: 11,
-                  height: 1.1,
-                  fontWeight: FontWeight.w400,
-                ),
-                decoration: InputDecoration(
-                  labelText: widget.strings.credentialPrivateKey,
-                  alignLabelWithHint: true,
-                ),
-              ),
-              const SizedBox(height: 8),
-              TextField(
-                key: const ValueKey('credential-passphrase'),
-                controller: passphraseController,
-                obscureText: true,
-                textInputAction: TextInputAction.done,
-                style: const TextStyle(
-                  fontSize: 12,
-                  fontWeight: FontWeight.w400,
-                ),
-                decoration: InputDecoration(
-                  labelText: widget.strings.credentialPassphrase,
-                ),
-                onSubmitted: (_) => save(),
-              ),
-            ],
-          ],
-        ),
-      ),
-      actionsPadding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(widget.strings.credentialCancel),
-        ),
-        FilledButton(
-          key: const ValueKey('credential-save'),
-          onPressed: save,
-          child: Text(widget.strings.credentialSave),
-        ),
-      ],
-    );
-  }
-}
-
-class MobileUpdateResultDialog extends StatelessWidget {
-  const MobileUpdateResultDialog({
-    required this.strings,
-    required this.report,
-    required this.onOpenDownloadPage,
-    this.onDownloadUpdate,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final MobileUpdateReport report;
-  final VoidCallback onOpenDownloadPage;
-  final VoidCallback? onDownloadUpdate;
-
-  @override
-  Widget build(BuildContext context) {
-    final releaseNotes = report.releaseNotes?.trim();
-    final message = report.hasUpdate
-        ? strings.latestVersionFound('v${report.latestVersion}')
-        : strings.alreadyLatestVersion;
-
-    return AlertDialog(
-      key: const ValueKey('mobile-update-dialog'),
-      insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-      titlePadding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
-      title: Text(
-        strings.currentVersion,
-        style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w400),
-      ),
-      contentPadding: const EdgeInsets.fromLTRB(24, 16, 24, 4),
-      content: SizedBox(
-        width: double.infinity,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            maxHeight: (MediaQuery.sizeOf(context).height * 0.48)
-                .clamp(260, 380)
-                .toDouble(),
-          ),
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  message,
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-                if (report.hasUpdate && report.downloadFileName != null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    report.downloadFileName!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                ],
-                if (report.hasUpdate && report.downloadUrl == null) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    strings.updateApkUnavailable,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                ],
-                if (report.hasUpdate && releaseNotes != null) ...[
-                  const SizedBox(height: 16),
-                  Text(
-                    strings.updateNotes,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  Text(
-                    releaseNotes,
-                    key: const ValueKey('mobile-update-notes'),
-                    style: TextStyle(
-                      fontSize: 11,
-                      height: 1.35,
-                      color: Theme.of(context).colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-      ),
-      actionsAlignment: MainAxisAlignment.end,
-      actionsOverflowAlignment: OverflowBarAlignment.end,
-      actionsPadding: const EdgeInsets.fromLTRB(12, 0, 8, 4),
-      buttonPadding: const EdgeInsets.symmetric(horizontal: 6),
-      actions: [
-        if (report.hasUpdate)
-          TextButton(
-            key: const ValueKey('mobile-update-download'),
-            onPressed: onDownloadUpdate,
-            child: Text(strings.downloadUpdate),
-          ),
-        TextButton(
-          key: const ValueKey('mobile-update-open-page'),
-          onPressed: onOpenDownloadPage,
-          child: Text(strings.openDownloadPage),
-        ),
-        TextButton(
-          key: const ValueKey('mobile-update-confirm'),
-          onPressed: () => Navigator.of(context).pop(),
-          child: Text(strings.confirm),
-        ),
-      ],
-    );
-  }
-}
-
-class _SettingsGroupLabel extends StatelessWidget {
-  const _SettingsGroupLabel({required this.title});
-  final String title;
-
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.fromLTRB(12, 16, 12, 8),
-    child: Text(title, style: Theme.of(context).textTheme.bodySmall),
-  );
-}
-
-class SettingsCompactRow extends StatelessWidget {
-  const SettingsCompactRow({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.trailing,
-    super.key,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final Widget trailing;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 56),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SectionHeader(icon: icon, title: title, dense: true),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontSize: 12,
-                    height: 1.3,
-                    fontWeight: FontWeight.w400,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          trailing,
-        ],
-      ),
-    );
-  }
-}
-
-class SettingsGroupCard extends StatelessWidget {
-  const SettingsGroupCard({required this.children, super.key});
-
-  final List<Widget> children;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return Container(
-      decoration: BoxDecoration(
-        color: colorScheme.surface,
-        borderRadius: BorderRadius.circular(24),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.025),
-            blurRadius: 14,
-            offset: const Offset(0, 5),
-          ),
-        ],
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        children: [
-          for (var index = 0; index < children.length; index += 1) ...[
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-              child: children[index],
-            ),
-            if (index != children.length - 1)
-              Divider(
-                height: 1,
-                thickness: 0.5,
-                color: colorScheme.outlineVariant.withValues(alpha: 0.55),
-              ),
-          ],
-        ],
-      ),
-    );
-  }
-}
-
-class SettingsNumberInput extends StatefulWidget {
-  const SettingsNumberInput({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.valueText,
-    required this.hintText,
-    required this.onSubmitted,
-    this.suffixText,
-    this.allowDecimal = false,
-    this.allowEmpty = false,
-    super.key,
-  });
-
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final String valueText;
-  final String hintText;
-  final String? suffixText;
-  final bool allowDecimal;
-  final bool allowEmpty;
-  final ValueChanged<String> onSubmitted;
-
-  @override
-  State<SettingsNumberInput> createState() => _SettingsNumberInputState();
-}
-
-class _SettingsNumberInputState extends State<SettingsNumberInput> {
-  late final TextEditingController controller;
-  late final FocusNode focusNode;
-
-  @override
-  void initState() {
-    super.initState();
-    controller = TextEditingController(text: widget.valueText);
-    focusNode = FocusNode();
-  }
-
-  @override
-  void didUpdateWidget(covariant SettingsNumberInput oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (!focusNode.hasFocus && controller.text != widget.valueText) {
-      controller.text = widget.valueText;
-    }
-  }
-
-  @override
-  void dispose() {
-    controller.dispose();
-    focusNode.dispose();
-    super.dispose();
-  }
-
-  void commit({bool unfocus = true}) {
-    final value = controller.text.trim();
-    if (value.isNotEmpty || widget.allowEmpty) {
-      widget.onSubmitted(value);
-    }
-    if (unfocus) {
-      focusNode.unfocus();
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 56),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
-        children: [
-          Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                SectionHeader(
-                  icon: widget.icon,
-                  title: widget.title,
-                  dense: true,
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  widget.subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: textTheme.bodySmall?.copyWith(
-                    color: colorScheme.onSurfaceVariant,
-                    fontSize: 12,
-                    height: 1.3,
-                  ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          SizedBox(
-            width: widget.suffixText == null ? 76 : 98,
-            child: TextField(
-              controller: controller,
-              focusNode: focusNode,
-              textAlign: TextAlign.right,
-              keyboardType: TextInputType.numberWithOptions(
-                decimal: widget.allowDecimal,
-              ),
-              inputFormatters: [
-                if (widget.allowDecimal)
-                  FilteringTextInputFormatter.allow(RegExp(r'[0-9.]'))
-                else
-                  FilteringTextInputFormatter.digitsOnly,
-              ],
-              style: const TextStyle(
-                fontSize: 15,
-                height: 1.3,
-                fontWeight: FontWeight.w400,
-              ),
-              decoration: InputDecoration(
-                hintText: widget.hintText,
-                suffixText: widget.suffixText,
-                suffixStyle: TextStyle(
-                  color: colorScheme.onSurfaceVariant,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w400,
-                ),
-                isDense: true,
-                contentPadding: const EdgeInsets.symmetric(
-                  horizontal: 8,
-                  vertical: 10,
-                ),
-              ),
-              onChanged: (_) => commit(unfocus: false),
-              onSubmitted: (_) => commit(),
-              onEditingComplete: () => commit(),
-              onTapOutside: (_) => commit(),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class SettingsSwitchTile extends StatelessWidget {
-  const SettingsSwitchTile({
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-    super.key,
-  });
-
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 42),
-      child: Row(
-        children: [
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.only(right: 10),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.titleSmall?.copyWith(
-                      fontSize: 11.5,
-                      fontWeight: FontWeight.w400,
-                      height: 1.1,
-                    ),
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    subtitle,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontSize: 11,
-                      height: 1.16,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          Transform.scale(
-            scale: 0.76,
-            child: Switch.adaptive(value: value, onChanged: onChanged),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class LanguageMenu extends StatelessWidget {
-  const LanguageMenu({
-    required this.strings,
-    required this.language,
-    required this.onLanguageChanged,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final AppLanguage language;
-  final ValueChanged<AppLanguage> onLanguageChanged;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-
-    return PopupMenuButton<AppLanguage>(
-      tooltip: strings.languageLabel,
-      initialValue: language,
-      onSelected: onLanguageChanged,
-      itemBuilder: (context) => [
-        PopupMenuItem(
-          value: AppLanguage.zh,
-          height: 36,
-          child: Text(strings.chinese, style: const TextStyle(fontSize: 12)),
-        ),
-        PopupMenuItem(
-          value: AppLanguage.en,
-          height: 36,
-          child: Text(strings.english, style: const TextStyle(fontSize: 12)),
-        ),
-      ],
-      child: Container(
-        height: 30,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerLow,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(color: colorScheme.outlineVariant),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.language, color: colorScheme.onSurfaceVariant, size: 13),
-            const SizedBox(width: 4),
-            Text(
-              language == AppLanguage.zh ? strings.chinese : strings.english,
-              style: TextStyle(
-                color: colorScheme.onSurfaceVariant,
-                fontSize: 11,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
 class SectionHeader extends StatelessWidget {
   const SectionHeader({
     required this.icon,
@@ -4637,1593 +3099,4 @@ class EmptyQueueCard extends StatelessWidget {
       ),
     );
   }
-}
-
-enum _TaskMenuAction {
-  primary,
-  openFile,
-  shareFile,
-  properties,
-  copySource,
-  redownload,
-  remove,
-}
-
-class DownloadTaskCard extends StatelessWidget {
-  const DownloadTaskCard({
-    required this.strings,
-    required this.task,
-    required this.onToggle,
-    required this.onStart,
-    required this.onPause,
-    required this.onRemove,
-    required this.onCopySource,
-    required this.onShowProperties,
-    required this.onOpenDetails,
-    required this.onOpenFile,
-    required this.onShareFile,
-    required this.onRedownload,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final DownloadTask task;
-  final VoidCallback onToggle;
-  final VoidCallback onStart;
-  final VoidCallback onPause;
-  final VoidCallback onRemove;
-  final VoidCallback onCopySource;
-  final VoidCallback onShowProperties;
-  final VoidCallback onOpenDetails;
-  final VoidCallback onOpenFile;
-  final VoidCallback onShareFile;
-  final VoidCallback onRedownload;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final progress = _taskProgressValue(task);
-    final visualState = _taskVisualState(task);
-    final accentColor = _taskStateAccent(visualState, colorScheme);
-    final backgroundColor = _taskStateBackground(visualState, colorScheme);
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: Card(
-        clipBehavior: Clip.antiAlias,
-        color: backgroundColor,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-        child: InkWell(
-          onTap: task.hasTorrentFolder
-              ? onOpenDetails
-              : task.canPause || task.canRun
-              ? onToggle
-              : null,
-          onLongPress: () => _showActions(context),
-          child: Stack(
-            children: [
-              if (visualState == DownloadState.running && progress > 0)
-                Positioned.fill(
-                  child: FractionallySizedBox(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: progress,
-                    // 作者: long
-                    // 下载中的任务以整行背景承载实时进度，列表快速扫视时不需要先找细小进度条。
-                    child: ColoredBox(color: _taskProgressFill(colorScheme)),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 12,
-                ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Container(
-                      width: 34,
-                      height: 46,
-                      decoration: BoxDecoration(
-                        color: colorScheme.surface.withValues(alpha: 0.85),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Icon(
-                        task.hasTorrentFolder
-                            ? Icons.folder_outlined
-                            : _taskStateIcon(visualState),
-                        size: 19,
-                        color: accentColor,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  _taskOutputFileName(task),
-                                  key: ValueKey('task-name-${task.id}'),
-                                  softWrap: true,
-                                  overflow: TextOverflow.visible,
-                                  style: textTheme.titleSmall?.copyWith(
-                                    fontSize: 14,
-                                    height: 1.2,
-                                    color: colorScheme.onSurface,
-                                    fontWeight: FontWeight.w400,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 5),
-                              _TaskStatePill(
-                                label:
-                                    visualState == DownloadState.running &&
-                                        task.totalBytes != null
-                                    ? '${(progress * 100).round()}%'
-                                    : strings.stateLabel(task.state),
-                                color: accentColor,
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          _TaskCardStatusRow(strings: strings, task: task),
-                          const SizedBox(height: 2),
-                          _TaskCardMetricsRow(strings: strings, task: task),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Future<void> _showActions(BuildContext context) async {
-    final overlay = Navigator.of(context).overlay?.context.findRenderObject();
-    final cardBox = context.findRenderObject();
-    if (overlay is! RenderBox || cardBox is! RenderBox) {
-      return;
-    }
-
-    final cardOffset = cardBox.localToGlobal(Offset.zero, ancestor: overlay);
-    final cardSize = cardBox.size;
-    // 作者: long
-    // 任务快捷菜单跟随被长按的任务卡片，下边缘作为锚点，避免打断用户对当前任务的上下文判断。
-    final position = RelativeRect.fromLTRB(
-      cardOffset.dx + cardSize.width - 220,
-      cardOffset.dy + cardSize.height + 4,
-      overlay.size.width - cardOffset.dx - cardSize.width + 8,
-      overlay.size.height - cardOffset.dy,
-    );
-
-    PopupMenuItem<_TaskMenuAction> item({
-      required _TaskMenuAction value,
-      required IconData icon,
-      required String label,
-      bool destructive = false,
-    }) {
-      final foreground = destructive
-          ? Theme.of(context).colorScheme.error
-          : Theme.of(context).colorScheme.onSurface;
-
-      return PopupMenuItem<_TaskMenuAction>(
-        value: value,
-        height: 46,
-        child: Row(
-          children: [
-            Icon(icon, size: 20, color: foreground),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  color: foreground,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w400,
-                ),
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    final primaryLabel = task.canPause
-        ? strings.pause
-        : task.state == DownloadState.paused
-        ? strings.resume
-        : task.state == DownloadState.failed
-        ? strings.retry
-        : task.state == DownloadState.handedOff
-        ? strings.redownload
-        : strings.start;
-    final primaryIcon = task.canPause
-        ? Icons.pause
-        : task.state == DownloadState.failed ||
-              task.state == DownloadState.handedOff
-        ? Icons.refresh
-        : Icons.play_arrow;
-
-    final action = await showMenu<_TaskMenuAction>(
-      context: context,
-      position: position,
-      color: Theme.of(context).colorScheme.surface,
-      constraints: const BoxConstraints(minWidth: 196, maxWidth: 220),
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      items: [
-        item(
-          value: _TaskMenuAction.primary,
-          icon: primaryIcon,
-          label: primaryLabel,
-        ),
-        item(
-          value: _TaskMenuAction.openFile,
-          icon: Icons.folder_outlined,
-          label: strings.openFile,
-        ),
-        item(
-          value: _TaskMenuAction.copySource,
-          icon: Icons.copy,
-          label: strings.copyDownloadLink,
-        ),
-        item(
-          value: _TaskMenuAction.shareFile,
-          icon: Icons.share_outlined,
-          label: strings.shareFile,
-        ),
-        item(
-          value: _TaskMenuAction.properties,
-          icon: Icons.info_outline,
-          label: strings.properties,
-        ),
-        item(
-          value: _TaskMenuAction.redownload,
-          icon: Icons.restart_alt,
-          label: strings.redownload,
-        ),
-        item(
-          value: _TaskMenuAction.remove,
-          icon: Icons.delete_outline,
-          label: strings.remove,
-          destructive: true,
-        ),
-      ],
-    );
-
-    switch (action) {
-      case _TaskMenuAction.primary:
-        if (task.canPause) {
-          onPause();
-        } else if (task.canRun) {
-          onStart();
-        } else {
-          onRedownload();
-        }
-        break;
-      case _TaskMenuAction.openFile:
-        onOpenFile();
-        break;
-      case _TaskMenuAction.copySource:
-        onCopySource();
-        break;
-      case _TaskMenuAction.shareFile:
-        onShareFile();
-        break;
-      case _TaskMenuAction.properties:
-        onShowProperties();
-        break;
-      case _TaskMenuAction.redownload:
-        onRedownload();
-        break;
-      case _TaskMenuAction.remove:
-        onRemove();
-        break;
-      case null:
-        break;
-    }
-  }
-}
-
-class _TaskCardStatusRow extends StatelessWidget {
-  const _TaskCardStatusRow({required this.strings, required this.task});
-
-  final AppStrings strings;
-  final DownloadTask task;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final isRunning = task.state == DownloadState.running;
-    final trailing = _taskCardTrailingValue(strings, task);
-    final trailingStyle = textTheme.labelSmall?.copyWith(
-      color: isRunning ? colorScheme.primary : colorScheme.onSurfaceVariant,
-      fontSize: 11,
-      height: 1.35,
-      fontWeight: FontWeight.w400,
-    );
-
-    return Row(
-      children: [
-        Expanded(
-          child: Text(
-            _taskSubtitle(strings, task),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: textTheme.labelSmall?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontSize: 11,
-              height: 1.35,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-        ),
-        const SizedBox(width: 6),
-        Flexible(
-          flex: 2,
-          child: Text(
-            trailing,
-            key: ValueKey(
-              isRunning
-                  ? 'task-live-speed-${task.id}'
-                  : 'task-state-indicator-${task.id}',
-            ),
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.end,
-            style: trailingStyle,
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _TaskCardMetricsRow extends StatelessWidget {
-  const _TaskCardMetricsRow({required this.strings, required this.task});
-
-  final AppStrings strings;
-  final DownloadTask task;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final values = _taskCardMetricValues(strings, task);
-    final style = textTheme.labelSmall?.copyWith(
-      color: colorScheme.onSurfaceVariant,
-      fontSize: 11,
-      height: 1.35,
-      fontWeight: FontWeight.w400,
-    );
-
-    return Row(
-      children: [
-        for (var index = 0; index < values.length; index++) ...[
-          if (index > 0) const SizedBox(width: 6),
-          Expanded(
-            flex: values.length == 3
-                ? (index == 0
-                      ? 7
-                      : index == 1
-                      ? 5
-                      : 6)
-                : index == values.length - 1
-                ? 5
-                : 7,
-            child: Text(
-              values[index],
-              key: index == values.length - 1
-                  ? ValueKey('task-size-${task.id}')
-                  : null,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              textAlign: index == values.length - 1
-                  ? TextAlign.end
-                  : TextAlign.start,
-              style: index == values.length - 1
-                  ? style?.copyWith(color: colorScheme.onSurface)
-                  : style,
-            ),
-          ),
-        ],
-      ],
-    );
-  }
-}
-
-String _taskCardTrailingValue(AppStrings strings, DownloadTask task) {
-  return switch (task.state) {
-    DownloadState.running => _formatSpeed(task.currentSpeedBytesPerSecond),
-    DownloadState.queued => strings.waitingStart,
-    DownloadState.paused => strings.stateLabel(task.state),
-    DownloadState.finished =>
-      '${strings.endTime} ${_formatDateTime(task.finishedAt)}',
-    DownloadState.handedOff =>
-      '${strings.handedOffAt} ${_formatDateTime(task.handedOffAt ?? task.updatedAt)} · ${_handoffBackendLabel(strings, task)}',
-    DownloadState.failed =>
-      '${strings.failedAt} ${_formatDateTime(task.updatedAt)}',
-  };
-}
-
-List<String> _taskCardMetricValues(AppStrings strings, DownloadTask task) {
-  return switch (task.state) {
-    DownloadState.running => [
-      '${strings.start} ${_formatDateTime(task.startedAt)}',
-      '${strings.totalElapsed} ${_formatDuration(task.elapsed)}',
-      _formatBytePair(task),
-    ],
-    DownloadState.queued => [
-      '${strings.queuedAt} ${_formatDateTime(task.createdAt)}',
-      _formatBytePair(task),
-    ],
-    DownloadState.paused => [
-      '${strings.start} ${_formatDateTime(task.startedAt)}',
-      '${strings.totalElapsed} ${_formatDuration(task.elapsed)}',
-      _formatBytePair(task),
-    ],
-    DownloadState.finished => [
-      '${strings.start} ${_formatDateTime(task.startedAt)}',
-      '${strings.totalElapsed} ${_formatDuration(task.elapsed)}',
-      _formatBytePair(task),
-    ],
-    DownloadState.handedOff => [
-      '${strings.handedOffAt} ${_formatDateTime(task.handedOffAt ?? task.updatedAt)}',
-      _handoffBackendLabel(strings, task),
-      _formatBytePair(task),
-    ],
-    DownloadState.failed => [
-      '${strings.failedAt} ${_formatDateTime(task.updatedAt)}',
-      '${strings.totalElapsed} ${_formatDuration(_taskCardElapsed(task))}',
-      _formatBytePair(task),
-    ],
-  };
-}
-
-String _handoffBackendLabel(AppStrings strings, DownloadTask task) {
-  return switch (task.handoffBackend) {
-    'android-external-app' =>
-      strings.language == AppLanguage.zh
-          ? 'Android 外部客户端'
-          : 'Android external app',
-    'amule-cli' || 'amule' => 'aMule',
-    'system-handler' || 'system-handoff' =>
-      strings.language == AppLanguage.zh ? '系统处理程序' : 'System handler',
-    _ => strings.language == AppLanguage.zh ? '外部客户端' : 'External client',
-  };
-}
-
-Duration? _taskCardElapsed(DownloadTask task) {
-  // 作者: long
-  // 失败任务的 updatedAt 是最后一次失败落点，列表耗时必须冻结在该时刻，不能继续按当前时间增长。
-  if (task.state != DownloadState.failed || task.startedAt == null) {
-    return task.elapsed;
-  }
-  final elapsed = task.updatedAt.difference(task.startedAt!);
-  return elapsed.isNegative ? Duration.zero : elapsed;
-}
-
-class _TaskStatePill extends StatelessWidget {
-  const _TaskStatePill({required this.label, required this.color});
-
-  final String label;
-  final Color color;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        label,
-        maxLines: 1,
-        overflow: TextOverflow.ellipsis,
-        style: TextStyle(
-          color: color,
-          fontSize: 11,
-          height: 1,
-          fontWeight: FontWeight.w400,
-        ),
-      ),
-    );
-  }
-}
-
-class TaskDetailChip extends StatelessWidget {
-  const TaskDetailChip({
-    required this.icon,
-    required this.iconColor,
-    required this.text,
-    required this.tooltip,
-    required this.style,
-    super.key,
-  });
-
-  final IconData icon;
-  final Color iconColor;
-  final String text;
-  final String tooltip;
-  final TextStyle? style;
-
-  @override
-  Widget build(BuildContext context) {
-    return Tooltip(
-      message: tooltip,
-      child: Semantics(
-        label: '$tooltip $text',
-        child: ExcludeSemantics(
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 13, color: iconColor),
-              const SizedBox(width: 3),
-              Text(
-                text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style,
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class TaskActionsSheet extends StatelessWidget {
-  const TaskActionsSheet({
-    required this.strings,
-    required this.task,
-    required this.onCopySource,
-    required this.onShowProperties,
-    required this.onOpenFile,
-    required this.onShareFile,
-    required this.onRedownload,
-    required this.onPause,
-    required this.onStart,
-    required this.onRemove,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final DownloadTask task;
-  final VoidCallback onCopySource;
-  final VoidCallback onShowProperties;
-  final VoidCallback onOpenFile;
-  final VoidCallback onShareFile;
-  final VoidCallback onRedownload;
-  final VoidCallback onPause;
-  final VoidCallback onStart;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 20),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              strings.taskActions,
-              style: textTheme.titleMedium?.copyWith(
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              _taskOutputFileName(task),
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: textTheme.bodySmall?.copyWith(
-                color: colorScheme.onSurfaceVariant,
-                fontWeight: FontWeight.w400,
-              ),
-            ),
-            const SizedBox(height: 14),
-            LayoutBuilder(
-              builder: (context, constraints) {
-                final itemWidth = (constraints.maxWidth - 8) / 2;
-
-                Widget action({
-                  required IconData icon,
-                  required String label,
-                  required VoidCallback onTap,
-                  bool destructive = false,
-                }) {
-                  return SizedBox(
-                    width: itemWidth,
-                    child: TaskActionButton(
-                      icon: icon,
-                      label: label,
-                      onTap: onTap,
-                      destructive: destructive,
-                    ),
-                  );
-                }
-
-                return Wrap(
-                  spacing: 8,
-                  runSpacing: 8,
-                  children: [
-                    action(
-                      icon: Icons.link,
-                      label: strings.copyDownloadLink,
-                      onTap: onCopySource,
-                    ),
-                    action(
-                      icon: Icons.info_outline,
-                      label: strings.properties,
-                      onTap: onShowProperties,
-                    ),
-                    action(
-                      icon: Icons.open_in_new,
-                      label: strings.openFile,
-                      onTap: onOpenFile,
-                    ),
-                    action(
-                      icon: Icons.ios_share,
-                      label: strings.shareFile,
-                      onTap: onShareFile,
-                    ),
-                    action(
-                      icon: Icons.restart_alt,
-                      label: strings.redownload,
-                      onTap: onRedownload,
-                    ),
-                    if (task.canPause)
-                      action(
-                        icon: Icons.pause,
-                        label: strings.pause,
-                        onTap: onPause,
-                      ),
-                    if (task.canRun)
-                      action(
-                        icon: Icons.play_arrow,
-                        label: task.state == DownloadState.paused
-                            ? strings.resume
-                            : strings.start,
-                        onTap: onStart,
-                      ),
-                    action(
-                      icon: Icons.delete_outline,
-                      label: strings.remove,
-                      onTap: onRemove,
-                      destructive: true,
-                    ),
-                  ],
-                );
-              },
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class TaskActionButton extends StatelessWidget {
-  const TaskActionButton({
-    required this.icon,
-    required this.label,
-    required this.onTap,
-    this.destructive = false,
-    super.key,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onTap;
-  final bool destructive;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final foreground = destructive ? colorScheme.error : colorScheme.onSurface;
-
-    return Material(
-      color: destructive
-          ? colorScheme.errorContainer.withValues(alpha: 0.22)
-          : colorScheme.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(8),
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 48),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            child: Row(
-              children: [
-                Icon(icon, size: 18, color: foreground),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: foreground,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-typedef TorrentFileProgressLoader =
-    Future<List<int?>> Function(
-      DownloadTask task,
-      List<TorrentFileEntry> files,
-    );
-
-Future<List<int?>> _loadTorrentFileProgress(
-  DownloadTask task,
-  List<TorrentFileEntry> files,
-) async {
-  if (task.state == DownloadState.finished) {
-    return files.map<int?>((file) => file.size).toList(growable: false);
-  }
-  if (task.state == DownloadState.queued) {
-    return List<int?>.filled(files.length, 0, growable: false);
-  }
-
-  try {
-    final values = await _storageChannel
-        .invokeListMethod<Object?>('getAllocatedFileBytes', {
-          'paths': files
-              .map((file) => _torrentFileOutputPath(task, file))
-              .toList(growable: false),
-        });
-    if (values == null || values.length != files.length) {
-      return List<int?>.filled(files.length, null, growable: false);
-    }
-    return List<int?>.generate(files.length, (index) {
-      final value = values[index];
-      if (value is! num || value < 0) return null;
-      return value.toInt().clamp(0, files[index].size).toInt();
-    }, growable: false);
-  } on PlatformException {
-    return List<int?>.filled(files.length, null, growable: false);
-  } on MissingPluginException {
-    return List<int?>.filled(files.length, null, growable: false);
-  }
-}
-
-class TorrentFolderPage extends StatefulWidget {
-  const TorrentFolderPage({
-    required this.strings,
-    required this.controller,
-    required this.task,
-    this.loadFileProgress = _loadTorrentFileProgress,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final DownloadController controller;
-  final DownloadTask task;
-  final TorrentFileProgressLoader loadFileProgress;
-
-  @override
-  State<TorrentFolderPage> createState() => _TorrentFolderPageState();
-}
-
-class _TorrentFolderPageState extends State<TorrentFolderPage> {
-  late DownloadTask task = widget.task;
-  Timer? _refreshTimer;
-  var _fileDownloadedBytes = <int, int?>{};
-  var _fileSpeeds = <int, int>{};
-  DateTime? _lastFileProgressAt;
-  bool _loadingFileProgress = false;
-
-  @override
-  void initState() {
-    super.initState();
-    unawaited(_refreshFileProgress(task));
-    _refreshTimer = Timer.periodic(
-      const Duration(milliseconds: 750),
-      (_) => _refreshTask(),
-    );
-  }
-
-  @override
-  void dispose() {
-    _refreshTimer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  void didUpdateWidget(covariant TorrentFolderPage oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.task.id != widget.task.id) {
-      _fileDownloadedBytes = <int, int?>{};
-      _fileSpeeds = <int, int>{};
-      _lastFileProgressAt = null;
-    }
-    // 作者: long
-    // 队列轮询可能在详情页仍打开时替换父级任务快照；同步 widget.task 才能让完成/失败等状态及时反映到文件指标。
-    task = widget.task;
-    unawaited(_refreshFileProgress(task));
-  }
-
-  void _refreshTask() {
-    DownloadTask? latest;
-    for (final candidate in widget.controller.tasks) {
-      if (candidate.id == task.id) {
-        latest = candidate;
-        break;
-      }
-    }
-    if (latest == null || !mounted) return;
-    setState(() {
-      task = latest!;
-    });
-    unawaited(_refreshFileProgress(latest));
-  }
-
-  Future<void> _refreshFileProgress(DownloadTask snapshot) async {
-    if (_loadingFileProgress) return;
-    _loadingFileProgress = true;
-    try {
-      final files = snapshot.selectedTorrentFiles;
-      final values = await widget.loadFileProgress(snapshot, files);
-      if (!mounted || task.id != snapshot.id) return;
-
-      final now = DateTime.now();
-      final previousAt = _lastFileProgressAt;
-      final elapsedSeconds = previousAt == null
-          ? 0.0
-          : now.difference(previousAt).inMicroseconds / 1000000;
-      final downloaded = <int, int?>{};
-      final speeds = <int, int>{};
-      for (var index = 0; index < files.length; index += 1) {
-        final file = files[index];
-        final current = index < values.length ? values[index] : null;
-        downloaded[file.index] = current;
-        final previous = _fileDownloadedBytes[file.index];
-        speeds[file.index] =
-            snapshot.state == DownloadState.running &&
-                current != null &&
-                previous != null &&
-                current >= previous &&
-                elapsedSeconds > 0
-            ? ((current - previous) / elapsedSeconds).round()
-            : 0;
-      }
-
-      setState(() {
-        _fileDownloadedBytes = downloaded;
-        _fileSpeeds = speeds;
-        _lastFileProgressAt = now;
-      });
-    } finally {
-      _loadingFileProgress = false;
-    }
-  }
-
-  Future<void> _openTorrentFile(TorrentFileEntry file) async {
-    final path = _torrentFileOutputPath(task, file);
-    final diskFile = File(path);
-    if (!await diskFile.exists()) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text(widget.strings.fileNotFound)));
-      return;
-    }
-
-    final result = await OpenFilex.open(path);
-    if (!mounted || result.type == ResultType.done) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          result.message.isEmpty
-              ? widget.strings.openFileFailed
-              : result.message,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final files = task.selectedTorrentFiles;
-    final visualState = _taskVisualState(task);
-    final progress = _taskProgressValue(task);
-    final accentColor = _taskStateAccent(visualState, colorScheme);
-    final backgroundColor = _taskStateBackground(visualState, colorScheme);
-
-    return Scaffold(
-      appBar: AppBar(
-        toolbarHeight: 64,
-        title: Text(widget.strings.resourceDetails),
-      ),
-      body: SafeArea(
-        child: ListView.builder(
-          padding: const EdgeInsets.fromLTRB(10, 8, 10, 24),
-          itemCount: files.length + 1,
-          itemBuilder: (context, index) {
-            if (index == 0) {
-              return Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: Material(
-                  clipBehavior: Clip.antiAlias,
-                  color: backgroundColor,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                    side: BorderSide(
-                      color: _taskStateBorder(visualState, colorScheme),
-                    ),
-                  ),
-                  child: Stack(
-                    children: [
-                      if (visualState == DownloadState.running && progress > 0)
-                        Positioned.fill(
-                          child: FractionallySizedBox(
-                            alignment: Alignment.centerLeft,
-                            widthFactor: progress,
-                            // 作者: long
-                            // 文件夹页沿用队列页的整行进度背景，用户进入详情后仍能立刻判断总任务推进情况。
-                            child: ColoredBox(
-                              color: _taskProgressFill(colorScheme),
-                            ),
-                          ),
-                        ),
-                      Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 7,
-                        ),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: colorScheme.surface,
-                                borderRadius: BorderRadius.circular(7),
-                              ),
-                              child: Icon(
-                                Icons.folder_outlined,
-                                size: 16,
-                                color: accentColor,
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    widget.strings.metadataDirectory,
-                                    style: textTheme.labelSmall?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      fontSize: 11,
-                                      height: 1,
-                                      fontWeight: FontWeight.w400,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          task.torrentFolderName,
-                                          key: const ValueKey(
-                                            'torrent-folder-name',
-                                          ),
-                                          softWrap: true,
-                                          overflow: TextOverflow.visible,
-                                          style: textTheme.titleSmall?.copyWith(
-                                            fontSize: 14,
-                                            height: 1.2,
-                                            color: colorScheme.onSurface,
-                                            fontWeight: FontWeight.w400,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 5),
-                                      _TaskStatePill(
-                                        label:
-                                            '${widget.strings.stateLabel(task.state)} ${(progress * 100).round()}%',
-                                        color: accentColor,
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          '${protocolLabel(task.protocol)} · ${widget.strings.torrentSelectedCount(files.length)}',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            color: colorScheme.onSurfaceVariant,
-                                            fontSize: 11,
-                                            height: 1,
-                                            fontWeight: FontWeight.w400,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        _taskCardTrailingValue(
-                                          widget.strings,
-                                          task,
-                                        ),
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          color:
-                                              visualState ==
-                                                  DownloadState.running
-                                              ? colorScheme.primary
-                                              : colorScheme.onSurfaceVariant,
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w400,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Row(
-                                    children: [
-                                      Expanded(
-                                        child: Text(
-                                          _formatBytePair(task),
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: textTheme.labelSmall?.copyWith(
-                                            color: colorScheme.onSurface,
-                                            fontSize: 11.5,
-                                            height: 1,
-                                            fontWeight: FontWeight.w400,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 6),
-                                      Text(
-                                        _formatDuration(task.elapsed),
-                                        maxLines: 1,
-                                        style: textTheme.labelSmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                          fontSize: 11,
-                                          height: 1,
-                                          fontWeight: FontWeight.w400,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    widget.strings.torrentFileProgressHint,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: textTheme.labelSmall?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      fontSize: 11,
-                                      height: 1,
-                                      fontWeight: FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-
-            final file = files[index - 1];
-            final metrics = _torrentFileMetrics(
-              task,
-              file,
-              _fileDownloadedBytes[file.index],
-              _fileSpeeds[file.index],
-            );
-            return _TorrentFileRow(
-              strings: widget.strings,
-              task: task,
-              file: file,
-              metrics: metrics,
-              onTap: () => _openTorrentFile(file),
-            );
-          },
-        ),
-      ),
-    );
-  }
-}
-
-class _TorrentFileRow extends StatelessWidget {
-  const _TorrentFileRow({
-    required this.strings,
-    required this.task,
-    required this.file,
-    required this.metrics,
-    required this.onTap,
-  });
-
-  final AppStrings strings;
-  final DownloadTask task;
-  final TorrentFileEntry file;
-  final _TorrentFileMetrics metrics;
-  final VoidCallback? onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-    final visualState = _taskVisualState(task);
-    final accentColor = _taskStateAccent(visualState, colorScheme);
-    final foreground = colorScheme.onSurface;
-    final backgroundColor = _taskStateBackground(visualState, colorScheme);
-    final format = _torrentFileFormat(file.path) ?? strings.unknownFileFormat;
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 3),
-      child: Material(
-        clipBehavior: Clip.antiAlias,
-        color: backgroundColor,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-          side: BorderSide(color: _taskStateBorder(visualState, colorScheme)),
-        ),
-        child: InkWell(
-          onTap: onTap,
-          child: Stack(
-            children: [
-              if (visualState == DownloadState.running &&
-                  (metrics.progress ?? 0) > 0)
-                Positioned.fill(
-                  child: FractionallySizedBox(
-                    alignment: Alignment.centerLeft,
-                    widthFactor: metrics.progress,
-                    child: ColoredBox(color: _taskProgressFill(colorScheme)),
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 25,
-                      height: 25,
-                      decoration: BoxDecoration(
-                        color: colorScheme.surface,
-                        borderRadius: BorderRadius.circular(7),
-                      ),
-                      child: Icon(
-                        Icons.insert_drive_file_outlined,
-                        size: 14,
-                        color: accentColor,
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Expanded(
-                                child: Text(
-                                  file.name,
-                                  key: ValueKey(
-                                    'torrent-detail-file-name-${file.index}',
-                                  ),
-                                  softWrap: true,
-                                  overflow: TextOverflow.visible,
-                                  style: textTheme.titleSmall?.copyWith(
-                                    color: foreground,
-                                    fontSize: 11.5,
-                                    height: 1.2,
-                                    fontWeight: FontWeight.w400,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.end,
-                                children: [
-                                  Text(
-                                    metrics.progress == null
-                                        ? '--'
-                                        : '${(metrics.progress! * 100).round()}%',
-                                    maxLines: 1,
-                                    style: textTheme.labelSmall?.copyWith(
-                                      color: foreground,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w400,
-                                    ),
-                                  ),
-                                  if (visualState == DownloadState.running) ...[
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      _formatSpeed(metrics.speedBytesPerSecond),
-                                      key: ValueKey(
-                                        'torrent-detail-file-speed-${file.index}',
-                                      ),
-                                      maxLines: 1,
-                                      style: textTheme.labelSmall?.copyWith(
-                                        color: colorScheme.onSurfaceVariant,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w400,
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                            ],
-                          ),
-                          if (file.path != file.name) ...[
-                            const SizedBox(height: 3),
-                            Text(
-                              file.path,
-                              key: ValueKey(
-                                'torrent-detail-file-path-${file.index}',
-                              ),
-                              softWrap: true,
-                              overflow: TextOverflow.visible,
-                              style: textTheme.labelSmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
-                                fontSize: 11,
-                                height: 1.15,
-                                fontWeight: FontWeight.w400,
-                              ),
-                            ),
-                          ],
-                          const SizedBox(height: 4),
-                          Wrap(
-                            spacing: 10,
-                            runSpacing: 3,
-                            children: [
-                              Text(
-                                '${strings.fileFormat}: $format',
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                              Text(
-                                '${strings.fileSize}: ${formatBytes(file.size)}',
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: colorScheme.onSurfaceVariant,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                              Text(
-                                '${strings.downloadedSize}: ${metrics.downloadedBytes == null ? '--' : formatBytes(metrics.downloadedBytes)} / ${formatBytes(file.size)}',
-                                key: ValueKey(
-                                  'torrent-detail-file-downloaded-${file.index}',
-                                ),
-                                style: textTheme.labelSmall?.copyWith(
-                                  color: foreground,
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w400,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 5),
-                    Icon(
-                      Icons.visibility_outlined,
-                      size: 14,
-                      color: accentColor,
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TorrentFileMetrics {
-  const _TorrentFileMetrics({
-    required this.downloadedBytes,
-    required this.progress,
-    required this.speedBytesPerSecond,
-  });
-
-  final int? downloadedBytes;
-  final double? progress;
-  final int speedBytesPerSecond;
-}
-
-_TorrentFileMetrics _torrentFileMetrics(
-  DownloadTask task,
-  TorrentFileEntry file,
-  int? downloadedBytes,
-  int? speedBytesPerSecond,
-) {
-  if (file.size <= 0) {
-    return _TorrentFileMetrics(
-      downloadedBytes: 0,
-      progress: 0,
-      speedBytesPerSecond: speedBytesPerSecond ?? 0,
-    );
-  }
-  if (task.state == DownloadState.finished) {
-    return _TorrentFileMetrics(
-      downloadedBytes: file.size,
-      progress: 1,
-      speedBytesPerSecond: 0,
-    );
-  }
-
-  // 作者: long
-  // libtorrent 使用稀疏文件随机落盘，逻辑文件长度不能代表已下载量；这里只使用平台层统计的实际已写入稀疏数据区间。
-  final current = downloadedBytes?.clamp(0, file.size).toInt();
-  return _TorrentFileMetrics(
-    downloadedBytes: current,
-    progress: current == null ? null : current / file.size,
-    speedBytesPerSecond: speedBytesPerSecond ?? 0,
-  );
-}
-
-String _torrentFileOutputPath(DownloadTask task, TorrentFileEntry file) {
-  return p.joinAll([
-    task.outputFolder,
-    ...file.path
-        .replaceAll('\\', '/')
-        .split('/')
-        .where((part) => part.trim().isNotEmpty),
-  ]);
-}
-
-class TaskPropertiesSheet extends StatelessWidget {
-  const TaskPropertiesSheet({
-    required this.strings,
-    required this.task,
-    required this.filePath,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final DownloadTask task;
-  final String filePath;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: ListView(
-        shrinkWrap: true,
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-        children: [
-          Text(
-            strings.properties,
-            style: Theme.of(
-              context,
-            ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w400),
-          ),
-          const SizedBox(height: 12),
-          PropertyRow(
-            label: strings.fileName,
-            value: _taskOutputFileName(task),
-          ),
-          PropertyRow(label: strings.sourceLink, value: task.source),
-          PropertyRow(label: strings.outputPath, value: filePath),
-          PropertyRow(
-            label: strings.protocol,
-            value: protocolLabel(task.protocol),
-          ),
-          PropertyRow(label: strings.fileSize, value: _formatBytePair(task)),
-          PropertyRow(
-            label: strings.startTime,
-            value: _formatDateTime(task.startedAt),
-          ),
-          PropertyRow(
-            label: strings.endTime,
-            value: _formatDateTime(task.finishedAt),
-          ),
-          PropertyRow(
-            label: strings.totalElapsed,
-            value: _formatDuration(task.elapsed),
-          ),
-          PropertyRow(
-            label: _speedTooltip(strings, task),
-            value: _formatSpeed(_visibleSpeedBytesPerSecond(task)),
-          ),
-          if (task.error != null && task.error!.trim().isNotEmpty)
-            PropertyRow(label: strings.errorMessage, value: task.error!),
-        ],
-      ),
-    );
-  }
-}
-
-class PropertyRow extends StatelessWidget {
-  const PropertyRow({required this.label, required this.value, super.key});
-
-  final String label;
-  final String value;
-
-  @override
-  Widget build(BuildContext context) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final textTheme = Theme.of(context).textTheme;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            label,
-            style: textTheme.labelMedium?.copyWith(
-              color: colorScheme.onSurfaceVariant,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-          const SizedBox(height: 3),
-          Text(
-            value,
-            style: textTheme.bodyMedium?.copyWith(
-              color: colorScheme.onSurface,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-DownloadState _taskVisualState(DownloadTask task) {
-  if (task.state == DownloadState.running) {
-    return DownloadState.running;
-  }
-  return task.state;
-}
-
-double _taskProgressValue(DownloadTask task) {
-  if (task.state == DownloadState.finished) {
-    return 1;
-  }
-  final explicitProgress = task.progress;
-  if (explicitProgress != null) {
-    return explicitProgress.clamp(0.0, 1.0).toDouble();
-  }
-  final total = task.totalBytes;
-  if (total == null || total <= 0) {
-    return 0;
-  }
-  return (task.downloadedBytes / total).clamp(0.0, 1.0).toDouble();
-}
-
-IconData _taskStateIcon(DownloadState state) {
-  return switch (state) {
-    DownloadState.running => Icons.download_outlined,
-    DownloadState.handedOff => Icons.open_in_new,
-    DownloadState.finished => Icons.check,
-    DownloadState.failed => Icons.warning_amber_rounded,
-    DownloadState.paused => Icons.pause,
-    DownloadState.queued => Icons.schedule,
-  };
-}
-
-String _compactTaskSource(String source) {
-  final normalized = source.trim();
-  if (normalized.isEmpty) {
-    return '--';
-  }
-  final uri = Uri.tryParse(normalized);
-  if (uri != null && uri.host.isNotEmpty) {
-    final path = uri.path.isEmpty ? '' : uri.path;
-    return '${uri.host}$path';
-  }
-  return normalized;
-}
-
-Color _taskStateBackground(DownloadState state, ColorScheme colorScheme) {
-  return Color.alphaBlend(
-    _taskStateAccent(state, colorScheme).withValues(alpha: 0.045),
-    colorScheme.surface,
-  );
-}
-
-Color _taskProgressFill(ColorScheme colorScheme) {
-  return colorScheme.primary.withValues(alpha: 0.12);
-}
-
-Color _taskStateBorder(DownloadState state, ColorScheme colorScheme) {
-  return colorScheme.outlineVariant.withValues(alpha: 0.4);
-}
-
-Color _taskStateAccent(DownloadState state, ColorScheme colorScheme) {
-  return switch (state) {
-    DownloadState.running => colorScheme.primary,
-    DownloadState.handedOff => colorScheme.onSurfaceVariant,
-    DownloadState.finished =>
-      colorScheme.brightness == Brightness.dark
-          ? const Color(0xff9ad7a5)
-          : const Color(0xff246b38),
-    DownloadState.failed => colorScheme.error,
-    DownloadState.paused =>
-      colorScheme.brightness == Brightness.dark
-          ? const Color(0xfff0c46a)
-          : const Color(0xff7a5100),
-    DownloadState.queued => colorScheme.onSurfaceVariant,
-  };
-}
-
-String _formatBytePair(DownloadTask task) {
-  final total = task.totalBytes;
-  if (total == null) {
-    return '${formatBytes(task.downloadedBytes)} / --';
-  }
-  return '${formatBytes(task.downloadedBytes)} / ${formatBytes(total)}';
-}
-
-String _taskOutputFileName(DownloadTask task) {
-  if (task.hasTorrentFolder) {
-    return task.torrentFolderName;
-  }
-  if (task.protocol != 'm3u8') {
-    return task.fileName;
-  }
-  final extension = p.extension(task.fileName).toLowerCase();
-  if (extension == '.mp4') {
-    return task.fileName;
-  }
-  return '${p.basenameWithoutExtension(task.fileName)}.mp4';
-}
-
-String _taskSubtitle(AppStrings strings, DownloadTask task) {
-  final error = task.error?.trim();
-  if (error != null && error.isNotEmpty) {
-    // 作者: long
-    // 失败原因直接放在任务卡片第二行，用户无需先打开属性页；提示已经在控制器层脱敏并给出下一步动作。
-    return error;
-  }
-  if (task.hasTorrentFolder) {
-    return '${protocolLabel(task.protocol)} · ${strings.torrentSelectedCount(task.selectedTorrentFiles.length)} / ${task.torrentFiles.length} · ${_compactTaskSource(task.source)}';
-  }
-  return '${protocolLabel(task.protocol)} · ${_compactTaskSource(task.source)}';
 }

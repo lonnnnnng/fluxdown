@@ -1,5 +1,19 @@
 use super::{DownloadError, Key};
 
+pub(super) fn key_generations(playlist: &str) -> Vec<usize> {
+    let mut generation = 0;
+    let mut segments = Vec::new();
+    // 作者: long。相同 URI 的再次 KEY 声明也可能轮换内容；仅同一次声明下的分片共享请求。
+    for line in playlist.lines().map(str::trim) {
+        if line.starts_with("#EXT-X-KEY:") {
+            generation += 1;
+        } else if !line.is_empty() && !line.starts_with('#') {
+            segments.push(generation);
+        }
+    }
+    segments
+}
+
 pub(super) fn initialization_key(playlist: &str) -> Result<Option<Key>, DownloadError> {
     let mut active_key = None;
     let mut first_key = None;

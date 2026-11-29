@@ -27,6 +27,8 @@ use fluxdown_core::{
 use serde_json::json;
 use tokio::{runtime::Runtime, sync::Mutex};
 
+mod queue_api;
+
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 static QUEUE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 static ASYNC_RUNS: OnceLock<StdMutex<HashMap<String, Arc<StdMutex<AsyncRunState>>>>> =
@@ -573,6 +575,12 @@ fn request_from_payload(payload: &serde_json::Value) -> Result<DownloadRequest, 
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_store_path_dir);
     let mut request = DownloadRequest::new(source, output_dir);
+    request.hls_audio_language = payload
+        .get("hlsAudioLanguage")
+        .or_else(|| payload.get("hls_audio_language"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(|value| value.trim().to_string());
     let ids = ["taskId", "task_id", "id"]
         .iter()
         .filter_map(|key| payload.get(*key))
@@ -700,6 +708,17 @@ fn task_from_import_payload(
 ) -> Result<fluxdown_core::DownloadTask, String> {
     let request = request_from_payload(payload)?;
     let mut task = fluxdown_core::DownloadTask::from_request(request);
+    task.queue_priority = payload
+        .get("queuePriority")
+        .or_else(|| payload.get("queue_priority"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(0)
+        .clamp(-1, 1) as i8;
+    task.queue_order = payload
+        .get("queueOrder")
+        .or_else(|| payload.get("queue_order"))
+        .and_then(serde_json::Value::as_i64)
+        .unwrap_or(task.queue_order);
     if let Some(value) = payload
         .get("completedOutputPath")
         .or_else(|| payload.get("completed_output_path"))
@@ -872,6 +891,7 @@ fn queue_options_from_json(raw: &str) -> Result<(usize, QueueRunnerOptions), Str
         concurrency,
         QueueRunnerOptions {
             concurrency: Some(concurrency),
+            total_speed_limit_bps: speed_limit_bps,
             include_task_reports: object
                 .get("includeTaskReports")
                 .and_then(serde_json::Value::as_bool)

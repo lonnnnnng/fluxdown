@@ -16,6 +16,8 @@ import 'mobile_torrent.dart';
 import 'protocol.dart';
 import 'rust_queue_backend.dart';
 import 'task_store.dart';
+import 'transfer_metrics.dart';
+import 'queue_order.dart';
 
 class MobileQueueRunReport {
   const MobileQueueRunReport({
@@ -75,8 +77,209 @@ class DownloadController {
   bool _canonicalPersistenceReady = false;
   Future<MobileQueueRunReport>? _queueRun;
   _QueueRunRequest? _pendingQueueRun;
+  bool _totalLimitConfigured = false;
 
   List<DownloadTask> get tasks => List.unmodifiable(_tasks);
+
+  void configureTotalLimit(int kbps) {
+    _totalLimitConfigured = true;
+    final backend = _rustBackend;
+    try {
+      if (backend == null) throw StateError('无原生预算');
+      backend.core.reserveBandwidth(backend.storePath, 0, kbps * 1024);
+      DownloadSpeedLimiter.configureTotal(
+        kbps * 1024,
+        consume: kbps <= 0
+            ? null
+            : (bytes) => backend.core.reserveBandwidth(
+                backend.storePath,
+                bytes,
+                kbps * 1024,
+              ),
+        updateNative: (limit) =>
+            backend.core.reserveBandwidth(backend.storePath, 0, limit),
+      );
+    } on Object {
+      DownloadSpeedLimiter.configureTotal(kbps * 1024);
+    }
+  }
+
+  Map<String, Object?> taskStorage(
+    String id, {
+    bool delete = false,
+    String? previewToken,
+  }) {
+    final backend = _rustBackend;
+    if (backend == null) throw StateError('下载引擎不可用，无法验证文件归属');
+    return backend.core.queueMaintenance(backend.storePath, {
+      'action': delete ? 'deleteFiles' : 'storage',
+      'id': id,
+      'previewToken': previewToken,
+    });
+  }
+
+  Map<String, Object?> exportBackup() => {
+    'format': 'fluxdown-mobile',
+    'version': 1,
+    'queue': _rustBackend?.core.queueMaintenance(_rustBackend.storePath, {
+      'action': 'export',
+    }),
+    // 作者: long。原生任务已在 canonical 备份中完整保存，不再复制一份全队列与Torrent文件表，降低导出峰值内存。
+    'mobileTasks': _tasks
+        .where((task) => _rustBackend?.supportsTask(task) != true)
+        .map((task) => task.toJson())
+        .toList(),
+  };
+
+  Map<String, Object?> exportDiagnostics() => {
+    'format': 'fluxdown-diagnostics',
+    'taskCount': _tasks.length,
+    'tasks': _tasks
+        .map(
+          (task) => {
+            'protocol': task.protocol,
+            'state': task.state.name,
+            'downloadedBytes': task.downloadedBytes,
+            'hasError': task.error != null,
+          },
+        )
+        .toList(),
+  };
+
+  Map<String, Object?>? previewBackup(Map<String, Object?> backup) {
+    final queue = backup['format'] == 'fluxdown-queue'
+        ? backup
+        : backup['queue'];
+    final backend = _rustBackend;
+    if (queue is! Map) return null;
+    if (backend == null) throw StateError('恢复原生队列需要可用的 Rust 引擎');
+    return backend.core.queueMaintenance(backend.storePath, {
+      'action': 'preview',
+      'backup': queue,
+    });
+  }
+
+  Future<int> restoreBackup(Map<String, Object?> backup, String? output) async {
+    if (_activeTaskIds.isNotEmpty || _hlsFinalizations.isNotEmpty) {
+      throw StateError('请先暂停所有任务，等待传输停止后再恢复');
+    }
+    final nativeBackup = backup['format'] == 'fluxdown-queue'
+        ? backup
+        : backup['queue'];
+    final raw = backup['mobileTasks'] ?? const [];
+    if ((backup['version'] != 1 && backup['format'] != null) ||
+        raw is! List ||
+        raw.length > 10000) {
+      throw const FormatException('备份格式不支持');
+    }
+    final candidates = raw
+        .map(
+          (value) =>
+              DownloadTask.fromJson((value as Map).cast<String, Object?>()),
+        )
+        .toList();
+    if (candidates.map((task) => task.id).toSet().length != candidates.length) {
+      throw const FormatException('备份包含重复 ID');
+    }
+    for (final task in candidates) {
+      final safeFile =
+          task.fileName.isNotEmpty &&
+          !p.isAbsolute(task.fileName) &&
+          !p.split(task.fileName).any((part) => part == '.' || part == '..');
+      if (task.id.isEmpty ||
+          task.id.length > 256 ||
+          task.source.length > 8192 ||
+          detectProtocol(task.source) == 'unknown' ||
+          !p.isAbsolute(task.outputFolder) ||
+          !safeFile ||
+          task.torrentFiles.length > 100000) {
+        throw const FormatException('备份包含无效任务');
+      }
+    }
+    if (output?.isNotEmpty == true &&
+        (!p.isAbsolute(output!) || !await Directory(output).exists())) {
+      throw const FormatException('重定位目录必须是已有绝对目录');
+    }
+    var count = 0;
+    final oldIds = _tasks.map((task) => task.id).toSet();
+    final nativeIds = <String>{};
+    final deletedIds = <String>{..._deletedTaskIds.keys};
+    final backend = _rustBackend;
+    if (nativeBackup is Map) {
+      if (backend == null) throw StateError('恢复原生队列需要可用的 Rust 引擎');
+      final preview = backend.core.queueMaintenance(backend.storePath, {
+        'action': 'preview',
+        'backup': nativeBackup,
+      });
+      deletedIds.addAll((preview['deletedIds'] as List).cast<String>());
+      nativeIds.addAll(
+        ((nativeBackup['tasks'] as List).cast<Map>()).map(
+          (task) => task['id'] as String,
+        ),
+      );
+      final result = backend.core.queueMaintenance(backend.storePath, {
+        'action': 'import',
+        'backup': nativeBackup,
+        'outputDir': output,
+      });
+      count = (result['imported'] as num).toInt();
+      final restored = backend.list();
+      _tasks.removeWhere((task) => deletedIds.contains(task.id));
+      _applyRustTasks(restored);
+    }
+    final snapshot = List<DownloadTask>.of(_tasks);
+    if (backend != null) {
+      final nativeCandidates = candidates
+          .where(
+            (task) =>
+                backend.supportsTask(task) &&
+                !nativeIds.contains(task.id) &&
+                !deletedIds.contains(task.id),
+          )
+          .toList();
+      if (nativeCandidates.isNotEmpty) {
+        count += backend.restoreMobileTasks(nativeCandidates, output);
+        nativeIds.addAll(nativeCandidates.map((task) => task.id));
+        _applyRustTasks(backend.list());
+      }
+    }
+    for (final task in candidates) {
+      if (oldIds.contains(task.id) ||
+          deletedIds.contains(task.id) ||
+          nativeIds.contains(task.id)) {
+        continue;
+      }
+      _tasks.add(
+        task.copyWith(
+          state: DownloadState.paused,
+          outputFolder: output?.isNotEmpty == true ? output : null,
+          currentSpeedBytesPerSecond: 0,
+          hlsPendingFinalize: output?.isNotEmpty == true
+              ? false
+              : task.hlsPendingFinalize,
+          downloadedBytes: output?.isNotEmpty == true
+              ? 0
+              : task.downloadedBytes,
+          clearTotalBytes: output?.isNotEmpty == true,
+          clearCompletedOutputPath: output?.isNotEmpty == true,
+          clearFinishedAt: output?.isNotEmpty == true,
+          clearError: true,
+        ),
+      );
+      count++;
+    }
+    try {
+      await _save();
+    } on Object {
+      _tasks
+        ..clear()
+        ..addAll(snapshot);
+      _emit();
+      rethrow;
+    }
+    _emit();
+    return count;
+  }
 
   // 作者: long
   /// 设置移动端 SFTP 主机身份策略；内容只作为应用配置传给本次连接，任务 JSON
@@ -137,6 +340,7 @@ class DownloadController {
       ..clear()
       ..addAll(rustFallbackSnapshot?.deletedTaskIds ?? const {})
       ..addAll(flutterSnapshot.deletedTaskIds);
+    backend?.resetDeletionAcknowledgements();
     _tasks.removeWhere((task) => _deletedTaskIds.containsKey(task.id));
     QueueMigrationBackup? migrationBackup;
     var migrationFailed = false;
@@ -218,6 +422,7 @@ class DownloadController {
         migrationFailed = true;
         try {
           await migrationBackup.restore();
+          backend.resetDeletionAcknowledgements();
           final restored = await _store.loadSnapshot();
           _tasks
             ..clear()
@@ -272,6 +477,7 @@ class DownloadController {
     String? expectedSha256,
     String? credentialRef,
     int? hlsVariantIndex,
+    String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
   }) async {
     final task = DownloadTask.create(
@@ -284,6 +490,7 @@ class DownloadController {
       expectedSha256: expectedSha256,
       credentialRef: credentialRef,
       hlsVariantIndex: hlsVariantIndex,
+      hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
     );
     // 作者: long。先持久化再发布到可执行列表，保存失败不能留下可被后续快照复活的新任务。
@@ -327,6 +534,91 @@ class DownloadController {
     }
     _pendingStarts.remove(id);
     _tasks.removeWhere((task) => task.id == id);
+    await _save();
+    _emit();
+  }
+
+  Future<void> operateMany(List<String> ids, String action) async {
+    final selected = _tasks.where((task) => ids.contains(task.id)).toList();
+    final backend = _rustBackend;
+    if (backend != null) {
+      final nativeIds = selected
+          .where(backend.supportsTask)
+          .map((task) => task.id)
+          .toList();
+      if (action == 'remove') {
+        backend.synchronizeDeletions(nativeIds);
+      } else {
+        _applyRustTasks(backend.operateMany(nativeIds, action));
+      }
+    }
+    final now = DateTime.now().toUtc();
+    for (final previous in selected) {
+      final id = previous.id;
+      if (action == 'resume' || action == 'retry') {
+        _heldHlsFinalizations.remove(id);
+      }
+      if (action == 'remove' ||
+          (action == 'pause' &&
+              (previous.state == DownloadState.running ||
+                  previous.state == DownloadState.queued))) {
+        _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
+        _heldHlsFinalizations.add(id);
+        _hlsFinalizer.cancel(id);
+        _runner.cancel(id);
+        _pendingStarts.remove(id);
+        if (action == 'remove') {
+          _runner.discardTorrent(id);
+          _deletedTaskIds[id] = now.millisecondsSinceEpoch;
+          _tasks.removeWhere((task) => task.id == id);
+          continue;
+        }
+      }
+      if (backend?.supportsTask(previous) == true) continue;
+      _replace(id, (task) {
+        if (action == 'pause' &&
+            (task.state == DownloadState.queued ||
+                task.state == DownloadState.running)) {
+          return task.copyWith(
+            state: DownloadState.paused,
+            pausedAt: now,
+            currentSpeedBytesPerSecond: 0,
+          );
+        }
+        if ((action == 'resume' && task.state == DownloadState.paused) ||
+            (action == 'retry' && task.state == DownloadState.failed)) {
+          return task.copyWith(
+            state: DownloadState.queued,
+            clearError: true,
+            clearFinishedAt: true,
+          );
+        }
+        if (['high', 'normal', 'low'].contains(action)) {
+          return task.copyWith(
+            queuePriority: action == 'high'
+                ? 1
+                : action == 'low'
+                ? -1
+                : 0,
+          );
+        }
+        if (action == 'first' || action == 'last') {
+          final orders =
+              _tasks
+                  .map(
+                    (task) => task.queueOrder == 0
+                        ? task.createdAt.millisecondsSinceEpoch
+                        : task.queueOrder,
+                  )
+                  .toList()
+                ..sort();
+          return task.copyWith(
+            queueOrder: action == 'first' ? orders.first - 1 : orders.last + 1,
+          );
+        }
+        return task;
+      });
+    }
     await _save();
     _emit();
   }
@@ -382,6 +674,7 @@ class DownloadController {
         currentSpeedBytesPerSecond: 0,
         hlsPendingFinalize: false,
         restartPending: true,
+        clearCompletedOutputPath: true,
       ),
     );
     await _save();
@@ -396,6 +689,7 @@ class DownloadController {
     int threadCount = defaultDownloadThreadCount,
     TorrentMetadataSelector? onTorrentMetadata,
   }) async {
+    if (!_totalLimitConfigured) configureTotalLimit(speedLimitKbps);
     if (_activeTaskIds.contains(id)) {
       final task = _maybeTaskById(id);
       if (task != null && task.canRun) {
@@ -528,7 +822,7 @@ class DownloadController {
         );
         final finished = await _runner.download(
           activeTask,
-          speedLimitKbps: speedLimitKbps,
+          speedLimitKbps: ((activeTask.speedLimitMbps ?? 0) * 1024).round(),
           threadCount: effectiveThreadCount,
           sftpCredential: runtime.sftpCredential,
           onTorrentMetadata: onTorrentMetadata,
@@ -773,8 +1067,9 @@ class DownloadController {
         },
       );
       if (!stillActive()) return;
-      _applyRustTasks(backend.list());
-      await _finalizePendingHls(backend.list());
+      final finalTasks = backend.list();
+      _applyRustTasks(finalTasks);
+      await _finalizePendingHls(finalTasks);
       if (result.failed) {
         _replace(
           task.id,
@@ -814,6 +1109,7 @@ class DownloadController {
     int threadCount = defaultDownloadThreadCount,
     TorrentMetadataSelector? onTorrentMetadata,
   }) {
+    if (!_totalLimitConfigured) configureTotalLimit(speedLimitKbps);
     final request = _QueueRunRequest(
       concurrency: concurrency,
       maxRetries: maxRetries,
@@ -993,8 +1289,9 @@ class DownloadController {
         failed: queued.length,
       );
     }
-    _applyRustTasks(backend.list());
-    await _finalizePendingHls(backend.list());
+    final finalTasks = backend.list();
+    _applyRustTasks(finalTasks);
+    await _finalizePendingHls(finalTasks);
     if (result.failed) {
       final message = result.error?.trim().isNotEmpty == true
           ? result.error!.trim()
@@ -1164,6 +1461,19 @@ class DownloadController {
   }
 
   void _applyRustTasks(List<FluxDownCoreTask> nativeTasks) {
+    final removed = _rustBackend?.takeRemovedTaskIds() ?? const <String>{};
+    if (removed.isNotEmpty) {
+      // 作者: long。外部 CLI/执行器删除必须显式消费，增量中缺席的未变化任务不能被当作删除。
+      for (final id in removed) {
+        _deletedTaskIds[id] = DateTime.now().toUtc().millisecondsSinceEpoch;
+        _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
+        _heldHlsFinalizations.add(id);
+        _hlsFinalizer.cancel(id);
+        _runner.cancel(id);
+        _pendingStarts.remove(id);
+      }
+      _tasks.removeWhere((task) => removed.contains(task.id));
+    }
     final byId = {for (final task in nativeTasks) task.id: task};
     for (var index = 0; index < _tasks.length; index += 1) {
       final current = _tasks[index];
@@ -1175,6 +1485,15 @@ class DownloadController {
         continue;
       }
       _tasks[index] = candidate;
+    }
+    final knownIds = _tasks.map((task) => task.id).toSet();
+    for (final native in nativeTasks) {
+      if (knownIds.contains(native.id) ||
+          _deletedTaskIds.containsKey(native.id)) {
+        continue;
+      }
+      final candidate = native.toDownloadTask();
+      if (candidate != null) _tasks.add(candidate);
     }
   }
 
@@ -1260,7 +1579,7 @@ class DownloadController {
           _activeTaskIds.contains(task.id)) {
         continue;
       }
-      if (next == null || task.createdAt.isBefore(next.createdAt)) {
+      if (next == null || compareQueueOrder(task, next) < 0) {
         next = task;
       }
     }
@@ -1363,12 +1682,10 @@ class DownloadController {
         _tasks[index] = projected;
       }
     }
-    for (final id in _deletedTaskIds.keys) {
-      try {
-        backend.remove(id);
-      } on Object {
-        // native 任务可能正处于终态写回；tombstone 会在下一次投影继续尝试。
-      }
+    try {
+      backend.synchronizeDeletions(_deletedTaskIds.keys);
+    } on Object {
+      // 作者: long。仅未确认的删除在下轮重试，本地 tombstone 继续保护迟到快照。
     }
     await _store.saveMobileProjection(
       snapshot,
@@ -1378,12 +1695,10 @@ class DownloadController {
   }
 
   void _purgeRustTombstones(RustQueueBackend backend) {
-    for (final id in _deletedTaskIds.keys) {
-      try {
-        backend.remove(id);
-      } on Object {
-        // native 文件可能暂时被运行句柄占用；tombstone 会继续阻止本次及后续导入。
-      }
+    try {
+      backend.synchronizeDeletions(_deletedTaskIds.keys);
+    } on Object {
+      // 作者: long。损坏文件保持原样，未确认删除仍由本地标记阻止导入。
     }
   }
 

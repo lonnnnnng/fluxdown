@@ -45,6 +45,8 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // 作者: long。引擎不在此服务中重建，空 intent 不能显示一个永远不下载的空队列。
+        if (intent == null) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -61,7 +63,7 @@ class DownloadForegroundService : Service() {
                 )
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -111,6 +113,10 @@ class DownloadForegroundService : Service() {
             .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(pendingIntent)
+            .addAction(Notification.Action.Builder(null, if (runningTasks > 0) "暂停全部" else "继续", PendingIntent.getBroadcast(this, 4105,
+                Intent(this, DownloadActionReceiver::class.java).apply {
+                    putExtra("queueAction", if (runningTasks > 0) "pause" else "resume")
+                }, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)).build())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, progress, totalTasks <= 0)

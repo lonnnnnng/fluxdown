@@ -88,8 +88,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Test Rust core and CLI
-        run: cargo test --locked -p fluxdown-core -p fluxdown-cli
+      - name: Test Rust core, CLI and FFI
+        run: cargo test --locked -p fluxdown-core -p fluxdown-cli -p fluxdown-ffi
       - name: Build CLI
         run: cargo build --locked -p fluxdown-cli --release
       - name: Sign Windows CLI
@@ -170,6 +170,11 @@ jobs:
             rpm
       - name: Install Node dependencies
         run: npm ci
+      # 作者: long。只在已授权的手动构建中执行回归，测试失败不得继续打包。
+      - name: Test desktop state and settings
+        run: npm --workspace apps/desktop test
+      - name: Test desktop Rust commands
+        run: cargo test --locked -p fluxdown-desktop
       - name: Build Linux desktop app
         if: runner.os == 'Linux'
         run: npm run desktop:build

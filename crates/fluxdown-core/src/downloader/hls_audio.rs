@@ -1,0 +1,144 @@
+use super::*;
+
+impl DownloadEngine {
+    pub(super) async fn download_hls_audio(
+        &self,
+        request: DownloadRequest,
+        output_name: String,
+        video: Url,
+        audio: Url,
+        progress: Option<ProgressCallback>,
+        cancel: Option<CancelToken>,
+        options: DownloadOptions,
+    ) -> Result<DownloadSummary, DownloadError> {
+        if request
+            .hls_keep_transport_stream
+            .unwrap_or(options.hls_keep_transport_stream)
+        {
+            return Err(DownloadError::HlsRemux(
+                "外置音轨需要合并为 MP4，请关闭保留 TS".into(),
+            ));
+        }
+        let output = hls_mp4_output_name(&request.output_dir.join(output_name));
+        let tracks = request.output_dir.join(format!(
+            ".{}.hls-tracks",
+            output.file_stem().unwrap_or_default().to_string_lossy()
+        ));
+        let bundle = output.with_extension("hlsbundle");
+        fs::create_dir_all(&tracks).await?;
+        let base_options = options
+            .clone()
+            .with_hls_options(None, true)
+            .with_hls_native_finalize(false)
+            .with_restart_existing(false);
+        let video_progress = progress.clone();
+        let mut video_request = DownloadRequest::new(video.as_str(), &tracks);
+        video_request.file_name = Some("video.mp4".into());
+        video_request.hls_keep_transport_stream = Some(true);
+        video_request.task_id = request.task_id.clone();
+        let _video_guards = claim_paths(
+            &video_request,
+            output_file_candidates_for_protocol(&video_request, Protocol::M3u8),
+            false,
+        )
+        .await?;
+        // 作者: long。音视频分开保留各自的缓存/身份，顺序传输累计真实字节；封装失败不删除可重用输入。
+        let video_result = Box::pin(self.download_m3u8(
+            video_request,
+            video_progress,
+            cancel.clone(),
+            base_options.clone(),
+        ))
+        .await?;
+        let video_bytes = video_result.bytes_written;
+        let audio_progress = progress.map(|callback| {
+            Arc::new(move |value: DownloadProgress| {
+                callback(DownloadProgress {
+                    downloaded_bytes: video_bytes + value.downloaded_bytes,
+                    total_bytes: None,
+                })
+            }) as ProgressCallback
+        });
+        let mut audio_request = DownloadRequest::new(audio.as_str(), &tracks);
+        audio_request.file_name = Some("audio.mp4".into());
+        audio_request.hls_keep_transport_stream = Some(true);
+        audio_request.task_id = request.task_id.clone();
+        let _audio_guards = claim_paths(
+            &audio_request,
+            output_file_candidates_for_protocol(&audio_request, Protocol::M3u8),
+            false,
+        )
+        .await?;
+        let audio_result = Box::pin(self.download_m3u8(
+            audio_request,
+            audio_progress,
+            cancel.clone(),
+            base_options,
+        ))
+        .await?;
+        let size = video_result.bytes_written + audio_result.bytes_written;
+        if options.hls_native_finalize {
+            let manifest = serde_json::json!({"version":1,"video":video_result.output_path.strip_prefix(&request.output_dir).unwrap(),"audio":audio_result.output_path.strip_prefix(&request.output_dir).unwrap()});
+            crate::store::persist_atomically(
+                &bundle,
+                &serde_json::to_vec(&manifest).map_err(std::io::Error::other)?,
+            )?;
+            return Ok(DownloadSummary {
+                protocol: Protocol::M3u8,
+                backend: Backend::BuiltIn,
+                display_name: display_name_from_path(&bundle),
+                output_path: bundle,
+                bytes_written: size,
+                resumed_from: 0,
+                total_bytes: Some(size),
+                segments_written: None,
+                sha256: None,
+            });
+        }
+        let temporary = output.with_extension("merge.mp4");
+        let result = Command::new("ffmpeg")
+            .kill_on_drop(true)
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(&video_result.output_path)
+            .arg("-i")
+            .arg(&audio_result.output_path)
+            .args([
+                "-map",
+                "0:v:0",
+                "-map",
+                "1:a:0",
+                "-c",
+                "copy",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(&temporary)
+            .output()
+            .await?;
+        if is_cancelled(&cancel) {
+            return Err(DownloadError::Paused);
+        }
+        if !result.status.success() {
+            return Err(DownloadError::HlsRemux(
+                String::from_utf8_lossy(&result.stderr).into_owned(),
+            ));
+        }
+        let bytes = fs::metadata(&temporary).await?.len();
+        if bytes == 0 {
+            return Err(DownloadError::HlsRemux("音视频合并输出为空".into()));
+        }
+        fs::rename(&temporary, &output).await?;
+        let _ = fs::remove_dir_all(&tracks).await;
+        Ok(DownloadSummary {
+            protocol: Protocol::M3u8,
+            backend: Backend::BuiltIn,
+            display_name: display_name_from_path(&output),
+            output_path: output,
+            bytes_written: bytes,
+            resumed_from: 0,
+            total_bytes: Some(bytes),
+            segments_written: None,
+            sha256: None,
+        })
+    }
+}

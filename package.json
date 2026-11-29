@@ -1,7 +1,7 @@
 {
   "name": "fluxdown",
   "private": true,
-  "version": "1.0.31",
+  "version": "1.0.32",
   "workspaces": [
     "apps/desktop"
   ],
@@ -67,7 +67,7 @@
     "verify:ios:sftp": "bash scripts/verify-ios-sftp-private-key.sh",
     "verify:ios:ui": "cd apps/mobile && flutter test integration_test/ui_smoke_test.dart -d ${FLUXDOWN_IOS_DEVICE_ID:-EADF8DFC-ED26-4C03-8735-C0889ECB2DA5}",
     "verify:release": "node scripts/verify-artifacts.mjs release",
-    "verify:ci-config": "node --check scripts/prepare-github-release-assets.mjs && node scripts/verify-artifacts.mjs ci-config && node --test scripts/github-release-assets.test.mjs scripts/windows-pe.test.mjs",
+    "verify:ci-config": "node --check scripts/prepare-github-release-assets.mjs && node scripts/verify-artifacts.mjs ci-config && node --test scripts/github-release-assets.test.mjs scripts/windows-pe.test.mjs scripts/ffi-exports.test.mjs",
     "verify:github-release": "node scripts/verify-github-release-assets.mjs",
     "verify:release-cli-smoke": "node scripts/verify-release-cli-smoke.mjs",
     "verify:licenses": "node scripts/verify-licenses.mjs",
@@ -80,6 +80,6 @@
     "desktop:windows-cli:docker": "bash scripts/build-windows-cli-docker.sh",
     "desktop:windows-gui:docker": "bash scripts/build-windows-gui-docker.sh",
     "desktop:linux:docker": "bash scripts/build-linux-gui-docker.sh",
-    "test": "cargo test --workspace && npm --workspace apps/desktop run build && cd apps/mobile && flutter test"
+    "test": "cargo test --locked --workspace && npm --workspace apps/desktop test && npm --workspace apps/desktop run build && cd apps/mobile && flutter test"
   }
 }

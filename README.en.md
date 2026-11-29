@@ -52,6 +52,10 @@ Windows, macOS, and Linux share the desktop UI; these captures show the native m
 - **Appearance and integration:** light, dark, and system themes; mobile floating navigation and a fixed settings heading; desktop tray, close-to-tray, single instance, notifications, window restoration, and optional clipboard monitoring.
 - **Persistence and credentials:** saved queues/settings, legacy task recovery, system secure credential references, and configurable SFTP host verification.
 
+Batch import accepts multiple links or TXT files with a deduplication preview and individual confirmation. Multi-selection supports pause, resume, retry and record removal; waiting tasks have priorities and queue ordering. A shared bandwidth budget caps the combined transfer rate while retaining per-task caps.
+
+External HLS audio supports language selection and MP4 merging with FFmpeg on desktop/CLI and Android media APIs. iOS external-audio merging is not implemented. Backups include queue/settings and original URLs/paths, but no downloaded files or credential vault. Diagnostics omit URLs, paths and raw errors. Storage cleanup previews owned files and rejects changes between preview and deletion. Android supports share input and notification controls; desktop supports torrent drops and system associations.
+
 | Setting | Default | Range |
 | --- | --- | --- |
 | Concurrent downloads | 5 | 1-30; excess tasks wait |

@@ -7,6 +7,16 @@ const source = readFileSync(new URL('../apps/desktop/src/queueSnapshot.ts', impo
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 } });
 const { applyQueueDelta } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
+test('displayed waiting order matches priority and FIFO without moving completed rows',async()=>{
+  const source=readFileSync(new URL('../apps/desktop/src/queueOrder.ts',import.meta.url),'utf8');
+  const {outputText}=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2023}});
+  const {orderWaitingTasks}=await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+  const values=[{id:'new',state:'queued',created_at_ms:200},{id:'done',state:'finished',created_at_ms:50},{id:'old',state:'queued',created_at_ms:100},{id:'high',state:'queued',created_at_ms:300,queue_priority:1}];
+  assert.deepEqual(orderWaitingTasks(values,400).map(task=>task.id),['high','done','old','new']);
+  values[0].queue_order=1;
+  assert.deepEqual(orderWaitingTasks(values,400).map(task=>task.id),['high','done','new','old']);
+});
+
 test('unchanged rows retain identity; changes, removals and order reconcile', () => {
   const a = { id: 'a', bytes: 1 };
   const b = { id: 'b', bytes: 2 };

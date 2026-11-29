@@ -63,6 +63,11 @@ enum Command {
         #[arg(long = "hls-variant-index", help = "HLS master playlist variant index")]
         hls_variant_index: Option<usize>,
         #[arg(
+            long = "hls-audio-language",
+            help = "External HLS audio language or track name"
+        )]
+        hls_audio_language: Option<String>,
+        #[arg(
             long = "hls-keep-ts",
             help = "Keep HLS transport stream output instead of remuxing to MP4"
         )]
@@ -102,6 +107,11 @@ enum Command {
         torrent_file_indices: Vec<usize>,
         #[arg(long = "hls-variant-index", help = "HLS master playlist variant index")]
         hls_variant_index: Option<usize>,
+        #[arg(
+            long = "hls-audio-language",
+            help = "External HLS audio language or track name"
+        )]
+        hls_audio_language: Option<String>,
         #[arg(
             long = "hls-keep-ts",
             help = "Keep HLS transport stream output instead of remuxing to MP4"
@@ -196,6 +206,13 @@ enum Command {
     Remove {
         id: String,
     },
+    /// 对多个任务执行状态操作或设置优先级，不直接启动网络。
+    Operate {
+        #[arg(value_parser = ["pause", "resume", "retry", "remove", "high", "normal", "low", "first", "last"])]
+        action: String,
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -271,6 +288,7 @@ async fn run_cli() -> Result<()> {
             expected_sha256,
             torrent_file_indices,
             hls_variant_index,
+            hls_audio_language,
             hls_keep_ts,
             sftp_known_hosts,
             sftp_jump: sftp_jump_url,
@@ -285,6 +303,7 @@ async fn run_cli() -> Result<()> {
             request.expected_sha256 = validated_expected_sha256(expected_sha256)?;
             request.torrent_file_indices = torrent_file_indices;
             request.hls_variant_index = hls_variant_index;
+            request.hls_audio_language = hls_audio_language;
             request.hls_keep_transport_stream = Some(hls_keep_ts);
             let summary = DownloadEngine::new()
                 .download_with_options(
@@ -310,6 +329,7 @@ async fn run_cli() -> Result<()> {
             expected_sha256,
             torrent_file_indices,
             hls_variant_index,
+            hls_audio_language,
             hls_keep_ts,
             credential_ref,
         } => {
@@ -319,6 +339,7 @@ async fn run_cli() -> Result<()> {
             request.expected_sha256 = validated_expected_sha256(expected_sha256)?;
             request.torrent_file_indices = torrent_file_indices;
             request.hls_variant_index = hls_variant_index;
+            request.hls_audio_language = hls_audio_language;
             request.hls_keep_transport_stream = Some(hls_keep_ts);
             let task = store.enqueue(request).await?;
             println!(
@@ -425,6 +446,22 @@ async fn run_cli() -> Result<()> {
                 serde_json::to_string_pretty(&task.redacted_for_display())?
             );
         }
+        Command::Operate { action, ids } => {
+            let tasks = if action == "remove" {
+                store.remove_many(&ids).await?
+            } else {
+                store.operate_many(&ids, &action).await?
+            };
+            println!(
+                "{}",
+                serde_json::to_string_pretty(
+                    &tasks
+                        .iter()
+                        .map(|task| task.redacted_for_display())
+                        .collect::<Vec<_>>()
+                )?
+            );
+        }
     }
 
     Ok(())
@@ -441,6 +478,9 @@ fn runner_options(
     sftp_jump: Option<SftpJumpOptions>,
 ) -> QueueRunnerOptions {
     QueueRunnerOptions {
+        total_speed_limit_bps: speed_limit_mbps
+            .filter(|value| value.is_finite() && *value > 0.0)
+            .map(|value| (value * 1024.0 * 1024.0).round() as u64),
         // 作者: long
         // CLI 和桌面设置共用同一条业务边界：失败重试最多 10 次，避免终端误传大数导致任务长时间循环。
         retry_attempts: clamp_retry_attempts(retry_attempts),

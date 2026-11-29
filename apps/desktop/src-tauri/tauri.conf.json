@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "FluxDown",
-  "version": "1.0.31",
+  "version": "1.0.32",
   "identifier": "dev.fluxdown.desktop",
+  "plugins": { "deep-link": { "desktop": { "schemes": ["magnet"] } } },
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -26,6 +27,7 @@
   "bundle": {
     "active": true,
     "targets": "all",
+    "fileAssociations": [{ "ext": ["torrent"], "name": "BitTorrent", "mimeType": "application/x-bittorrent", "role": "Viewer" }],
     "linux": {
       "rpm": {
         "compression": { "type": "xz", "level": 6 }

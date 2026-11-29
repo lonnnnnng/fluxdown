@@ -24,10 +24,16 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : FlutterActivity() {
+    private val incoming by lazy { IncomingDownloads(this) }
     private var storagePermissionResult: MethodChannel.Result? = null
     private val remuxOperations = ConcurrentHashMap<String, AtomicBoolean>()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        incoming.accept(intent)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/incoming")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "take") result.success(incoming.take()) else result.notImplemented()
+            }
 
         // 作者: long。读取安装包的真实版本，支持 CI 覆盖 build-name 后仍与更新检查保持一致。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/app")
@@ -113,7 +119,7 @@ class MainActivity : FlutterActivity() {
             "dev.fluxdown.mobile/media"
         ).setMethodCallHandler { call, result ->
             when (call.method) {
-                "remuxTsToMp4" -> {
+                "remuxTsToMp4", "mergeAudioVideo" -> {
                     val sourcePath = call.argument<String>("sourcePath")
                     val outputPath = call.argument<String>("outputPath")
                     if (sourcePath.isNullOrBlank() || outputPath.isNullOrBlank()) {
@@ -127,7 +133,8 @@ class MainActivity : FlutterActivity() {
 
                     Thread {
                         try {
-                            val outputBytes = remuxTsToMp4(File(sourcePath), File(outputPath), cancelled)
+                            val outputBytes = if (call.method == "mergeAudioVideo") AudioVideoMuxer.merge(File(sourcePath), File(call.argument<String>("audioPath") ?: error("缺少音轨")), File(outputPath), cancelled)
+                                else remuxTsToMp4(File(sourcePath), File(outputPath), cancelled)
                             mainHandler.post {
                                 result.success(mapOf("outputBytes" to outputBytes))
                             }
@@ -195,9 +202,20 @@ class MainActivity : FlutterActivity() {
                     result.success(null)
                 }
 
+                "reportQueueFinished" -> {
+                    DownloadNotifications.report(this, call.argument<Int>("finished") ?: 0, call.argument<Int>("failed") ?: 0)
+                    result.success(null)
+                }
+
                 else -> result.notImplemented()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        incoming.accept(intent)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

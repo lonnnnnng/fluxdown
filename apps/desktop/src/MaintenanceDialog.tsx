@@ -1,0 +1,54 @@
+import { useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
+import { Download, Upload, X } from "lucide-react";
+
+type Backup = { queue: unknown; settings?: Record<string, unknown> };
+export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onClose }: {
+  settings: object; onRestoreSettings: (value: Record<string, unknown>) => void;
+  onRestored: () => void; onClose: () => void;
+}) {
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [backup, setBackup] = useState<Backup | null>(null);
+  const [restoreSettings, setRestoreSettings] = useState(false);
+  const [target, setTarget] = useState("");
+  const picker = useRef<HTMLInputElement>(null);
+  async function run(action: () => Promise<void>) {
+    setBusy(true);
+    try { await action(); } catch (error) { setMessage(String(error)); } finally { setBusy(false); }
+  }
+  async function exportData(action: "export" | "diagnostics") {
+    await run(async () => {
+      const data = await invoke("queue_maintenance", { action });
+      const content = action === "export" ? { format: "fluxdown-desktop", version: 1, queue: data, settings } : data;
+      const path = await save({ defaultPath: `fluxdown-${action}-${Date.now()}.json`, filters: [{ name: "JSON", extensions: ["json"] }] });
+      if (!path) return;
+      await invoke("save_maintenance_export", { path, content: JSON.stringify(content, null, 2) });
+      setMessage("导出完成");
+    });
+  }
+  async function importFile(file: File) {
+    await run(async () => {
+      if (file.size > 32 * 1024 * 1024) throw Error("备份超过 32 MiB");
+      const parsed = JSON.parse(await file.text());
+      const wrapped: Backup = parsed.queue ? parsed : { queue: parsed };
+      const preview = await invoke<{ total: number; conflicts: number }>("queue_maintenance", { action: "preview", backup: wrapped.queue });
+      setBackup(wrapped);
+      setMessage(`共 ${preview.total} 个任务，${preview.conflicts} 个重复或已删除任务将跳过。恢复后暂停，不包含文件本体。`);
+    });
+  }
+  return <div className="modalBackdrop"><section className="taskDialog maintenanceDialog" role="dialog" aria-modal="true" aria-label="备份与诊断" onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}>
+    <header className="dialogHeader"><h2>备份与诊断</h2><button disabled={busy} onClick={onClose} aria-label="关闭"><X size={18} /></button></header>
+    <p className="dialogHint">备份包含下载链接和保存路径，请妥善保管。诊断文件仅包含版本、协议和状态统计。</p>
+    <div className="batchActions"><button className="actionButton" disabled={busy} onClick={() => void exportData("export")}><Download size={16} />导出备份</button><button className="actionButton" disabled={busy} onClick={() => void exportData("diagnostics")}>导出诊断</button><button className="actionButton" disabled={busy} onClick={() => picker.current?.click()}><Upload size={16} />导入备份</button></div>
+    <input ref={picker} type="file" hidden accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importFile(file); event.target.value = ""; }} />
+    {backup && <><label className="fieldBlock"><span>重定位下载目录</span><input value={target} placeholder="留空保持原路径" onChange={(event) => setTarget(event.target.value)} /></label>{backup.settings && <label className="restoreSettings"><input type="checkbox" checked={restoreSettings} onChange={(event) => setRestoreSettings(event.target.checked)} />同时恢复设置</label>}</>}
+    <p className="dialogStatus" role="status">{message}</p>
+    <footer className="batchActions"><button className="actionButton" disabled={busy} onClick={onClose}>关闭</button>{backup && <button className="actionButton primary" disabled={busy} onClick={() => void run(async () => {
+      const result = await invoke<{ imported: number }>("queue_maintenance", { action: "import", backup: backup.queue, outputDir: target || null });
+      if (restoreSettings && backup.settings) onRestoreSettings(backup.settings);
+      setMessage(`已恢复 ${result.imported} 个任务`); setBackup(null); onRestored();
+    })}>{busy ? "正在恢复…" : "确认恢复"}</button>}</footer>
+  </section></div>;
+}

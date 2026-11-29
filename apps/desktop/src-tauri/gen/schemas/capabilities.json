@@ -1,1 +1,1 @@
-{}
+{"main":{"identifier":"main","description":"主窗口的本地文件选择与备份保存","local":true,"windows":["main"],"permissions":["core:default","dialog:allow-open","dialog:allow-save"]}}

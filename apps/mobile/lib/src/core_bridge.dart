@@ -69,7 +69,36 @@ class FluxDownCoreBridge {
     final engine = core ?? _ffi;
     if (engine == null) return null;
 
-    final start = engine.torrentDetailsAsync(source, taskId: taskId);
+    return _awaitMetadata(
+      engine,
+      engine.torrentDetailsAsync(source, taskId: taskId),
+      timeout,
+      pollInterval,
+    );
+  }
+
+  static Future<List<Map<String, Object?>>> inspectHlsVariants(
+    String source,
+  ) async {
+    final engine = _ffi;
+    if (engine == null) throw const FluxDownCoreException('下载引擎不可用');
+    final report = await _awaitMetadata(
+      engine,
+      engine.hlsVariantsAsync(source),
+      const Duration(seconds: 35),
+      const Duration(milliseconds: 200),
+    );
+    return ((report?['variants'] as List?) ?? [])
+        .map((value) => (value as Map).cast<String, Object?>())
+        .toList();
+  }
+
+  static Future<Map<String, Object?>?> _awaitMetadata(
+    FluxDownCoreFfi engine,
+    Map<String, Object?> start,
+    Duration timeout,
+    Duration pollInterval,
+  ) async {
     final runId = start['runId'];
     if (runId is! String || runId.trim().isEmpty) return null;
 
@@ -91,7 +120,7 @@ class FluxDownCoreBridge {
         if (state == 'failed') {
           terminal = true;
           throw FluxDownCoreException(
-            status['error'] as String? ?? 'Rust Torrent/Magnet metadata 解析失败',
+            status['error'] as String? ?? '资源元数据读取失败',
           );
         }
         await Future<void>.delayed(pollInterval);
@@ -111,6 +140,9 @@ class FluxDownCoreBridge {
       }
     }
   }
+
+  static Map<String, Object?>? torrentRuntimeDetails(String taskId) =>
+      _ffi?.torrentRuntimeDetails(taskId);
 }
 
 // 作者: long。界面不再等待结果时仍持有句柄直到终态，避免超时后遗失回收责任。

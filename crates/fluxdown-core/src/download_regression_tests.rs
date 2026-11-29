@@ -2,6 +2,38 @@ use super::*;
 use crate::{DownloadState, QueueRunner, QueueRunnerOptions, TaskStore};
 use tokio::net::TcpListener;
 
+#[tokio::test]
+async fn aborting_torrent_future_releases_runtime_handle() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut torrent = b"d4:infod6:lengthi4e4:name8:file.bin12:piece lengthi4e6:pieces20:".to_vec();
+    torrent.extend([0; 20]);
+    torrent.extend(b"ee");
+    let source = dir.path().join("source.torrent");
+    fs::write(&source, torrent).await.unwrap();
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let mut request = DownloadRequest::new(source.to_string_lossy(), dir.path().join("output"));
+    request.task_id = Some(task_id.clone());
+    let transfer = tokio::spawn(async move { DownloadEngine::new().download(request).await });
+    tokio::time::timeout(Duration::from_secs(8), async {
+        while crate::torrent_details::runtime_details(&task_id).is_none() {
+            assert!(
+                !transfer.is_finished(),
+                "torrent must register before completion"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    transfer.abort();
+    assert!(transfer.await.unwrap_err().is_cancelled());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(
+        crate::torrent_details::runtime_details(&task_id).is_none(),
+        "aborted transfer leaked its runtime handle"
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn output_parent_symlink_cannot_create_files_outside_root() {
@@ -327,6 +359,7 @@ async fn hls_cache_head_transport_failure_falls_back_to_get() {
         byte_range: None,
         cached_length: Some(4),
         cached_sha256: Some(sha256_bytes(b"OLD!")),
+        key_identity: None,
         remote_etag: Some("\"v1\"".into()),
         final_url_sha256: Some(sha256_bytes(url.as_str())),
     };
@@ -654,7 +687,7 @@ async fn hls_aes_map_uses_explicit_iv_and_decrypts_before_publication() {
 }
 
 #[tokio::test]
-async fn hls_external_audio_is_rejected_before_silent_output() {
+async fn recursive_external_audio_playlist_is_rejected_before_silent_output() {
     let (base, server) = serve(|_| response("200 OK", "", "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"audio\",NAME=\"main\",URI=\"audio.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"audio\"\nvideo.m3u8\n")).await;
     let directory = tempfile::tempdir().unwrap();
     let result = DownloadEngine::new()
@@ -663,9 +696,96 @@ async fn hls_external_audio_is_rejected_before_silent_output() {
             directory.path(),
         ))
         .await;
-    assert!(matches!(result, Err(DownloadError::UnsupportedHlsAudio)));
+    assert!(matches!(result, Err(DownloadError::HlsRemux(_))));
     assert!(!directory.path().join("master.mp4").exists());
     server.abort();
+}
+
+#[tokio::test]
+async fn encrypted_hls_reuses_only_current_key_and_shares_key_requests() {
+    use aes::cipher::BlockEncryptMut;
+    for changed_key in [false, true] {
+        let key = [7_u8; 16];
+        let iv = [0_u8; 16];
+        let encrypted = cbc::Encryptor::<aes::Aes128>::new(&key.into(), &iv.into())
+            .encrypt_padded_vec_mut::<Pkcs7>(b"NEW!");
+        let playlist = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-KEY:METHOD=AES-128,URI=\"key\",IV=0x00000000000000000000000000000000\n#EXTINF:1,\na.ts\n#EXTINF:1,\nb.ts\n#EXTINF:1,\nc.ts\n#EXT-X-ENDLIST\n";
+        let key_requests = Arc::new(AtomicU64::new(0));
+        let segment_requests = Arc::new(AtomicU64::new(0));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let keys = key_requests.clone();
+        let segments = segment_requests.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buffer = [0; 2048];
+                let size = socket.read(&mut buffer).await.unwrap();
+                let request = String::from_utf8_lossy(&buffer[..size]);
+                let body = if request.starts_with("HEAD ") {
+                    Vec::new()
+                } else if request.starts_with("GET /key ") {
+                    keys.fetch_add(1, Ordering::SeqCst);
+                    key.to_vec()
+                } else if request.starts_with("GET /movie.m3u8 ") {
+                    playlist.as_bytes().to_vec()
+                } else {
+                    segments.fetch_add(1, Ordering::SeqCst);
+                    encrypted.clone()
+                };
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = socket.write_all(header.as_bytes()).await;
+                let _ = socket.write_all(&body).await;
+            }
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let mut request = DownloadRequest::new(format!("{base}/movie.m3u8"), dir.path());
+        request.hls_keep_transport_stream = Some(true);
+        drop(claim_output_paths(&request, false).await.unwrap());
+        let cache = hls_segment_cache_dir(&dir.path().join("movie.mp4"));
+        fs::create_dir_all(&cache).await.unwrap();
+        let url = Url::parse(&request.source).unwrap();
+        let specs = ["a.ts", "b.ts", "c.ts"]
+            .iter()
+            .enumerate()
+            .map(|(index, name)| HlsSegmentSpec {
+                index,
+                url: url.join(name).unwrap(),
+                media_sequence: index as u64,
+                key: None,
+                byte_range: None,
+            })
+            .collect::<Vec<_>>();
+        let mut manifest = hls_cache_manifest(&url, playlist, &specs);
+        for (index, metadata) in manifest.segments.iter_mut().enumerate() {
+            let cached = if changed_key { b"OLD!" } else { b"NEW!" };
+            fs::write(hls_segment_cache_file(&cache, index), cached)
+                .await
+                .unwrap();
+            metadata.cached_length = Some(4);
+            metadata.cached_sha256 = Some(sha256_bytes(cached));
+            metadata.remote_etag = Some("\"v1\"".into());
+            metadata.final_url_sha256 = Some(sha256_bytes(specs[index].url.as_str()));
+            metadata.key_identity = Some(sha256_bytes(
+                [if changed_key { [9; 16] } else { key }, iv].concat(),
+            ));
+        }
+        write_hls_cache_manifest(&cache, &manifest).await.unwrap();
+        let result = DownloadEngine::new()
+            .download_with_options(request, DownloadOptions::new(4, None))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(result.output_path).await.unwrap(), b"NEW!NEW!NEW!");
+        assert_eq!(key_requests.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            segment_requests.load(Ordering::SeqCst),
+            if changed_key { 3 } else { 0 }
+        );
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -754,7 +874,7 @@ async fn protocol_checkpoint_rejects_remote_changes_and_tampered_prefixes() {
     );
 }
 
-async fn serve(
+pub(crate) async fn serve(
     handler: impl Fn(&str) -> String + Send + Sync + 'static,
 ) -> (String, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -775,7 +895,7 @@ async fn serve(
     (source, run)
 }
 
-fn response(status: &str, headers: &str, body: &str) -> String {
+pub(crate) fn response(status: &str, headers: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 {status}\r\nContent-Length: {}\r\n{headers}Connection: close\r\n\r\n{body}",
         body.len()

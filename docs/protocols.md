@@ -94,6 +94,7 @@
 - 遇到 master playlist 时默认选择第一个 variant；core、桌面 GUI 和 CLI 均可指定 zero-based variant 编号，移动端新建任务也可指定。
 - 支持 AES-128 CBC 分片解密。
 - 支持 BYTERANGE、并发分片下载和分片缓存恢复，最终按顺序合并。
+- 外置 AUDIO 分组支持语言/名称选择；桌面/CLI分别下载视频和所选音轨，以 FFmpeg 合并。CLI `download/add --hls-audio-language fr`；清晰度关联的音轨列表由 metadata 提供。不把 SUBTITLES 分组当音轨，也不因子列表缺少 `.m3u8` 后缀而下载成文本。
 - 默认调用 FFmpeg 转封装为 `.mp4`；FFmpeg 不可用或转封装失败时保留 `.ts`。桌面 GUI、CLI 和移动端新建任务均可选择直接保留 TS。
 - 不支持 DRM、SAMPLE-AES 或直播滚动窗口；variant 选择不等于完整的多音轨/字幕轨选择。
 
@@ -154,6 +155,7 @@
 - TS 分片先合并为临时文件，再尝试 Dart 内置转封装，失败时走原生平台通道兜底。iOS simulator 已有 TS/fMP4/BYTERANGE 历史 smoke，不能据此认定 iPhone 真机已验收。
 - 移动新建任务会在识别为 HLS 时显示 variant 编号和保留 TS 选项；选项随移动端任务 JSON 持久化。native 库可用时，移动正式入口将 HLS 交给 Rust 队列执行并回写真实进度；库缺失或初始化失败时回退 Dart HLS 下载器。FFI 的独立 `queue_add` 接口同时支持保存这两个 HLS 字段。
 - 暂不承诺直播、DRM 或复杂码率选择。
+- Android原生Rust路径可通过“读取清晰度与音轨”选择关联音轨，下载后以系统MediaExtractor/MediaMuxer逐样本合并；合并失败保留输入并可重试。iOS外置音轨合并尚未接入，Dart回退仍拒绝外置音轨；不能把单视频完成当作音视频成功。
 
 ## 支持状态命令
 

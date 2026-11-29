@@ -76,6 +76,7 @@ class FluxDownCoreTask {
     this.selectedTorrentFileIndexes,
     this.speedLimitMbps,
     this.hlsVariantIndex,
+    this.hlsAudioLanguage,
     this.hlsKeepTransportStream = false,
     this.hlsPendingFinalize = false,
     this.restartPending = false,
@@ -86,6 +87,9 @@ class FluxDownCoreTask {
     this.createdAt,
     this.updatedAt,
     this.revision = 0,
+    this.queuePriority = 0,
+    this.queueOrder = 0,
+    this.completedOutputPath,
     this.startedAt,
     this.finishedAt,
     this.handoffBackend,
@@ -99,6 +103,7 @@ class FluxDownCoreTask {
       protocol: json['protocol'] as String? ?? 'unknown',
       state: json['state'] as String? ?? 'queued',
       fileName: json['file_name'] as String?,
+      completedOutputPath: json['completed_output_path'] as String?,
       outputDir: json['output_dir'] as String?,
       credentialRef: json['credential_ref'] as String?,
       expectedSha256: json['expected_sha256'] as String?,
@@ -116,6 +121,7 @@ class FluxDownCoreTask {
           .toList(growable: false),
       speedLimitMbps: _doubleFromJson(json['speed_limit_mbps']),
       hlsVariantIndex: _intFromJson(json['hls_variant_index']),
+      hlsAudioLanguage: json['hls_audio_language'] as String?,
       hlsKeepTransportStream:
           json['hls_keep_transport_stream'] as bool? ?? false,
       hlsPendingFinalize: json['hls_pending_finalize'] as bool? ?? false,
@@ -128,6 +134,8 @@ class FluxDownCoreTask {
       createdAt: _dateTimeFromMilliseconds(json['created_at_ms']),
       updatedAt: _dateTimeFromMilliseconds(json['updated_at_ms']),
       revision: (json['revision'] as num?)?.toInt() ?? 0,
+      queuePriority: (json['queue_priority'] as num?)?.toInt() ?? 0,
+      queueOrder: (json['queue_order'] as num?)?.toInt() ?? 0,
       startedAt: _dateTimeFromMilliseconds(json['started_at_ms']),
       finishedAt: _dateTimeFromMilliseconds(json['finished_at_ms']),
       handoffBackend: json['handoff_backend'] as String?,
@@ -140,6 +148,7 @@ class FluxDownCoreTask {
   final String protocol;
   final String state;
   final String? fileName;
+  final String? completedOutputPath;
   final String? outputDir;
   final String? credentialRef;
   final String? expectedSha256;
@@ -149,6 +158,7 @@ class FluxDownCoreTask {
   final List<int>? selectedTorrentFileIndexes;
   final double? speedLimitMbps;
   final int? hlsVariantIndex;
+  final String? hlsAudioLanguage;
   final bool hlsKeepTransportStream;
   final bool hlsPendingFinalize;
   final bool restartPending;
@@ -159,6 +169,8 @@ class FluxDownCoreTask {
   final DateTime? createdAt;
   final DateTime? updatedAt;
   final int revision;
+  final int queuePriority;
+  final int queueOrder;
   final DateTime? startedAt;
   final DateTime? finishedAt;
   final String? handoffBackend;
@@ -205,6 +217,9 @@ class FluxDownCoreTask {
       createdAt: created,
       updatedAt: updated,
       revision: revision,
+      queuePriority: queuePriority,
+      queueOrder: queueOrder,
+      completedOutputPath: completedOutputPath,
       downloadedBytes: downloadedBytes,
       totalBytes: totalBytes,
       error: error,
@@ -223,6 +238,7 @@ class FluxDownCoreTask {
       credentialRef: credentialRef,
       speedLimitMbps: speedLimitMbps,
       hlsVariantIndex: hlsVariantIndex,
+      hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
       hlsPendingFinalize: hlsPendingFinalize,
       restartPending: restartPending,
@@ -270,9 +286,23 @@ class FluxDownCoreFfi {
         .lookupFunction<_TwoStringsNative, _TwoStringsDart>(
           'fluxdown_torrent_details_async',
         );
+    try {
+      _torrentRuntime = _lib.lookupFunction<_StringInNative, _StringInDart>(
+        'fluxdown_torrent_runtime_details',
+      );
+    } on ArgumentError {
+      // 作者: long。旧库没有实时指标接口时显示未知，不能用磁盘分配量替代。
+    }
     _queueList = _lib.lookupFunction<_StringInNative, _StringInDart>(
       'fluxdown_queue_list',
     );
+    try {
+      _queueDelta = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+        'fluxdown_queue_delta',
+      );
+    } on ArgumentError {
+      // 作者: long。旧 ABI 1 库继续使用全量读取，不能因增量扩展缺失禁用下载引擎。
+    }
     _queueAdd = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
       'fluxdown_queue_add',
     );
@@ -316,10 +346,48 @@ class FluxDownCoreFfi {
     _queueRemove = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
       'fluxdown_queue_remove',
     );
+    try {
+      _queueRemoveMany = _lib
+          .lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+            'fluxdown_queue_remove_many',
+          );
+    } on ArgumentError {
+      // 作者: long。可选能力缺失不影响旧 native 运行，兼容路径先确认剩余任务再逐项删除。
+    }
     _queueReset = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
       'fluxdown_queue_reset',
     );
+    try {
+      _queueOperateMany = _lib
+          .lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+            'fluxdown_queue_operate_many',
+          );
+    } on ArgumentError {
+      // 作者: long。旧库需升级后才能使用新批量操作，不能绕过状态仲裁强写快照。
+    }
     _free = _lib.lookupFunction<_FreeNative, _FreeDart>('fluxdown_string_free');
+    try {
+      _hlsVariants = _lib.lookupFunction<_StringInNative, _StringInDart>(
+        'fluxdown_hls_variants_async',
+      );
+    } on ArgumentError {
+      /* 旧库保留手动选择参数。 */
+    }
+    try {
+      _bandwidthReserve = _lib
+          .lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+            'fluxdown_bandwidth_reserve',
+          );
+    } on ArgumentError {
+      /* 保留旧库单任务限速。 */
+    }
+    try {
+      _maintenance = _lib.lookupFunction<_TwoStringsNative, _TwoStringsDart>(
+        'fluxdown_queue_maintenance',
+      );
+    } on ArgumentError {
+      /* 旧库不支持维护接口。 */
+    }
   }
 
   /// 按平台打开核心动态库；Windows 调试用，移动端见文件头注释。
@@ -337,12 +405,46 @@ class FluxDownCoreFfi {
   }
 
   final DynamicLibrary _lib;
+  _StringInDart? _hlsVariants;
+  Map<String, Object?> hlsVariantsAsync(String source) {
+    final call = _hlsVariants;
+    if (call == null) throw const FluxDownCoreException('请更新下载引擎后读取音轨');
+    return _unwrapMap(_call(call, source));
+  }
+
+  _TwoStringsDart? _bandwidthReserve;
+  int reserveBandwidth(String path, int bytes, int limit) {
+    final call = _bandwidthReserve;
+    if (call == null) throw const FluxDownCoreException('原生引擎不支持总限速');
+    return (_unwrapMap(
+              _callTwo(
+                call,
+                path,
+                jsonEncode({'bytes': bytes, 'limit': limit}),
+              ),
+            )['grantedBytes']
+            as num)
+        .toInt();
+  }
+
+  _TwoStringsDart? _maintenance;
+  Map<String, Object?> queueMaintenance(
+    String path,
+    Map<String, Object?> request,
+  ) {
+    final call = _maintenance;
+    if (call == null) throw const FluxDownCoreException('请先更新下载引擎');
+    return _unwrapMap(_callTwo(call, path, jsonEncode(request)));
+  }
+
   late final _AbiDart _abi;
   late final _VersionDart _version;
   late final _StringInDart _detect;
   late final _StringInDart _support;
   late final _TwoStringsDart _torrentDetailsAsync;
+  _StringInDart? _torrentRuntime;
   late final _StringInDart _queueList;
+  _TwoStringsDart? _queueDelta;
   late final _TwoStringsDart _queueAdd;
   late final _TwoStringsDart _queueUpsert;
   _TwoStringsDart? _queueUpsertMany;
@@ -355,6 +457,29 @@ class FluxDownCoreFfi {
   late final _TwoStringsDart _queuePause;
   late final _TwoStringsDart _queueResume;
   late final _TwoStringsDart _queueRemove;
+  _TwoStringsDart? _queueRemoveMany;
+  _TwoStringsDart? _queueOperateMany;
+
+  List<FluxDownCoreTask> queueOperateMany(
+    String path,
+    List<String> ids,
+    String action,
+  ) {
+    final call = _queueOperateMany;
+    if (call == null) throw const FluxDownCoreException('请更新原生下载引擎后使用批量操作');
+    final values =
+        _unwrap(
+              _callTwo(call, path, jsonEncode({'ids': ids, 'action': action})),
+            )
+            as List;
+    return values
+        .map(
+          (value) =>
+              FluxDownCoreTask.fromJson((value as Map).cast<String, Object?>()),
+        )
+        .toList();
+  }
+
   late final _TwoStringsDart _queueReset;
   late final _FreeDart _free;
 
@@ -371,6 +496,20 @@ class FluxDownCoreFfi {
   Map<String, Object?> torrentDetailsAsync(String source, {String? taskId}) =>
       _unwrapMap(_callTwo(_torrentDetailsAsync, source, taskId ?? ''));
 
+  Map<String, Object?>? torrentRuntimeDetails(String taskId) {
+    final query = _torrentRuntime;
+    if (query == null) return null;
+    final value = _unwrap(_call(query, taskId));
+    return value == null ? null : (value as Map).cast<String, Object?>();
+  }
+
+  Map<String, Object?>? queueDelta(String path, String? cursor) {
+    final delta = _queueDelta;
+    return delta == null
+        ? null
+        : _unwrapMap(_callTwo(delta, path, cursor ?? ''));
+  }
+
   List<FluxDownCoreTask> queueList(String storePath) {
     final data = _unwrap(_call(_queueList, storePath));
     if (data is! List || data.any((item) => item is! Map)) {
@@ -382,6 +521,27 @@ class FluxDownCoreFfi {
           (item) => FluxDownCoreTask.fromJson(Map<String, Object?>.from(item)),
         )
         .toList(growable: false);
+  }
+
+  List<String> queueRemoveMany(String storePath, List<String> ids) {
+    final bulk = _queueRemoveMany;
+    if (bulk != null) {
+      final data = _unwrapMap(_callTwo(bulk, storePath, jsonEncode(ids)));
+      return (data['acknowledged'] as List).cast<String>();
+    }
+    // 作者: long。旧库对不存在 ID 报错但会写 tombstone；确认缺席后可停止重复发送。
+    final acknowledged = <String>[];
+    for (final id in ids) {
+      try {
+        queueRemove(storePath, id);
+        acknowledged.add(id);
+      } on FluxDownCoreException catch (error) {
+        // 作者: long。只有旧协议的 NotFound 明确表示 tombstone 已成功写入，读取成功不足以证明删除落盘。
+        if (error.message != 'task `$id` was not found') rethrow;
+        acknowledged.add(id);
+      }
+    }
+    return acknowledged;
   }
 
   FluxDownCoreTask queueAdd(String storePath, Map<String, Object?> request) {

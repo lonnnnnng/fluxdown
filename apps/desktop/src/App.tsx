@@ -33,6 +33,11 @@ import {
 import appMark from "../src-tauri/icons/source.svg";
 import packageInfo from "../package.json";
 import { VirtualTaskList } from "./VirtualTaskList";
+import { BatchImportDialog } from "./BatchImportDialog";
+import { BatchActions } from "./BatchActions";
+import { orderWaitingTasks } from "./queueOrder";
+import { MaintenanceDialog } from "./MaintenanceDialog";
+import { StorageDialog } from "./StorageDialog";
 import { applyQueueDelta } from "./queueSnapshot";
 import { persistSettings, stripSftpJumpPassword } from "./settingsStorage";
 import type { QueueDelta, QueueSnapshot } from "./queueSnapshot";
@@ -132,6 +137,8 @@ type IconName =
 
 type DownloadTask = {
   id: string;
+  queue_priority?: number;
+  queue_order?: number;
   source: string;
   protocol: Protocol;
   support: SupportStatus;
@@ -148,6 +155,7 @@ type DownloadTask = {
   current_speed_bytes_per_second?: number;
   speed_limit_mbps?: number | null;
   hls_variant_index?: number | null;
+  hls_audio_language?: string | null;
   hls_keep_transport_stream?: boolean;
   error?: string | null;
   created_at_ms?: number;
@@ -167,6 +175,7 @@ type TorrentFileMetadata = {
 };
 
 type HlsVariantInfo = {
+  audio_languages?: string[];
   index: number;
   uri: string;
   bandwidth: number;
@@ -866,12 +875,23 @@ function App() {
   const [page, setPage] = useState<Page>("queue");
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  useEffect(() => {
+    void invoke("set_total_download_limit", {bytesPerSecond: settings.speedLimitMbps > 0 ? Math.round(settings.speedLimitMbps * 1048576) : null}).catch(() => {});
+  }, [settings.speedLimitMbps]);
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [tasks, setTasks] = useState<DownloadTask[]>([]);
   const [message, setMessage] = useState("就绪");
   const [searchQuery, setSearchQuery] = useState("");
   const [doctorReport, setDoctorReport] = useState<DoctorReport | null>(null);
   const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const [batchImportOpen, setBatchImportOpen] = useState(false);
+  const [maintenanceOpen,setMaintenanceOpen]=useState(false);
+  const [storageTaskId,setStorageTaskId]=useState<string|null>(null);
+  const batchSources = useRef<string[]>([]);
+  const systemSources = useRef<string[]>([]);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
   const [newTaskError, setNewTaskError] = useState("");
   const [creatingTask, setCreatingTask] = useState(false);
   const creatingTaskRef = useRef(false);
@@ -896,6 +916,7 @@ function App() {
   const [updateError, setUpdateError] = useState("");
   const [hlsVariants, setHlsVariants] = useState<HlsVariantInfo[]>([]);
   const [hlsVariantIndex, setHlsVariantIndex] = useState("");
+  const [hlsAudioLanguage,setHlsAudioLanguage]=useState("");
   const [hlsKeepTs, setHlsKeepTs] = useState(false);
   const [taskSpeedLimit, setTaskSpeedLimit] = useState("");
   const [torrentName, setTorrentName] = useState<string | null>(null);
@@ -928,7 +949,7 @@ function App() {
   const counts = useMemo(() => taskCounts(tasks), [tasks]);
   const visibleTasks = useMemo(
     () =>
-      tasks
+      orderWaitingTasks(tasks)
         .filter((task) => filterMatches(task, filter))
         .filter((task) => taskMatchesSearch(task, searchQuery)),
     [filter, searchQuery, tasks],
@@ -1320,9 +1341,8 @@ function App() {
         if (normalized === seen || dismissedClipboardRef.current.has(normalized)) {
           return;
         }
-        const protocol = sourceSupport
-          ? (sourceSupport.protocol ?? fallbackDetect(normalized))
-          : fallbackDetect(normalized);
+        // 作者: long。剪贴板与新建框是不同来源，不能借用弹框内链接的识别结果。
+        const protocol = fallbackDetect(normalized);
         if (supportedNow.has(protocol)) {
           setClipboardSuggestion(normalized);
         }
@@ -1338,7 +1358,7 @@ function App() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [settings.clipboardMonitor, sourceSupport]);
+  }, [settings.clipboardMonitor]);
 
   function acceptClipboardSuggestion() {
     if (!clipboardSuggestion) return;
@@ -1560,6 +1580,10 @@ function App() {
     }
     const detectedProtocol = sourceSupport?.protocol ?? fallbackDetect(normalizedSource);
     const isTorrentLike = detectedProtocol === "torrent" || detectedProtocol === "magnet";
+    if (isTorrentLike && (torrentMetadataLoading || torrentFiles.length === 0)) {
+      setNewTaskError(torrentMetadataError || "请等待资源清单获取成功后再确认下载");
+      return;
+    }
     if (isTorrentLike && torrentFiles.length > 0 && !torrentSelectionConfirmedRef.current) {
       // 作者: long
       // Torrent/Magnet 只有在用户确认文件清单后才真正入队，避免取消选择后留下空任务。
@@ -1604,6 +1628,7 @@ function App() {
           }),
           speed_limit_mbps: speedLimitMbps,
           hls_variant_index: variantIndex,
+          hls_audio_language: hlsAudioLanguage || null,
           hls_keep_transport_stream: hlsKeepTs || null,
         },
       });
@@ -1634,6 +1659,7 @@ function App() {
         }),
         speed_limit_mbps: speedLimitMbps,
         hls_variant_index: variantIndex,
+        hls_audio_language: hlsAudioLanguage || null,
         hls_keep_transport_stream: hlsKeepTs,
         total_bytes: null,
         downloaded_bytes: 0,
@@ -1659,6 +1685,11 @@ function App() {
     setHlsKeepTs(false);
     setHlsVariants([]);
     setMessage(`${taskTitle(task)} 已加入队列`);
+    const nextSource = batchSources.current.shift();
+    if (nextSource) {
+      openNewDialog();
+      updateNewTaskSource(nextSource);
+    }
   }
 
   async function pasteFromClipboard() {
@@ -1823,6 +1854,24 @@ function App() {
     await startTask(task, true);
   }
 
+  async function operateSelection(operation: string) {
+    if (batchBusy) return;
+    setBatchBusy(true);
+    const ids = tasks.filter((task) => selectedIds.has(task.id)).map((task) => task.id);
+    ids.forEach((id) => taskOperations.current.set(id, (taskOperations.current.get(id) ?? 0) + 1));
+    listGeneration.current++;
+    try {
+      const changed = await invoke<DownloadTask[]>("operate_downloads", {ids, action:operation});
+      confirmedQueue.current = {cursor:null, tasks:[]};
+      listGeneration.current++;
+      await refreshTasks();
+      setMessage(`已处理 ${changed.length} 项，其余任务状态不适用`);
+      if (operation === "remove") setSelectedIds(new Set());
+      if (operation === "resume" || operation === "retry") void runQueue();
+    } catch (error) { setMessage(safeErrorText(error)); }
+    finally { setBatchBusy(false); }
+  }
+
   function toggleTask(task: DownloadTask) {
     if (task.state === "running") {
       pauseTask(task);
@@ -1856,6 +1905,7 @@ function App() {
 
   function closeNewDialog() {
     if (creatingTaskRef.current) return;
+    batchSources.current = [];
     setNewDialogOpen(false);
     setSourceSupport(null);
     setHlsVariants([]);
@@ -1869,7 +1919,26 @@ function App() {
     fileNameEditedRef.current = false;
   }
 
+  const incomingHandler = useRef<(source:string)=>void>(()=>{});
+  useEffect(() => {
+    incomingHandler.current = (source) => {
+      if(newDialogOpen || batchImportOpen) { systemSources.current.push(source); return; }
+      openNewDialog(); updateNewTaskSource(source);
+    };
+  });
+  useEffect(() => {
+    let active=true, busy=false;
+    const timer=window.setInterval(async()=>{
+      if(busy) return; busy=true;
+      try { const sources=await invoke<string[]>("take_incoming_downloads"); if(active) { systemSources.current.push(...sources);if(!newDialogOpen&&!batchImportOpen&&systemSources.current.length)incomingHandler.current(systemSources.current.shift()!); } }
+      catch { /* 浏览器预览没有系统输入通道。 */ }
+      finally {busy=false;}
+    },1000);
+    return()=>{active=false;window.clearInterval(timer);};
+  },[newDialogOpen,batchImportOpen]);
+
   function updateNewTaskSource(value: string) {
+    setHlsAudioLanguage("");
     setNewTaskError("");
     const normalizedSource = value.trim();
     const detectedProtocol = normalizedSource ? fallbackDetect(normalizedSource) : null;
@@ -1946,6 +2015,9 @@ function App() {
                 <h1>下载任务</h1>
               </div>
               <div className="toolbar">
+                <button className="iconButton" title="备份与诊断" aria-label="备份与诊断" onClick={()=>setMaintenanceOpen(true)}><HardDrive size={18}/></button>
+                <button className="actionButton" onClick={() => setBatchImportOpen(true)}>批量导入</button>
+                <button className="actionButton" aria-pressed={selecting} onClick={() => {setSelecting(!selecting); setSelectedIds(new Set());}}>多选</button>
                 <label className="searchBox">
                   <Icon name="search" />
                   <input
@@ -2078,7 +2150,11 @@ function App() {
               </nav>
 
               {queueReadError ? <div role="alert" className="emptyNote"><span>任务读取失败：{queueReadError}</span><button onClick={() => void refreshTasks()}>重试</button></div> : null}
+              {selecting && <BatchActions count={selectedIds.size} busy={batchBusy} onSelectAll={()=>setSelectedIds(new Set(visibleTasks.map(task=>task.id)))} onAction={(action) => void operateSelection(action)} onClose={() => {setSelecting(false); setSelectedIds(new Set());}}/>}
               <DownloadList
+                selecting={selecting}
+                selectedIds={selectedIds}
+                onSelect={(id) => setSelectedIds((previous) => { const next = new Set(previous); if (next.has(id)) next.delete(id); else next.add(id); return next; })}
                 activeTaskId={activeTaskId}
                 action={action}
                 filter={filter}
@@ -2108,6 +2184,27 @@ function App() {
           />
       )}
 
+      {batchImportOpen && <BatchImportDialog existing={tasks.map((task) => task.source)} onClose={() => setBatchImportOpen(false)} onConfirm={(sources) => {
+        batchSources.current = sources.slice(1);
+        setBatchImportOpen(false);
+        openNewDialog();
+        updateNewTaskSource(sources[0]);
+      }}/>}
+      {maintenanceOpen && <MaintenanceDialog settings={{...settings,sftpJump:stripSftpJumpPassword(settings.sftpJump)}} onRestoreSettings={(value)=>{
+        const restored = {...settings};
+        for (const key of Object.keys(settings) as (keyof Settings)[]) {
+          const candidate = value[key];
+          if (typeof candidate === typeof settings[key] && (typeof candidate !== "number" || Number.isFinite(candidate))) Object.assign(restored,{[key]:candidate});
+        }
+        restored.concurrency=clampNumber(restored.concurrency,1,30,5);
+        restored.threadCount=clampNumber(restored.threadCount,1,32,16);
+        restored.retryAttempts=clampNumber(restored.retryAttempts,0,10,3);
+        restored.speedLimitMbps=clampDecimal(restored.speedLimitMbps,0,10000,0);
+        restored.refreshIntervalMs=clampNumber(restored.refreshIntervalMs,300,5000,1000);
+        restored.sftpJump=stripSftpJumpPassword(restored.sftpJump);
+        updateSettings(restored);
+      }} onClose={()=>setMaintenanceOpen(false)} onRestored={()=>void refreshTasks()}/>}
+      {storageTaskId && <StorageDialog id={storageTaskId} onClose={()=>setStorageTaskId(null)} onRemoved={()=>void refreshTasks()}/>}
       {newDialogOpen ? (
           <NewTaskDialog
           error={newTaskError}
@@ -2117,6 +2214,8 @@ function App() {
           credentialRef={credentialRef}
           hlsVariants={hlsVariants}
           hlsVariantIndex={hlsVariantIndex}
+          hlsAudioLanguage={hlsAudioLanguage}
+          onHlsAudioLanguageChange={setHlsAudioLanguage}
           hlsKeepTs={hlsKeepTs}
           selectedTorrentFileIndices={selectedTorrentFileIndices}
           taskSpeedLimit={taskSpeedLimit}
@@ -2233,16 +2332,14 @@ function App() {
       ) : null}
 
       {propertyTask ? (
-        <PropertyDialog
-          onClose={() => setPropertyTask(null)}
-          task={propertyTask}
-        />
+        <PropertyDialog onClose={() => setPropertyTask(null)} task={propertyTask} onStorage={()=>{setStorageTaskId(propertyTask.id);setPropertyTask(null);}}/>
       ) : null}
     </>
   );
 }
 
 function DownloadList({
+  selecting, selectedIds, onSelect,
   activeTaskId,
   action,
   filter,
@@ -2254,6 +2351,9 @@ function DownloadList({
   tasks,
   totalTasks,
 }: {
+  selecting: boolean;
+  selectedIds: Set<string>;
+  onSelect: (id:string)=>void;
   activeTaskId: string | null;
   action: TaskAction;
   filter: QueueFilter;
@@ -2289,6 +2389,9 @@ function DownloadList({
         }
         renderItem={(task) => (
             <TaskRow
+              selecting={selecting}
+              selected={selectedIds.has(task.id)}
+              onSelect={onSelect}
               action={activeTaskId === task.id ? action : "idle"}
               key={task.id}
               menuOpen={menuTaskId === task.id}
@@ -2326,6 +2429,7 @@ function emptyTaskSubtitle(
 }
 
 function TaskRow({
+  selecting, selected, onSelect,
   action,
   menuOpen,
   onDetails,
@@ -2333,6 +2437,9 @@ function TaskRow({
   onToggle,
   task,
 }: {
+  selecting: boolean;
+  selected: boolean;
+  onSelect: (id:string)=>void;
   action: TaskAction;
   menuOpen: boolean;
   onDetails: (task: DownloadTask) => void;
@@ -2357,7 +2464,7 @@ function TaskRow({
   }
 
   function startLongPress(event: React.PointerEvent<HTMLElement>) {
-    if (event.button !== 0 || (event.target as HTMLElement).closest("button")) return;
+    if (selecting || event.button !== 0 || (event.target as HTMLElement).closest("button, input")) return;
     longPressTriggeredRef.current = false;
     cancelLongPress();
     // 作者: long
@@ -2369,7 +2476,8 @@ function TaskRow({
   }
 
   function handleRowClick(event: React.MouseEvent<HTMLElement>) {
-    if ((event.target as HTMLElement).closest("button")) return;
+    if ((event.target as HTMLElement).closest("button, input")) return;
+    if (selecting) { onSelect(task.id); return; }
     if (longPressTriggeredRef.current) {
       longPressTriggeredRef.current = false;
       return;
@@ -2403,6 +2511,7 @@ function TaskRow({
         if (event.target !== event.currentTarget) return;
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
+          if (selecting) { onSelect(task.id); return; }
           if ((task.protocol === "torrent" || task.protocol === "magnet") && (task.torrent_files?.length ?? 0) > 0) {
             onDetails(task);
           } else {
@@ -2418,11 +2527,13 @@ function TaskRow({
       tabIndex={0}
     >
       <div className="taskFile">
+        {selecting && <input type="checkbox" checked={selected} aria-label={`选择 ${taskTitle(task)}`} onChange={() => onSelect(task.id)}/>}
         <div className="fileMark">
           <Icon name={stateIcons[task.state]} />
         </div>
         <div className="taskName">
           <strong>{taskTitle(task)}</strong>
+          {task.queue_priority !== undefined && task.queue_priority !== 0 && <small>{task.queue_priority > 0 ? "高优先级" : "低优先级"}</small>}
           <span>
             {protocolLabel(task.protocol)} · {displayTaskSource(task)}
           </span>
@@ -2908,6 +3019,7 @@ function TorrentSelectionDialog({
 }
 
 function NewTaskDialog({
+  hlsAudioLanguage,onHlsAudioLanguageChange,
   error,
   busy,
   expectedSha256,
@@ -2941,6 +3053,8 @@ function NewTaskDialog({
   support,
   torrentFileIndices,
 }: {
+  hlsAudioLanguage:string;
+  onHlsAudioLanguageChange:(value:string)=>void;
   error: string;
   busy: boolean;
   expectedSha256: string;
@@ -3104,6 +3218,7 @@ function NewTaskDialog({
             </select>
           </label>
         ) : null}
+        {protocol === "m3u8" && <label className="fieldBlock"><span>音轨语言</span><select value={hlsAudioLanguage} onChange={(event)=>onHlsAudioLanguageChange(event.target.value)}><option value="">默认音轨</option>{[...new Set(hlsVariants.flatMap((variant)=>variant.audio_languages??[]))].map((language)=><option key={language} value={language}>{language}</option>)}</select></label>}
         {protocol === "m3u8" ? (
           <label className="fieldBlock inline">
             <input
@@ -3273,9 +3388,11 @@ function TaskMenu({
 function PropertyDialog({
   onClose,
   task,
+  onStorage,
 }: {
   onClose: () => void;
   task: DownloadTask;
+  onStorage: () => void;
 }) {
   return (
     <div className="modalBackdrop" onMouseDown={onClose}>
@@ -3288,6 +3405,7 @@ function PropertyDialog({
         </header>
         <dl>
           <dt>文件名</dt>
+          <dd><button className="actionButton" onClick={onStorage}>文件与缓存</button></dd>
           <dd>{taskTitle(task)}</dd>
           <dt>下载链接</dt>
           <dd>{displayTaskSource(task)}</dd>
@@ -3767,7 +3885,7 @@ function SettingsPage({
               <SettingRow
                 dataSetting="speedLimitMbps"
                 title="最大下载网速"
-                subtitle="单位 MiB/s，留空表示不限速；作用于未单独限速的任务。"
+                subtitle="所有任务合计上限，单位 MiB/s；留空不限速。单任务上限同时生效。"
               >
                 <input
                   data-setting-input="speedLimitMbps"

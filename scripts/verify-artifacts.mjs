@@ -2,6 +2,7 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { verifyWindowsSubsystem } from './windows-pe.mjs'
+import { ffiExports, verifyAndroidFfi } from './ffi-exports.mjs'
 
 const root = resolve(import.meta.dirname, '..')
 const profile = process.argv[2] ?? 'local'
@@ -205,26 +206,7 @@ function verifyIosFfiSymbols(relativeAppPath) {
       execFileSync('xcrun', ['nm', '-gjU', resolve(appPath, name)], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 })
         .split('\n').map((line) => line.trim().split(/\s+/).at(-1)),
     ))
-    const exports = [
-      'ffi_abi',
-      'version',
-      'detect',
-      'support',
-      'torrent_details_async',
-      'queue_list',
-      'queue_add',
-      'queue_run',
-      'queue_run_async',
-      'queue_run_with_options_async',
-      'queue_run_queued_async',
-      'queue_run_status',
-      'queue_run_forget',
-      'queue_pause',
-      'queue_resume',
-      'queue_remove',
-      'queue_reset',
-      'string_free',
-    ]
+    const exports = ffiExports
     const missing = exports.filter((name) => !symbols.has(`_fluxdown_${name}`))
     if (missing.length) {
       fail(`${relativeAppPath} is missing FFI exports: ${missing.join(', ')}`)
@@ -258,6 +240,8 @@ function verifyAndroidArchiveAbi(relativePath) {
       return
     }
     console.log(`ok abi   ${relativePath} (arm64-v8a only)`)
+    verifyAndroidFfi(archivePath, entries)
+    console.log(`ok ffi   ${relativePath} (${ffiExports.length} packaged exports)`)
   } catch (error) {
     fail(`cannot inspect Android ABI contents: ${relativePath}: ${error.message}`)
   }
