@@ -1030,24 +1030,46 @@ mod tests {
         fs::create_dir_all(&root).expect("create temporary queue directory");
         let store = CString::new(root.join("queue.json").to_string_lossy().as_bytes())
             .expect("queue path contains no NUL");
+        // 作者: long。路径交给 JSON 编码器转义，避免 Windows 反斜杠让请求在进入队列前就失败。
         let payload = CString::new(
-            format!(
-                r#"{{"taskId":"mobile-task-42","source":"https://example.com/bundle.m3u8","outputDir":"{}","fileName":"bundle.mp4","state":"paused","downloadedBytes":42,"totalBytes":100,"currentSpeedBytesPerSecond":7,"createdAtMs":1000,"updatedAtMs":2000,"startedAtMs":1500,"torrentName":"bundle","torrentFiles":[{{"index":0,"path":"bundle/a.mp4","name":"a.mp4","size":100,"isStreamable":true}}],"hlsVariantIndex":2,"hlsKeepTransportStream":true}}"#,
-                root.to_string_lossy()
-            ),
+            serde_json::json!({
+                "taskId": "mobile-task-42",
+                "source": "https://example.com/bundle.m3u8",
+                "outputDir": root.to_string_lossy(),
+                "fileName": "bundle.mp4",
+                "state": "paused",
+                "downloadedBytes": 42,
+                "totalBytes": 100,
+                "currentSpeedBytesPerSecond": 7,
+                "createdAtMs": 1000,
+                "updatedAtMs": 2000,
+                "startedAtMs": 1500,
+                "torrentName": "bundle",
+                "torrentFiles": [{
+                    "index": 0, "path": "bundle/a.mp4", "name": "a.mp4",
+                    "size": 100, "isStreamable": true
+                }],
+                "hlsVariantIndex": 2,
+                "hlsKeepTransportStream": true
+            })
+            .to_string(),
         )
         .expect("payload contains no NUL");
 
         // 作者: long
         // 导入后再次写入同一 ID 只能更新原任务，不能在 native 队列中生成重复任务。
         let first = fluxdown_queue_upsert(store.as_ptr(), payload.as_ptr());
+        let first_value: serde_json::Value =
+            serde_json::from_slice(unsafe { CStr::from_ptr(first) }.to_bytes())
+                .expect("valid first upsert JSON");
         fluxdown_string_free(first);
+        assert_eq!(first_value["ok"], true, "{first_value}");
         let second = fluxdown_queue_upsert(store.as_ptr(), payload.as_ptr());
         let response = unsafe { CStr::from_ptr(second) }
             .to_str()
             .expect("FFI response is UTF-8");
         let value: serde_json::Value = serde_json::from_str(response).expect("valid response JSON");
-        assert_eq!(value["ok"], true);
+        assert_eq!(value["ok"], true, "{value}");
         assert_eq!(value["data"]["state"], "paused");
         assert_eq!(value["data"]["downloaded_bytes"], 42);
         assert_eq!(value["data"]["created_at_ms"], 1000);
@@ -1164,10 +1186,15 @@ mod tests {
         let store = CString::new(root.join("queue.json").to_string_lossy().as_bytes())
             .expect("queue path contains no NUL");
         let payload = CString::new(
-            format!(
-                r#"{{"taskId":"ed2k-task","source":"ed2k://|file|example.iso|123|ABCDEF|/","outputDir":"{}","state":"handedOff","handoffBackend":"system-handoff","handedOffAtMs":1234}}"#,
-                root.to_string_lossy()
-            ),
+            serde_json::json!({
+                "taskId": "ed2k-task",
+                "source": "ed2k://|file|example.iso|123|ABCDEF|/",
+                "outputDir": root.to_string_lossy(),
+                "state": "handedOff",
+                "handoffBackend": "system-handoff",
+                "handedOffAtMs": 1234
+            })
+            .to_string(),
         )
         .expect("payload contains no NUL");
 
@@ -1176,7 +1203,7 @@ mod tests {
             .to_str()
             .expect("FFI response is UTF-8");
         let value: serde_json::Value = serde_json::from_str(response).expect("valid response JSON");
-        assert_eq!(value["ok"], true);
+        assert_eq!(value["ok"], true, "{value}");
         assert_eq!(value["data"]["state"], "handed-off");
         assert_eq!(value["data"]["handoff_backend"], "system-handoff");
         assert_eq!(value["data"]["handed_off_at_ms"], 1234);
@@ -1310,10 +1337,13 @@ mod tests {
         fs::create_dir_all(&root).expect("create temporary queue directory");
         let store = CString::new(root.join("queue.json").to_string_lossy().as_bytes())
             .expect("queue path contains no NUL");
-        let payload = CString::new(format!(
-            r#"{{"source":"https://example.com/file.bin","outputDir":"{}"}}"#,
-            root.to_string_lossy()
-        ))
+        let payload = CString::new(
+            serde_json::json!({
+                "source": "https://example.com/file.bin",
+                "outputDir": root.to_string_lossy()
+            })
+            .to_string(),
+        )
         .expect("payload contains no NUL");
         let added = fluxdown_queue_add(store.as_ptr(), payload.as_ptr());
         let added_value = unsafe { CStr::from_ptr(added) }
@@ -1321,6 +1351,7 @@ mod tests {
             .expect("add response is UTF-8");
         let added_json: serde_json::Value =
             serde_json::from_str(added_value).expect("valid add JSON");
+        assert_eq!(added_json["ok"], true, "{added_json}");
         let task_id = CString::new(added_json["data"]["id"].as_str().expect("task id")).unwrap();
         fluxdown_string_free(added);
 
@@ -1354,10 +1385,13 @@ mod tests {
         fs::create_dir_all(&root).expect("create temporary queue directory");
         let store = CString::new(root.join("queue.json").to_string_lossy().as_bytes())
             .expect("queue path contains no NUL");
-        let payload = CString::new(format!(
-            r#"{{"source":"https://example.com/file.bin","outputDir":"{}"}}"#,
-            root.to_string_lossy()
-        ))
+        let payload = CString::new(
+            serde_json::json!({
+                "source": "https://example.com/file.bin",
+                "outputDir": root.to_string_lossy()
+            })
+            .to_string(),
+        )
         .expect("payload contains no NUL");
         let added = fluxdown_queue_add(store.as_ptr(), payload.as_ptr());
         let added_value = unsafe { CStr::from_ptr(added) }
@@ -1365,6 +1399,7 @@ mod tests {
             .expect("add response is UTF-8");
         let added_json: serde_json::Value =
             serde_json::from_str(added_value).expect("valid add JSON");
+        assert_eq!(added_json["ok"], true, "{added_json}");
         let task_id = CString::new(added_json["data"]["id"].as_str().expect("task id")).unwrap();
         fluxdown_string_free(added);
 
