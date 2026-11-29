@@ -1,0 +1,137 @@
+{
+  "version": "1.0.32",
+  "sourceCommit": "86efb8a0813bd93c1dedcd8f2d1245419a61701d",
+  "workflowRun": 46241873907,
+  "workflowAttempt": 1,
+  "conclusion": "success",
+  "releaseUrl": "https://github.com/lonnnnnng/fluxdown/releases/tag/v1.0.32",
+  "publishedAt": "2026-11-29T08:43:06Z",
+  "isDraft": false,
+  "isPrerelease": false,
+  "checksumsTableAbsent": true,
+  "ciApkAndDmgMatch": true,
+  "jobs": [
+    {
+      "name": "Check manual build intent",
+      "conclusion": "success"
+    },
+    {
+      "name": "iOS app",
+      "conclusion": "success"
+    },
+    {
+      "name": "Desktop GUI (ubuntu-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Android app",
+      "conclusion": "success"
+    },
+    {
+      "name": "Desktop GUI (windows-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Desktop GUI (macos-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Rust core and CLI (ubuntu-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Rust core and CLI (macos-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Rust core and CLI (windows-latest)",
+      "conclusion": "success"
+    },
+    {
+      "name": "Publish Android mobile release",
+      "conclusion": "skipped"
+    },
+    {
+      "name": "Publish GitHub release",
+      "conclusion": "success"
+    }
+  ],
+  "assets": [
+    {
+      "name": "FluxDown-1.0.32-android-release.apk",
+      "bytes": 52097783,
+      "sha256": "94f9d91c28547bfaba7aa22fe79fb5e6e0602d22d72ee1470b68e272d0d9a5cb"
+    },
+    {
+      "name": "FluxDown-1.0.32-LICENSE.txt",
+      "bytes": 1061,
+      "sha256": "19049784bd223b827c0aa28e40fcefb0048e8ec3978a7d2af12decd7bff6eec1"
+    },
+    {
+      "name": "FluxDown-1.0.32-linux-amd64.deb",
+      "bytes": 9900122,
+      "sha256": "a710531ca0c6d2b46807bae72b1a025a8df3df776e6b6174a1b7d5cbf7c5b07c"
+    },
+    {
+      "name": "fluxdown-1.0.32-linux-amd64.tar.gz",
+      "bytes": 6834505,
+      "sha256": "72a8901e67ebd2cb819ec6e4f2519fa509d0aba3e905fe73873b3f8f3a0bc0fa"
+    },
+    {
+      "name": "FluxDown-1.0.32-linux-x86_64.rpm",
+      "bytes": 6580085,
+      "sha256": "3c78433cbecd5580abb3d5fc8fc2364b2ba4985e66696186592519e76e90f8cd"
+    },
+    {
+      "name": "FluxDown-1.0.32-macos-aarch64.dmg",
+      "bytes": 7157384,
+      "sha256": "4422de8ffaf44c4393349d1f85be6ac2bfd2091a2d733b2d1bbac9e8d9e6a356"
+    },
+    {
+      "name": "fluxdown-1.0.32-macos-aarch64.tar.gz",
+      "bytes": 4834575,
+      "sha256": "44fd1ea3a9eb6a8d0181d176e6a881f6fadf1fd3881c550b66eb3c44d499252f"
+    },
+    {
+      "name": "FluxDown-1.0.32-THIRD-PARTY-LICENSES.md",
+      "bytes": 6667,
+      "sha256": "97f49156afa9367576b9c3dbe4c3c8c9df3002000f1063a5413063cc78f33d59"
+    },
+    {
+      "name": "FluxDown-1.0.32-windows-x86_64-setup.exe",
+      "bytes": 5992080,
+      "sha256": "fdcf34527be5112ae29bcd5f2558ceb6a9c5bb5525dbce6e6eba945f1b8ad152"
+    },
+    {
+      "name": "fluxdown-1.0.32-windows-x86_64.zip",
+      "bytes": 5486881,
+      "sha256": "504231c5b22eeec3cd8c832f6b4ef67923a50b971d8eb84bdf78149585d90cfb"
+    }
+  ],
+  "cliSmoke": [
+    {
+      "platform": "darwin",
+      "version": "1.0.32",
+      "status": "passed",
+      "bytes": 262144,
+      "sha256": "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+      "rangeRequests": 8
+    },
+    {
+      "platform": "linux",
+      "version": "1.0.32",
+      "status": "passed",
+      "bytes": 262144,
+      "sha256": "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+      "rangeRequests": 8
+    },
+    {
+      "platform": "win32",
+      "version": "1.0.32",
+      "status": "passed",
+      "bytes": 262144,
+      "sha256": "31a1f9dea0169551092d05e8bf4a446228c8c3eb4c9b713c66adcb7fd53c89be",
+      "rangeRequests": 8
+    }
+  ]
+}

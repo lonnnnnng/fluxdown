@@ -1,5 +1,12 @@
 # 下载验证状态
 
+## 2026-11-29 / 1.0.32 产品优化与发布
+
+- 发布前红米独立包完成并发 HTTP 总限速、文件一致性、备份/删除记录/清理、HLS 双轨合并、基本 UI 和冷/热文本分享；Mac CLI 本地 Torrent/Magnet 选择下载与文件摘要通过。详见 [实施与验收清单](product-improvements-20261129.md)。
+- 正式源码 `86efb8a`、构建 `46241873907` 的 10 个必要作业全部通过；三平台 Release CLI 的下载、队列暂停/恢复与大小/摘要检查通过。
+- 10 个公开附件回下载一致；Android 正式签名、arm64、16 KB 对齐和 27 个 FFI 导出通过；macOS DMG 镜像、ad-hoc 签名和安装入口通过。iOS simulator/unsigned app 构建通过。
+- 本次没有覆盖安装手机正式包，也没有新增 Windows/Linux GUI、iPhone 或长期后台验收；具体边界见 [发布回验报告](runtime-release-1.0.32.md)。
+
 ## 2026-11-29 / 1.0.31 两端定向运行
 
 - 红米 Note 8 Pro 独立包：36 项设备回归通过、1 项非 Android 专属用例跳过，覆盖输出/媒体保护、真实暂停续传、SFTP 指纹、两套 Torrent/Magnet 文件选择与摘要、大媒体封装、设置及新建 UI。
