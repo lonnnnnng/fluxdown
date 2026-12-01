@@ -1,0 +1,373 @@
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> vendor/librqbit/src/torrent_state/live/mod.rs:617:9
+    |
+617 |         &self,
+    |         ^^^^^ the lifetime is elided here
+618 |         reason: &'static str,
+619 |     ) -> TimedExistence<RwLockReadGuard<TorrentStateLocked>> {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+    = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+    |
+619 |     ) -> TimedExistence<RwLockReadGuard<'_, TorrentStateLocked>> {
+    |                                         +++
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> vendor/librqbit/src/torrent_state/live/mod.rs:623:9
+    |
+623 |         &self,
+    |         ^^^^^ the lifetime is elided here
+624 |         reason: &'static str,
+625 |     ) -> TimedExistence<RwLockWriteGuard<TorrentStateLocked>> {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+625 |     ) -> TimedExistence<RwLockWriteGuard<'_, TorrentStateLocked>> {
+    |                                          +++
+
+warning: `librqbit` (lib) generated 2 warnings (run `cargo fix --lib -p librqbit` to apply 2 suggestions)
+   Compiling fluxdown-core v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/crates/fluxdown-core)
+   Compiling fluxdown-cli v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/crates/fluxdown-cli)
+   Compiling fluxdown-ffi v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/crates/fluxdown-ffi)
+   Compiling fluxdown-desktop v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/apps/desktop/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 8.42s
+     Running unittests src/main.rs (target/debug/deps/fluxdown-25283ac2992dfec2)
+
+running 4 tests
+test tests::cli_queue_limits_match_product_settings ... ok
+test tests::cli_default_download_options_use_sixteen_threads ... ok
+test tests::cli_sftp_known_hosts_path_is_carried_into_download_options ... ok
+test tests::cli_sftp_jump_url_is_runtime_only_and_carries_known_hosts ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/download_command.rs (target/debug/deps/download_command-0011efacc4781a7b)
+
+running 38 tests
+test detect_and_support_commands_cover_webdav ... ok
+test download_command_rejects_invalid_sha256_before_restart_cleanup ... ok
+test add_command_stores_suggested_file_name_when_name_is_omitted ... ok
+test detect_command_outputs_stable_protocol_names ... ok
+test download_command_fetches_http_file ... ok
+test download_command_fails_when_sha256_mismatches ... ok
+test download_command_fetches_webdav_file_through_http_transport ... ok
+test download_command_sanitizes_requested_output_name ... ok
+test download_command_restart_replaces_existing_http_file ... ok
+test queue_add_rejects_invalid_sha256_without_writing_queue ... ok
+test download_command_uses_host_name_for_root_url_when_name_is_omitted ... ok
+test queue_add_persists_only_credential_reference_in_display_output ... ok
+test queue_add_persists_torrent_file_indices ... ok
+test download_command_treats_416_as_already_complete ... ok
+test download_command_uses_threads_for_http_ranges ... ok
+test failed_start_keeps_json_and_returns_failure_exit_code ... ok
+test queue_commands_redact_magnet_tracker_credentials_from_json_output ... ok
+test download_command_applies_hls_variant_and_keep_ts_options ... ok
+test queue_commands_redact_url_credentials_from_json_output ... ok
+test queue_commands_use_macos_native_default_store_path ... ok
+test download_command_fetches_hls_playlist ... ok
+test queue_commands_migrate_legacy_macos_store_on_next_write ... ok
+test queue_pause_recovers_stale_running_task_before_transition ... ok
+test queue_remove_recovers_stale_running_task_before_removal ... ok
+test concurrent_cli_adds_preserve_every_task ... ok
+test queue_resume_recovers_stale_running_task_before_transition ... ok
+test queue_commands_add_and_run_webdav_task ... ok
+test queue_commands_add_list_and_run_http_task ... ok
+test queue_run_marks_task_failed_when_sha256_mismatches ... ok
+test queue_run_retries_failed_http_task ... ok
+test queue_start_restart_replaces_existing_http_output ... ok
+test queue_commands_add_and_run_hls_task ... ok
+test queue_run_retries_three_times_by_default ... ok
+test queue_run_defaults_to_five_concurrent_tasks ... ok
+test queue_run_can_remove_running_task_from_separate_cli_process ... ok
+test queue_start_runs_hls_task ... ok
+test queue_run_can_pause_and_resume_running_task_from_separate_cli_process ... ok
+test queue_writes_wait_for_cross_process_lock ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.92s
+
+     Running unittests src/lib.rs (target/debug/deps/fluxdown_core-7462916d7162673d)
+
+running 186 tests
+test default_tests::shared_download_defaults_match_product_settings ... ok
+test credential_store::tests::credential_reference_validation_rejects_empty_values ... ok
+test credential_store::tests::credential_reference_normalization_does_not_store_secrets ... ok
+test downloader::hls_integrity::tests::map_key_is_independent_from_later_media_key ... ok
+test downloader::regression_tests::empty_existing_store_is_corruption_not_an_empty_queue ... ok
+test downloader::product_regression_tests::cleanup_rejects_symlink_targets_without_changing_external_file ... ok
+test bandwidth::tests::abort_and_dynamic_limit_do_not_leave_reservations ... ok
+test downloader::regression_tests::aborting_torrent_future_releases_runtime_handle ... ok
+test bandwidth::tests::parallel_transfers_share_limit_and_configuration_survives_lookup ... ok
+test downloader::regression_tests::hls_cache_head_transport_failure_falls_back_to_get ... ok
+test downloader::product_regression_tests::cleanup_requires_unchanged_preview_and_keeps_unmanaged_files ... ok
+test downloader::regression_tests::hls_credentials_are_not_forwarded_to_other_origins ... ok
+test downloader::regression_tests::hls_ranges_reject_wrong_offsets_and_stream_200_fallback ... ok
+test downloader::regression_tests::failed_attempt_preserves_persisted_progress ... ok
+test downloader::regression_tests::ftp_banner_and_sftp_handshake_can_be_paused ... ok
+test downloader::regression_tests::hls_variant_preview_rejects_oversized_metadata ... ok
+test downloader::regression_tests::implicit_ftps_protection_commands_precede_data_transfer ... ok
+test downloader::regression_tests::equal_length_416_requires_current_validator_and_local_integrity ... ok
+test downloader::regression_tests::hls_aes_map_uses_explicit_iv_and_decrypts_before_publication ... ok
+test downloader::regression_tests::last_modified_checkpoint_does_not_splice_replaced_content ... ok
+test downloader::regression_tests::multiple_hls_initialization_sections_fail_without_publishing_output ... ok
+test downloader::regression_tests::hls_same_origin_subresources_keep_authentication ... ok
+test downloader::regression_tests::output_parent_symlink_cannot_create_files_outside_root ... ok
+test downloader::regression_tests::protocol_checkpoint_rejects_remote_changes_and_tampered_prefixes ... ok
+test downloader::regression_tests::distinct_tasks_cannot_overwrite_the_same_output_even_after_completion ... ok
+test downloader::regression_tests::queue_symlink_is_rejected_without_replacing_the_alias ... ok
+test downloader::regression_tests::hls_cached_bytes_are_refetched_after_remote_entity_change ... ok
+test downloader::regression_tests::redirected_resume_restarts_when_different_resources_share_an_etag ... ok
+test downloader::regression_tests::native_allowlist_preserves_ineligible_sftp_tasks ... ok
+test downloader::regression_tests::encrypted_hls_reuses_only_current_key_and_shares_key_requests ... ok
+test downloader::product_regression_tests::external_audio_without_suffix_selects_audio_and_publishes_native_bundle ... ok
+test downloader::regression_tests::redirected_master_and_media_resolve_resources_at_final_urls ... ok
+test downloader::regression_tests::recursive_external_audio_playlist_is_rejected_before_silent_output ... ok
+test downloader::regression_tests::pause_interrupts_http_headers_body_and_parallel_ranges ... ok
+test downloader::regression_tests::smb_trailing_slash_locks_actual_output ... ok
+test downloader::regression_tests::resume_discards_uncheckpointed_tail_after_process_interruption ... ok
+test downloader::tests::accepts_magnet_sources_for_builtin_torrent_engine ... ok
+test downloader::regression_tests::torrent_output_claim_rejects_owned_hardlink_before_engine_writes ... ok
+test downloader::tests::credential_reference_rejects_unsupported_protocol_before_keyring_lookup ... ok
+test downloader::tests::decrypts_hls_aes128_segments ... ok
+test downloader::tests::credential_reference_rejects_url_credentials_before_keyring_lookup ... ok
+test downloader::tests::derives_hls_iv_from_media_sequence ... ok
+test downloader::tests::detects_bad_certificate_opt_in_case_insensitively ... ok
+test downloader::tests::download_errors_expose_actionable_retry_policy ... ok
+test downloader::regression_tests::smb_stalled_handshake_can_be_cancelled ... ok
+test downloader::regression_tests::unowned_outputs_and_symlinks_are_never_overwritten ... ok
+test downloader::tests::does_not_retry_hls_segment_not_found ... ok
+test downloader::regression_tests::redownload_waits_for_capacity_then_clears_old_content ... ok
+test downloader::tests::downloads_hls_byte_range_segments ... ok
+test downloader::tests::downloads_aes128_hls_playlist ... ok
+test downloader::tests::extracts_url_credentials_for_basic_auth ... ok
+test downloader::tests::downloads_hls_fmp4_without_ffmpeg ... ok
+test downloader::tests::ftp_data_errors_stay_transparent_for_plain_ftp ... ok
+test downloader::tests::ftps_data_tls_error_carries_guidance ... ok
+test downloader::tests::hls_cache_manifest_rejects_playlist_source_changes ... ok
+test downloader::tests::hls_cache_validation_rejects_corrupted_segment_bytes ... ok
+test downloader::tests::downloads_http_ranges_when_threads_requested ... ok
+test downloader::tests::failed_http_range_download_does_not_poison_retry ... ok
+test downloader::tests::downloads_hls_master_playlist_through_first_variant ... ok
+test downloader::tests::downloads_hls_master_playlist_variant_by_index ... ok
+test downloader::regression_tests::resumed_prefix_is_not_reported_as_fresh_download_speed ... ok
+test downloader::tests::invalid_credential_reference_is_non_retryable_and_redacted ... ok
+test downloader::tests::maps_webdav_urls_to_http_urls ... ok
+test downloader::regression_tests::resume_accepts_only_matching_entity_range_and_local_digest ... ok
+test downloader::tests::parses_explicit_hls_iv ... ok
+test downloader::tests::parses_ftp_download_specs ... ok
+test downloader::tests::parses_ftps_download_specs ... ok
+test downloader::tests::parses_local_ftps_bad_certificate_opt_in ... ok
+test downloader::tests::missing_sftp_known_hosts_is_a_non_retryable_host_key_error ... ok
+test downloader::tests::parses_sftp_download_spec_without_password_for_ssh_agent ... ok
+test downloader::tests::parses_sftp_download_specs ... ok
+test downloader::tests::parses_smb_download_specs ... ok
+test downloader::tests::parses_smb_requested_file_name_and_ipv6_address ... ok
+test downloader::tests::protocol_specs_keep_local_file_names_inside_output_dir ... ok
+test downloader::tests::plaintext_hls_keeps_download_buffer ... ok
+test downloader::tests::rejects_empty_hls_media_playlist ... ok
+test downloader::tests::rejects_smb_urls_without_share_and_path ... ok
+test downloader::tests::reads_http_torrent_into_bytes_before_session_add ... ok
+test downloader::tests::http_resume_416_discards_stale_partial_and_restarts ... ok
+test downloader::tests::runtime_mobile_credential_is_injected_without_serializing_secret_options ... ok
+test downloader::tests::http_resume_without_checkpoint_restarts_same_length_old_file ... ok
+test downloader::tests::sanitizes_inferred_and_requested_file_names ... ok
+test downloader::tests::sftp_host_key_mismatch_is_not_automatically_retried ... ok
+test downloader::tests::sftp_known_hosts_option_keeps_non_empty_path_and_drops_empty_path ... ok
+test downloader::tests::http_range_416_falls_back_to_single_connection_download ... ok
+test downloader::tests::hls_segment_cache_revalidates_entity_before_reusing_bytes ... ok
+test downloader::tests::torrent_initializing_progress_never_counts_piece_checking_as_downloaded ... ok
+test downloader::tests::torrent_output_details_fall_back_to_metadata_name_without_common_root ... ok
+test downloader::tests::torrent_output_details_keeps_selected_multi_file_under_metadata_folder ... ok
+test downloader::tests::torrent_output_details_use_common_top_level_folder ... ok
+test downloader::tests::torrent_output_details_use_existing_metadata_folder_without_common_root ... ok
+test downloader::tests::torrent_output_details_use_single_file_name ... ok
+test downloader::tests::torrent_progress_only_counts_confirmed_files ... ok
+test downloader::tests::torrent_progress_preserves_whole_resource_without_selection ... ok
+test downloader::tests::torrent_session_options_enable_peer_listener ... ok
+test downloader::tests::uses_anonymous_ftp_defaults_and_requested_name ... ok
+test downloader::tests::speed_limiter_wait_can_be_cancelled ... ok
+test protocol::tests::deserializes_removed_protocols_as_unknown ... ok
+test protocol::tests::detects_mainstream_protocols ... ok
+test protocol::tests::protocol_names_match_serialized_queue_values ... ok
+test protocol::tests::reports_backend_capability ... ok
+test downloader::torrent_input::tests::local_torrent_limit_and_file_url_are_consistent ... ok
+test runner::tests::active_execution_lock_rejects_another_start ... ok
+test downloader::tests::hls_pause_cancels_waiting_playlist_and_key_requests ... ok
+test queue_delta::tests::store_delta_preserves_same_revision_edits_deletion_and_reset ... ok
+test runner::tests::does_not_retry_http_authentication_failure ... ok
+test runner::tests::output_file_candidates_sanitize_legacy_task_file_name ... ok
+test runner::tests::marks_unsupported_task_failed ... ok
+test downloader::product_regression_tests::torrent_low_limit_accepts_one_protocol_block_and_throttles_the_next ... ok
+test downloader::tests::speed_limiter_paces_initial_chunk ... ok
+test downloader::tests::retries_hls_segment_connection_reset ... ok
+test runner::tests::run_empty_queue ... ok
+test runner::tests::restart_existing_removes_old_output_before_download ... ok
+test runner::tests::retries_temporary_http_server_failure ... ok
+test downloader::tests::streams_large_hls_playlist_in_order_and_cleans_cache ... ok
+test runner::tests::competing_runners_download_a_task_only_once ... ok
+test runner::tests::run_queue_respects_already_running_tasks ... ok
+test runner::tests::runner_hls_options_override_saved_task_only_when_provided ... ok
+test runner::tests::run_queue_recovers_stale_running_tasks_before_scheduling ... ok
+test runner::tests::start_finished_task_without_restart_is_noop ... ok
+test runner::tests::start_handed_off_task_without_restart_is_noop ... ok
+test runner::tests::retry_waits_for_capacity_and_stops_when_user_pauses ... ok
+test runner::tests::start_running_task_without_restart_is_noop ... ok
+test runner::tests::start_stale_running_task_recovers_before_running ... ok
+test store::batch::tests::measure_progress_batch_and_delta_payload ... ignored, explicit local queue I/O measurement
+test downloader::tests::runs_ed2k_cli_backend_when_available ... ok
+test store::batch::tests::bulk_delete_is_idempotent_and_keeps_tombstones ... ok
+test store::maintenance::tests::malformed_backup_does_not_partially_import ... ok
+test downloader::regression_tests::torrent_metadata_reserves_the_actual_multifile_output_directory ... ok
+test store::batch::tests::batch_priority_order_and_state_actions_preserve_finished_tasks ... ok
+test store::tests::atomically_replaces_existing_store_file ... ok
+test runner::tests::rapid_pause_and_resume_keeps_task_queued_until_old_transfer_exits ... ok
+test store::maintenance::tests::restored_queue_skips_deleted_ids_and_resets_relocated_media ... ok
+test store::tests::active_execution_lock_prevents_stale_recovery_until_released ... ok
+test store::tests::empty_xdg_data_home_falls_back_to_macos_native_path ... ok
+test store::batch::tests::progress_batch_preserves_pause_deletion_and_cancelled_attempt ... ok
+test store::tests::cached_reads_observe_same_size_same_mtime_edits_and_atomic_replacement ... ok
+test store::tests::ignores_stale_upsert_for_an_existing_newer_task ... ok
+test store::tests::cached_mutations_preserve_updates_from_another_instance ... ok
+test store::tests::macos_default_store_path_uses_application_support ... ok
+test store::tests::keeps_recent_running_tasks_active ... ok
+test store::maintenance::tests::export_rejects_queue_that_cannot_be_imported ... ok
+test runner::tests::run_task_persists_progress_and_respects_pause ... ok
+test store::tests::newer_upsert_clears_tombstone_for_an_explicit_recreated_task ... ok
+test store::tests::macos_default_store_reads_legacy_unix_queue_when_native_queue_is_missing ... ok
+test runner::tests::run_queue_starts_task_added_while_another_task_is_running ... ok
+test store::tests::reads_unversioned_legacy_queue_as_current_schema ... ok
+test store::tests::hot_cache_never_masks_corruption_deletion_or_future_schema ... ok
+test store::tests::rejects_a_future_queue_schema_without_overwriting_it ... ok
+test runner::tests::run_queue_limits_simultaneous_downloads ... ok
+test store::tests::xdg_data_home_keeps_explicit_queue_override ... ok
+test task::tests::deserializes_legacy_task_without_new_option_fields ... ok
+test task::tests::deserializes_legacy_task_without_runtime_metrics ... ok
+test task::tests::normalizes_credential_reference_without_persisting_secrets ... ok
+test task::tests::normalizes_expected_sha256_when_creating_task ... ok
+test task::tests::normalizes_speed_limit_mbps_values ... ok
+test task::tests::normalizes_torrent_file_indices_when_creating_task ... ok
+test task::tests::only_current_queue_wait_ages_priority ... ok
+test task::tests::persists_torrent_metadata_and_keeps_legacy_defaults ... ok
+test task::tests::preserves_explicit_task_id_for_cross_runtime_queue_mapping ... ok
+test task::tests::queued_tasks_store_suggested_file_name_when_name_is_omitted ... ok
+test task::tests::records_handoff_without_marking_external_download_finished ... ok
+test task::tests::records_real_start_and_finish_timestamps ... ok
+test task::tests::redacts_credentials_from_magnet_tracker_urls_in_text ... ok
+test task::tests::redacts_credentials_from_task_display_copy ... ok
+test task::tests::requeue_and_rerun_clear_interruption_error ... ok
+test task::tests::retry_keeps_first_start_time_until_explicit_restart ... ok
+test task::tests::sanitizes_legacy_task_file_name_when_building_request ... ok
+test task::tests::sanitizes_requested_file_name_when_creating_task ... ok
+test task::tests::suggests_file_names_from_download_links ... ok
+test task::tests::unsafe_file_names_fall_back_to_single_file_name ... ok
+test task::tests::validates_sha256_text_before_queueing_tasks ... ok
+test torrent_details::tests::magnet_details_carry_infohash_hint ... ok
+test torrent_details::tests::magnet_metadata_options_keep_preview_without_download_and_refresh_tracker ... ok
+test torrent_details::tests::parses_static_torrent_files_and_trackers ... ok
+test torrent_details::tests::parses_utf8_name_and_path_keys ... ok
+test store::tests::paused_completion_updates_bytes_only_for_the_same_pause ... ok
+test store::tests::persists_tasks ... ok
+test torrent_lifecycle::tests::dropping_guard_releases_listener ... ok
+test store::tests::recovers_recent_running_tasks_when_process_restart_is_known ... ok
+test store::tests::recovers_stale_running_tasks_as_paused ... ok
+test store::tests::removes_task_with_tombstone_and_rejects_stale_upsert ... ok
+test store::tests::lightweight_reads_observe_external_pause_removal_and_corruption ... ok
+test store::tests::simultaneous_claims_share_capacity_and_preserve_user_pause ... ok
+test store::tests::batch_rejects_duplicate_ids_and_stale_terminal_snapshots ... ok
+test downloader::regression_tests::transient_store_corruption_cancels_running_transfer_and_settles_after_restore ... ok
+
+test result: ok. 185 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 6.97s
+
+     Running unittests src/main.rs (target/debug/deps/fluxdown_desktop-ad178e4e8c5a61df)
+
+running 55 tests
+test tests::compare_versions_handles_semver_segments ... ok
+test queue_snapshot::tests::deletion_reorder_restore_and_stale_cursor_are_reconciled ... ok
+test queue_snapshot::tests::unchanged_snapshot_is_small_and_single_change_preserves_order ... ok
+test tests::desktop_commands_can_pause_and_resume_running_task_during_queue_run ... ok
+test tests::desktop_commands_download_hls_task_through_queue ... ok
+test tests::desktop_manual_downloads_ftps_task_through_queue ... ignored, requires a live local FTPS fixture; run scripts/verify-macos-desktop-ftps.sh
+test tests::desktop_manual_downloads_selected_magnet_file_through_queue ... ignored, requires a live local tracker and seeder; use scripts/verify-macos-desktop-p2p.sh
+test tests::desktop_manual_downloads_selected_torrent_file_through_queue ... ignored, requires a live local tracker and seeder; use scripts/verify-macos-desktop-p2p.sh
+test tests::desktop_manual_downloads_sftp_task_through_queue ... ignored, requires a live local SFTP fixture; run scripts/verify-macos-desktop-sftp.sh
+test tests::desktop_manual_downloads_single_file_torrent_through_queue ... ignored, requires a live local tracker and seeder; use scripts/verify-macos-desktop-p2p.sh
+test tests::desktop_manual_downloads_smb_task_through_queue ... ignored, requires a live local Samba fixture; run scripts/verify-macos-desktop-smb.sh
+test tests::desktop_manual_pauses_resumes_and_cancels_torrent_tasks ... ignored, requires a live local tracker and seeder; use scripts/verify-macos-desktop-p2p.sh
+test tests::desktop_manual_starts_single_file_magnet_task ... ignored, requires a live local tracker and seeder; use scripts/verify-macos-desktop-p2p.sh
+test tests::desktop_output_dir_resolution_keeps_settings_predictable ... ok
+test tests::desktop_commands_download_http_task_through_queue ... ok
+test tests::desktop_pause_resume_transitions_match_cli_boundaries ... ok
+test tests::desktop_commands_can_remove_running_task_during_queue_run ... ok
+test tests::desktop_commands_download_ftp_task_through_queue ... ok
+test tests::desktop_commands_download_webdav_task_through_queue ... ok
+test tests::desktop_delta_preserves_recovery_migration_and_deletions ... ok
+test tests::desktop_runner_options_carries_sftp_jump_only_for_runtime ... ok
+test tests::desktop_runner_options_clamp_settings_to_product_limits ... ok
+test tests::desktop_runner_options_normalizes_known_hosts_path_without_persisting_it ... ok
+test tests::desktop_runner_options_rejects_jump_known_hosts_without_jump_address ... ok
+test tests::desktop_commands_download_hls_byte_range_task_through_queue ... ok
+test tests::desktop_enqueue_persists_torrent_file_indices ... ok
+test tests::desktop_enqueue_rejects_invalid_sha256_without_writing_queue ... ok
+test tests::desktop_list_downloads_recovers_stale_running_tasks ... ok
+test tests::desktop_pause_download_recovers_stale_running_task_before_transition ... ok
+test tests::desktop_startup_recovers_recent_running_task_immediately ... ok
+test tests::direct_start_allows_task_when_capacity_is_available ... ok
+test tests::direct_start_defers_queued_task_when_capacity_is_full ... ok
+test tests::direct_start_requeues_paused_task_when_capacity_is_full ... ok
+test tests::hls_open_uses_completed_ts_instead_of_unrelated_mp4 ... ok
+test tests::installer_integrity_requires_both_size_and_digest ... ok
+test tests::matches_platform_asset_selects_platform_installer ... ok
+test tests::resolves_hls_output_to_existing_mp4 ... ok
+test tests::resolves_legacy_unsafe_file_name_inside_output_dir ... ok
+test tests::resolves_regular_task_output_path ... ok
+test tests::resolves_torrent_output_to_folder_when_file_is_unknown ... ok
+test tests::torrent_completed_path_never_searches_other_task_files ... ok
+test tests::torrent_file_open_requires_complete_selected_safe_output ... ok
+test tests::trusted_download_urls_whitelist_github_and_loopback ... ok
+test tests::updater_stages_in_unique_private_directory ... ok
+test update_control::tests::cancel_before_handoff_prevents_launch ... ok
+test update_control::tests::installer_handoff_cannot_be_reported_as_cancelled ... ok
+test tests::desktop_queue_marks_sha256_mismatch_as_failed ... ok
+test tests::desktop_queue_retries_failed_http_task ... ok
+test tests::desktop_remove_download_recovers_stale_running_task_before_removal ... ok
+test tests::desktop_resume_download_recovers_stale_running_task_before_transition ... ok
+test tests::desktop_start_download_restart_replaces_finished_output ... ok
+test tests::desktop_start_download_runs_single_ftp_task ... ok
+test tests::desktop_start_download_runs_single_hls_task ... ok
+test tests::desktop_start_download_runs_single_http_task ... ok
+test tests::desktop_start_download_runs_single_webdav_task ... ok
+
+test result: ok. 47 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 8.99s
+
+     Running unittests src/lib.rs (target/debug/deps/fluxdown_ffi-f81e396a74acba60)
+
+running 18 tests
+test tests::invalid_file_selection_is_rejected_instead_of_becoming_select_all ... ok
+test tests::native_queue_allowlist_distinguishes_empty_from_unrestricted ... ok
+test tests::queue_options_parse_mobile_settings_with_bounds ... ok
+test tests::native_hls_finalize_is_opt_in_and_pending_phase_survives_import ... ok
+test tests::queue_options_keep_mobile_credentials_transient ... ok
+test tests::queue_options_parse_sftp_known_hosts_path ... ok
+test tests::import_preserves_safe_completed_output_path ... ok
+test tests::async_torrent_details_reads_local_file_metadata ... ok
+test tests::terminal_expiry_does_not_keep_forgotten_reports_alive ... ok
+test tests::queue_add_maps_hls_options_from_camel_case_payload ... ok
+test tests::async_queue_run_queued_returns_empty_queue_report ... ok
+test tests::async_queue_run_exposes_terminal_status ... ok
+test preview::tests::cancelling_preview_reaches_terminal_and_releases_capacity ... ok
+test tests::queue_upsert_preserves_handoff_state_and_metadata ... ok
+test tests::queue_pause_and_resume_update_task_state ... ok
+test tests::queue_reset_and_remove_update_task_store ... ok
+test tests::canonical_queue_json_round_trip_preserves_id_and_rejects_conflicting_aliases ... ok
+test tests::queue_upsert_imports_full_mobile_task_without_duplicates ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+   Doc-tests fluxdown_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s

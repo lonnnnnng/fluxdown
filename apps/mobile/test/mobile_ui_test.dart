@@ -827,7 +827,12 @@ void main() {
     final tabs = find.byType(QueueFilterTabs);
     expect(tester.widget<Text>(title).style?.fontSize, 24);
     expect(tester.getTopLeft(title).dy, 20);
-    expect(tester.getTopLeft(tabs).dy - tester.getBottomLeft(title).dy, 16);
+    final search = find.byKey(const ValueKey('queue-search'));
+    expect(tester.getTopLeft(search).dy - tester.getBottomLeft(title).dy, 10);
+    expect(
+      tester.getTopLeft(tabs).dy - tester.getBottomLeft(search).dy,
+      inInclusiveRange(10, 20),
+    );
   });
 
   testWidgets('task card toggles on tap and opens actions on long press', (

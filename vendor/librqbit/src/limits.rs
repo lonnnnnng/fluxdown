@@ -23,7 +23,9 @@ struct Limit(ArcSwapOption<RateLimiter>);
 impl Limit {
     fn new_inner(bps: Option<NonZeroU32>) -> Option<Arc<RateLimiter>> {
         let bps = bps?;
-        Some(Arc::new(RateLimiter::direct(Quota::per_second(bps))))
+        // 作者: long。Peer 每次申请完整的 16 KiB 块；低速只延长补充时间，不能因桶容量较小直接拒绝下载。
+        let burst = NonZeroU32::new(bps.get().max(16 * 1024)).unwrap();
+        Some(Arc::new(RateLimiter::direct(Quota::per_second(bps).allow_burst(burst))))
     }
 
     fn new(bps: Option<NonZeroU32>) -> Self {

@@ -19,9 +19,14 @@ function run(command, args, capture = false) {
   return result.stdout?.trim() ?? '';
 }
 function officialIdentity() {
+  const packages = run('adb', ['-s', serial, 'shell', 'pm', 'list', 'packages', 'dev.fluxdown.mobile'], true);
+  if (!packages.split(/\r?\n/).some(line => line.trim() === 'package:dev.fluxdown.mobile')) {
+    // 作者: long。新测试设备可以没有正式应用，但前后必须保持同一安装状态，不能为了测试擅自安装正式包。
+    return 'not-installed';
+  }
   const dump = run('adb', ['-s', serial, 'shell', 'dumpsys', 'package', 'dev.fluxdown.mobile'], true);
   const identity = dump.split('\n').filter((line) => /versionCode=|versionName=|firstInstallTime=/.test(line)).map((line) => line.trim());
-  if (!identity.length) throw new Error('正式包不存在，无法验证测试前后的隔离性；请先恢复正式应用');
+  if (!identity.length) throw new Error('正式包已注册但无法读取身份，拒绝测试');
   return identity.join('\n');
 }
 
@@ -37,5 +42,5 @@ try {
   run(flutter, ['test', '--no-pub', entrypoint, '-d', serial, ...defines]);
 } finally {
   if (officialIdentity() !== before) throw new Error('正式包身份或安装时间发生变化，停止后续测试');
-  console.log('正式包版本与首次安装时间保持不变，隔离检查通过');
+  console.log(before === 'not-installed' ? '正式包前后均未安装，隔离检查通过' : '正式包版本与首次安装时间保持不变，隔离检查通过');
 }

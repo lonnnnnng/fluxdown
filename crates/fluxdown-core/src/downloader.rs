@@ -2166,11 +2166,11 @@ impl DownloadEngine {
                     // 作者: long
                     // 断点恢复只接受 manifest 已登记、长度和 SHA-256 都匹配的分片，避免半写文件或
                     // 同名资源切换后继续拼接旧内容。
-                    if let Some(cached_length) =
+                    if cache_metadata.as_ref().is_some_and(|metadata| metadata.key_identity == key_identity)
+                        && engine.hls_cached_entity_is_current(&segment.url, cache_metadata.as_ref(), &cancel).await?
+                        && let Some(cached_length) =
                         validate_hls_cached_segment(&segment_cache_path, cache_metadata.as_ref())
                             .await?
-                        && cache_metadata.as_ref().is_some_and(|metadata| metadata.key_identity == key_identity)
-                        && engine.hls_cached_entity_is_current(&segment.url, cache_metadata.as_ref(), &cancel).await?
                     {
                         let total =
                             downloaded.fetch_add(cached_length, Ordering::SeqCst) + cached_length;
@@ -3811,6 +3811,9 @@ async fn torrent_source(
     source: &str,
     protocol: Protocol,
 ) -> Result<AddTorrent<'static>, DownloadError> {
+    if let Some(bytes) = crate::metadata_cache::get(source) {
+        return Ok(AddTorrent::from_bytes(bytes));
+    }
     match protocol {
         Protocol::Magnet => Ok(AddTorrent::from_url(source.to_string())),
         Protocol::Torrent if source.starts_with("http://") || source.starts_with("https://") => {

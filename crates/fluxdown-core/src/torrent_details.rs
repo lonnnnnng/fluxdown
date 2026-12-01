@@ -425,6 +425,8 @@ async fn metadata_details_from_magnet(source: &str) -> Result<TorrentDetails, Do
     })?;
     let mut details = handle
         .with_metadata(|metadata| static_details_from_torrent_bytes(&metadata.torrent_bytes))??;
+    let bytes = handle.with_metadata(|metadata| metadata.torrent_bytes.to_vec())?;
+    crate::metadata_cache::put(source, bytes);
     details.info_hash = Some(handle.info_hash().as_string());
     Ok(details)
 }
@@ -440,6 +442,14 @@ pub async fn torrent_details(
     }
 
     let trimmed = source.trim();
+    let _source_guard = crate::metadata_cache::lock(trimmed).await;
+    if let Some(bytes) = crate::metadata_cache::get(trimmed) {
+        return static_details_from_torrent_bytes(&bytes);
+    }
+    let _slot = crate::metadata_cache::SLOTS
+        .acquire()
+        .await
+        .map_err(|_| std::io::Error::other("metadata worker closed"))?;
     if trimmed.starts_with("magnet:") {
         // 已有运行任务优先走 runtime_details；未运行时尝试获取 metadata，
         // 网络或 tracker 不可用则保留 hash/name 提示，用户仍可先保存任务。
@@ -454,7 +464,8 @@ pub async fn torrent_details(
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         let bytes = crate::downloader::read_torrent_bytes_from_url(trimmed).await?;
-        return static_details_from_torrent_bytes(&bytes);
+        let details = static_details_from_torrent_bytes(&bytes)?;
+        return Ok(details);
     }
     let bytes = crate::downloader::read_local_torrent(trimmed).await?;
     static_details_from_torrent_bytes(&bytes)

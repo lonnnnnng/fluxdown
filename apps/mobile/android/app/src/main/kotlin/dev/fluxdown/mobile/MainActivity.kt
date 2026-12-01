@@ -32,7 +32,13 @@ class MainActivity : FlutterActivity() {
         incoming.accept(intent)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/incoming")
             .setMethodCallHandler { call, result ->
-                if (call.method == "take") result.success(incoming.take()) else result.notImplemented()
+                when (call.method) {
+                    "take" -> result.success(incoming.take())
+                    "cleanup" -> incoming.cleanup(call.argument<List<String>>("keep") ?: emptyList(), call.argument<List<String>>("released") ?: emptyList()) { error ->
+                        runOnUiThread { if (error == null) result.success(null) else result.error("incoming_cleanup", error, null) }
+                    }
+                    else -> result.notImplemented()
+                }
             }
 
         // 作者: long。读取安装包的真实版本，支持 CI 覆盖 build-name 后仍与更新检查保持一致。

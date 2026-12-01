@@ -26,6 +26,13 @@ void main() {
     }
 
     expect(find.byKey(const ValueKey('queue-page-title')), findsOneWidget);
+    final search = find.byKey(const ValueKey('queue-search'));
+    expect(search, findsOneWidget);
+    await tester.enterText(search, 'not-a-real-task');
+    await tester.pumpAndSettle();
+    expect(find.text('没有匹配的任务'), findsOneWidget);
+    await tester.tap(find.byTooltip('清除搜索'));
+    await tester.pumpAndSettle();
     expect(
       find.byKey(const ValueKey('compact-home-navigation-item-设置')),
       findsOneWidget,

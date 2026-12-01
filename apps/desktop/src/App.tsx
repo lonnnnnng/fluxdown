@@ -36,6 +36,7 @@ import { VirtualTaskList } from "./VirtualTaskList";
 import { BatchImportDialog } from "./BatchImportDialog";
 import { BatchActions } from "./BatchActions";
 import { orderWaitingTasks } from "./queueOrder";
+import { clickRestartsTask, queueRefreshInterval } from "./queuePolicy";
 import { MaintenanceDialog } from "./MaintenanceDialog";
 import { StorageDialog } from "./StorageDialog";
 import { applyQueueDelta } from "./queueSnapshot";
@@ -139,6 +140,7 @@ type DownloadTask = {
   id: string;
   queue_priority?: number;
   queue_order?: number;
+  queued_at_ms?: number | null;
   source: string;
   protocol: Protocol;
   support: SupportStatus;
@@ -1201,18 +1203,23 @@ function App() {
   const inspectedTorrentState = inspectedTorrent?.state;
 
   // 作者: long
-  // 详情跟随队列当前状态刷新；关闭或切换任务后丢弃旧响应，防止慢请求覆盖新任务的文件进度。
+  // 详情跟随队列刷新；关闭或切换任务既取消后台解析，也丢弃旧响应，避免占用共享解析槽位。
   useEffect(() => {
     if (!inspectedTorrentId || !inspectedTorrentSource) return;
     let cancelled = false;
     let pending = false;
+    let previewId: string | null = null;
     let fileSamples = new Map<number, { bytes: number; at: number }>();
     const active = inspectedTorrentState === "running" || inspectedTorrentState === "queued";
     const refresh = async () => {
       if (pending) return;
       pending = true;
+      const id = crypto.randomUUID();
+      previewId = id;
       try {
-        const details = await invoke<TorrentDetails>("torrent_task_details", {
+        const details = await invoke<TorrentDetails>("metadata_preview", {
+          id,
+          kind: "torrent",
           taskId: active ? inspectedTorrentId : null,
           source: inspectedTorrentSource,
         });
@@ -1243,6 +1250,7 @@ function App() {
           setTorrentDetails({ runtime: false, files: [], trackers: [], error: safeErrorText(error) });
         }
       } finally {
+        if (previewId === id) previewId = null;
         pending = false;
       }
     };
@@ -1251,6 +1259,7 @@ function App() {
     return () => {
       cancelled = true;
       if (timer != null) window.clearInterval(timer);
+      if (previewId) void invoke("cancel_metadata_preview", { id: previewId }).catch(() => {});
     };
   }, [inspectedTorrentId, inspectedTorrentSource, inspectedTorrentState]);
 
@@ -1277,7 +1286,6 @@ function App() {
   }, [refreshTasks]);
 
   useEffect(() => {
-    if (!queueActive && !queueReadError && !tasks.some((task) => task.state === "running")) return;
     let lastHiddenRefresh = 0;
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -1285,12 +1293,14 @@ function App() {
         lastHiddenRefresh = now;
         void refreshTasks();
       }
-    }, queueReadError ? Math.max(2000, settings.refreshIntervalMs) : settings.refreshIntervalMs);
+    }, queueRefreshInterval(queueActive || tasks.some((task) => task.state === "running"), Boolean(queueReadError), settings.refreshIntervalMs));
     const onVisible = () => { if (document.visibilityState === "visible") void refreshTasks(); };
     document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
     return () => {
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
     };
   }, [queueActive, queueReadError, refreshTasks, settings.refreshIntervalMs, tasks]);
 
@@ -1304,17 +1314,24 @@ function App() {
       return;
     }
     let cancelled = false;
-    invoke<HlsVariantInfo[]>("list_hls_variants", { source: normalizedSource })
+    const id = crypto.randomUUID();
+    let started = false;
+    const timer = window.setTimeout(() => {
+    started = true;
+    invoke<HlsVariantInfo[]>("metadata_preview", { id, kind: "hls", source: normalizedSource })
       .then((variants) => {
         if (!cancelled) setHlsVariants(variants);
       })
       .catch(() => {
         if (!cancelled) setHlsVariants([]);
       });
+    }, 260);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
+      if (started) void invoke("cancel_metadata_preview", {id}).catch(() => {});
     };
-  }, [newDialogOpen, source, sourceSupport]);
+  }, [newDialogOpen, source, sourceSupport?.protocol]);
 
   // 作者: long
   // 剪贴板监听：Rust 端读系统剪贴板（不受 WebView 权限限制），检测到新的
@@ -1436,8 +1453,9 @@ function App() {
     const timer = window.setTimeout(() => {
       setTorrentMetadataLoading(true);
       setTorrentMetadataError("");
-      invoke<TorrentDetails>("torrent_task_details", {
-        taskId: null,
+      started = true;
+      invoke<TorrentDetails>("metadata_preview", {
+        id, kind: "torrent",
         source: normalizedSource,
       })
         .then((details) => {
@@ -1469,9 +1487,12 @@ function App() {
           if (!cancelled) setTorrentMetadataLoading(false);
         });
     }, 260);
+    const id = crypto.randomUUID();
+    let started = false;
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
+      if (started) void invoke("cancel_metadata_preview", {id}).catch(() => {});
     };
   }, [newDialogOpen, source, sourceSupport?.protocol]);
 
@@ -1876,12 +1897,7 @@ function App() {
     if (task.state === "running") {
       pauseTask(task);
     } else {
-      // 作者: long
-      // 已结束任务再次点击属于重新下载，必须清理旧输出，避免完整文件被 HTTP 续传逻辑误判。
-      startTask(
-        task,
-        task.state === "finished" || task.state === "handed-off" || task.state === "failed",
-      );
+      startTask(task, clickRestartsTask(task.state));
     }
   }
 

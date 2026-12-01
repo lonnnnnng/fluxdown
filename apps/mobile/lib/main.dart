@@ -17,6 +17,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'src/download_controller.dart';
 import 'src/core_bridge.dart';
 import 'src/app_theme.dart';
+import 'src/mobile_preferences.dart';
 import 'src/download_defaults.dart';
 import 'src/download_task.dart';
 import 'src/mobile_torrent.dart';
@@ -41,6 +42,7 @@ export 'src/torrent_progress.dart' show TorrentFileProgressLoader;
 part 'src/settings_ui.dart';
 part 'src/new_task_ui.dart';
 part 'src/task_ui.dart';
+part 'src/queue_ui.dart';
 
 const _protocolE2eAutoRun = bool.fromEnvironment('FLUXDOWN_E2E_AUTO_RUN');
 
@@ -58,7 +60,16 @@ Future<void> main() async {
 
   // 作者: long。首帧前恢复主题，避免深色偏好在启动时先闪现浅色页面。
   final themeMode = await loadMobileThemeMode();
-  runApp(FluxDownMobileApp(initialThemeMode: themeMode));
+  AppLanguage language = AppLanguage.zh;
+  try {
+    final settings = await MobilePreferences.load();
+    if (settings['fluxdown.language'] == 'en') language = AppLanguage.en;
+  } catch (_) {
+    /* 设置错误由下载主页的恢复入口报告。 */
+  }
+  runApp(
+    FluxDownMobileApp(initialThemeMode: themeMode, initialLanguage: language),
+  );
 }
 
 Future<void> _runProtocolE2eAndExit() async {
@@ -692,17 +703,19 @@ bool supportsMobileCredentialProtocol(String protocol) {
 class FluxDownMobileApp extends StatefulWidget {
   const FluxDownMobileApp({
     this.initialThemeMode = ThemeMode.system,
+    this.initialLanguage = AppLanguage.zh,
     super.key,
   });
 
   final ThemeMode initialThemeMode;
+  final AppLanguage initialLanguage;
 
   @override
   State<FluxDownMobileApp> createState() => _FluxDownMobileAppState();
 }
 
 class _FluxDownMobileAppState extends State<FluxDownMobileApp> {
-  var language = AppLanguage.zh;
+  late AppLanguage language = widget.initialLanguage;
   late ThemeMode themeMode = widget.initialThemeMode;
 
   Future<void> _changeThemeMode(ThemeMode value) async {
@@ -892,6 +905,7 @@ class _DownloadHomeState extends State<DownloadHome>
       rustQueuePath: p.join(documents.path, 'fluxdown', 'rust-queue.json'),
     );
     final preferences = await SharedPreferences.getInstance();
+    final savedSettings = await MobilePreferences.load();
     final savedCredentialReferences =
         preferences
             .getStringList(_credentialReferencesPreferenceKey)
@@ -901,15 +915,16 @@ class _DownloadHomeState extends State<DownloadHome>
             .toList()
           ?..sort();
     outputController.text =
-        preferences.getString(_outputFolderPreferenceKey) ??
+        savedSettings[_outputFolderPreferenceKey] as String? ??
         '${documents.path}/downloads';
     unawaited(refreshSettingsStorageStats());
-    final savedConcurrency = preferences.getInt(_queueConcurrencyPreferenceKey);
-    final savedThreadCount = preferences.getInt(
-      _downloadThreadCountPreferenceKey,
-    );
-    final savedRetryAttempts = preferences.getInt(_retryAttemptsPreferenceKey);
-    final savedSpeedLimit = preferences.getInt(_speedLimitKbpsPreferenceKey);
+    final savedConcurrency =
+        savedSettings[_queueConcurrencyPreferenceKey] as int?;
+    final savedThreadCount =
+        savedSettings[_downloadThreadCountPreferenceKey] as int?;
+    final savedRetryAttempts =
+        savedSettings[_retryAttemptsPreferenceKey] as int?;
+    final savedSpeedLimit = savedSettings[_speedLimitKbpsPreferenceKey] as int?;
     final savedSftpKnownHosts = preferences.getString(
       _sftpKnownHostsPreferenceKey,
     );
@@ -970,7 +985,7 @@ class _DownloadHomeState extends State<DownloadHome>
           await showNewTaskDialog(initialSource: source);
         }
       }
-    });
+    }, taskSources: () => controller.tasks.map((task) => task.source));
     _scheduleQueue();
   }
 
@@ -979,6 +994,7 @@ class _DownloadHomeState extends State<DownloadHome>
       setState(() {});
     }
     unawaited(_updateBackgroundNotification());
+    if (!loading) unawaited(incomingDownloads.cleanup());
   }
 
   Future<bool> createTask({
@@ -1126,6 +1142,11 @@ class _DownloadHomeState extends State<DownloadHome>
         onScanQr: scanQrSource,
         onLoadStorageStats: loadStorageStats,
         onInspectTorrentMetadata: inspectTorrentMetadataFromSource,
+        onInspectCancellable: (source, cancellation) =>
+            inspectTorrentMetadataFromSource(
+              source,
+              cancellation: cancellation,
+            ),
         onCreate: createTask,
         credentialReferences: credentialReferences,
         onCreateWithCredential: createTask,
@@ -1187,43 +1208,68 @@ class _DownloadHomeState extends State<DownloadHome>
           'outputFolder': outputController.text,
         },
         onRestoreSettings: (settings) async {
+          final changes = <String, Object?>{};
           if (settings['concurrency'] is int) {
-            await setQueueConcurrency(
-              clampQueueConcurrency(settings['concurrency'] as int),
+            changes[_queueConcurrencyPreferenceKey] = clampQueueConcurrency(
+              settings['concurrency'] as int,
             );
           }
           if (settings['threads'] is int) {
-            await setDownloadThreadCount(
-              clampDownloadThreadCount(settings['threads'] as int),
-            );
+            changes[_downloadThreadCountPreferenceKey] =
+                clampDownloadThreadCount(settings['threads'] as int);
           }
           if (settings['retries'] is int) {
-            await setRetryAttempts(
-              clampRetryAttempts(settings['retries'] as int),
+            changes[_retryAttemptsPreferenceKey] = clampRetryAttempts(
+              settings['retries'] as int,
             );
           }
           if (settings['speedLimitKbps'] is int) {
-            await setSpeedLimitKbps(
-              (settings['speedLimitKbps'] as int).clamp(0, 1 << 53),
-            );
+            changes[_speedLimitKbpsPreferenceKey] =
+                (settings['speedLimitKbps'] as int).clamp(0, 1 << 53);
           }
+          ThemeMode? theme;
           for (final mode in ThemeMode.values) {
-            if (mode.name == settings['theme']) await setThemeMode(mode);
+            if (mode.name == settings['theme']) {
+              theme = mode;
+              changes['fluxdown.themeMode'] = mode.name;
+            }
           }
           for (final language in AppLanguage.values) {
             if (language.name == settings['language']) {
-              widget.onLanguageChanged(language);
+              changes['fluxdown.language'] = language.name;
             }
           }
           final folder = settings['outputFolder'];
-          if (folder is String &&
-              p.isAbsolute(folder) &&
-              await Directory(folder).exists()) {
-            final preferences = await SharedPreferences.getInstance();
-            await preferences.setString(_outputFolderPreferenceKey, folder);
-            outputController.text = folder;
-            unawaited(refreshSettingsStorageStats());
+          if (folder is String) {
+            if (!p.isAbsolute(folder) || !await Directory(folder).exists()) {
+              throw const FormatException('保存目录不存在或不是绝对路径');
+            }
+            await DownloadLocation.verifyWritable(folder);
+            changes[_outputFolderPreferenceKey] = folder;
           }
+          await MobilePreferences.update(changes);
+          if (!mounted) return;
+          setState(() {
+            queueConcurrency =
+                changes[_queueConcurrencyPreferenceKey] as int? ??
+                queueConcurrency;
+            downloadThreadCount =
+                changes[_downloadThreadCountPreferenceKey] as int? ??
+                downloadThreadCount;
+            retryAttempts =
+                changes[_retryAttemptsPreferenceKey] as int? ?? retryAttempts;
+            speedLimitKbps =
+                changes[_speedLimitKbpsPreferenceKey] as int? ?? speedLimitKbps;
+            if (folder is String) outputController.text = folder;
+          });
+          controller.configureTotalLimit(speedLimitKbps);
+          if (theme != null) await widget.onThemeModeChanged(theme);
+          final language = AppLanguage.values
+              .where((value) => value.name == settings['language'])
+              .firstOrNull;
+          if (language != null) widget.onLanguageChanged(language);
+          unawaited(refreshSettingsStorageStats());
+          // 作者: long。恢复任务保持暂停，整组设置提交后也不在恢复弹框内启动下载。
         },
       ),
     );
@@ -1369,8 +1415,7 @@ class _DownloadHomeState extends State<DownloadHome>
         return;
       }
       final normalized = selected.trim();
-      final preferences = await SharedPreferences.getInstance();
-      await preferences.setString(_outputFolderPreferenceKey, normalized);
+      await MobilePreferences.update({_outputFolderPreferenceKey: normalized});
       outputController.text = normalized;
       await refreshSettingsStorageStats();
       _showSnack(strings.folderSelected);
@@ -1401,12 +1446,37 @@ class _DownloadHomeState extends State<DownloadHome>
 
   Future<void> setQueueConcurrency(int value) async {
     final normalized = clampQueueConcurrency(value);
-    setState(() {
-      queueConcurrency = normalized;
+    await _saveSetting({_queueConcurrencyPreferenceKey: normalized}, () {
+      setState(() => queueConcurrency = normalized);
+      _scheduleQueue();
     });
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setInt(_queueConcurrencyPreferenceKey, normalized);
-    _scheduleQueue();
+  }
+
+  Future<void> _saveSetting(
+    Map<String, Object?> changes,
+    VoidCallback apply,
+  ) async {
+    try {
+      await MobilePreferences.update(changes);
+      if (mounted) apply();
+    } catch (_) {
+      if (!mounted) return;
+      FocusManager.instance.primaryFocus?.unfocus();
+      setState(() {});
+      await showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('设置保存失败'),
+          content: const Text('设置未生效，请重试。'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      );
+    }
   }
 
   Future<void> setThemeMode(ThemeMode value) async {
@@ -1432,30 +1502,24 @@ class _DownloadHomeState extends State<DownloadHome>
 
   Future<void> setDownloadThreadCount(int value) async {
     final normalized = clampDownloadThreadCount(value);
-    setState(() {
-      downloadThreadCount = normalized;
-    });
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setInt(_downloadThreadCountPreferenceKey, normalized);
+    await _saveSetting({
+      _downloadThreadCountPreferenceKey: normalized,
+    }, () => setState(() => downloadThreadCount = normalized));
   }
 
   Future<void> setRetryAttempts(int value) async {
     final normalized = clampRetryAttempts(value);
-    setState(() {
-      retryAttempts = normalized;
-    });
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setInt(_retryAttemptsPreferenceKey, normalized);
+    await _saveSetting({
+      _retryAttemptsPreferenceKey: normalized,
+    }, () => setState(() => retryAttempts = normalized));
   }
 
   Future<void> setSpeedLimitKbps(int value) async {
-    controller.configureTotalLimit(value);
     final normalized = value.clamp(0, 1 << 53).toInt();
-    setState(() {
-      speedLimitKbps = normalized;
+    await _saveSetting({_speedLimitKbpsPreferenceKey: normalized}, () {
+      controller.configureTotalLimit(normalized);
+      setState(() => speedLimitKbps = normalized);
     });
-    final preferences = await SharedPreferences.getInstance();
-    await preferences.setInt(_speedLimitKbpsPreferenceKey, normalized);
   }
 
   Future<void> addCredential() async {
@@ -1589,9 +1653,16 @@ class _DownloadHomeState extends State<DownloadHome>
         onTorrentMetadata: selectTorrentFiles,
       ),
     );
-    final completed = controller.tasks.where((task)=>task.id==id).firstOrNull;
-    if(completed != null && (completed.state==DownloadState.finished || completed.state==DownloadState.failed)) {
-      await backgroundService.reportFinished(completed.state==DownloadState.finished?1:0,completed.state==DownloadState.failed?1:0);
+    final completed = controller.tasks
+        .where((task) => task.id == id)
+        .firstOrNull;
+    if (completed != null &&
+        (completed.state == DownloadState.finished ||
+            completed.state == DownloadState.failed)) {
+      await backgroundService.reportFinished(
+        completed.state == DownloadState.finished ? 1 : 0,
+        completed.state == DownloadState.failed ? 1 : 0,
+      );
     }
     _scheduleQueue();
   }
@@ -1646,7 +1717,7 @@ class _DownloadHomeState extends State<DownloadHome>
     }
     if (mode != 'files' || !mounted) return;
     try {
-      final preview = controller.taskStorage(id);
+      final preview = await controller.taskStorage(id);
       if (!mounted) return;
       final confirmed = await showDialog<bool>(
         context: context,
@@ -1673,7 +1744,7 @@ class _DownloadHomeState extends State<DownloadHome>
         ),
       );
       if (confirmed == true) {
-        controller.taskStorage(
+        await controller.taskStorage(
           id,
           delete: true,
           previewToken: preview['previewToken'] as String,
@@ -1722,6 +1793,19 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   Future<void> shareTaskFile(DownloadTask task) async {
+    if (task.isTorrentLike && task.selectedTorrentFiles.length > 1) {
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => TorrentFolderPage(
+            strings: strings,
+            controller: controller,
+            task: task,
+            initiallySelecting: true,
+          ),
+        ),
+      );
+      return;
+    }
     final file = await _existingOutputFile(task);
     if (!mounted) return;
     if (file == null) {
@@ -1861,7 +1945,9 @@ class _DownloadHomeState extends State<DownloadHome>
       outputFolderListenable: outputController,
       currentVersion: installedMobileAppVersion,
       updateChecking: updateChecking,
-      onLanguageChanged: widget.onLanguageChanged,
+      onLanguageChanged: (value) => _saveSetting({
+        'fluxdown.language': value.name,
+      }, () => widget.onLanguageChanged(value)),
       onConcurrencyChanged: setQueueConcurrency,
       onDownloadThreadCountChanged: setDownloadThreadCount,
       onRetryAttemptsChanged: setRetryAttempts,
@@ -2144,137 +2230,6 @@ class _CompactHomeNavigationItem extends StatelessWidget {
         ),
       ),
     );
-  }
-}
-
-class QueueView extends StatelessWidget {
-  const QueueView({
-    required this.strings,
-    required this.tasks,
-    required this.filter,
-    required this.onFilterChanged,
-    required this.onStartTask,
-    required this.onPauseTask,
-    required this.onRemoveTask,
-    required this.onCopySource,
-    required this.onShowProperties,
-    required this.onOpenTaskDetails,
-    required this.onOpenFile,
-    required this.onShareFile,
-    required this.onRedownloadTask,
-    this.onBatchAction,
-    super.key,
-  });
-
-  final AppStrings strings;
-  final List<DownloadTask> tasks;
-  final QueueFilter filter;
-  final ValueChanged<QueueFilter> onFilterChanged;
-  final ValueChanged<String> onStartTask;
-  final ValueChanged<String> onPauseTask;
-  final ValueChanged<String> onRemoveTask;
-  final ValueChanged<DownloadTask> onCopySource;
-  final ValueChanged<DownloadTask> onShowProperties;
-  final ValueChanged<DownloadTask> onOpenTaskDetails;
-  final ValueChanged<DownloadTask> onOpenFile;
-  final ValueChanged<DownloadTask> onShareFile;
-  final ValueChanged<String> onRedownloadTask;
-  final Future<void> Function(List<String>, String)? onBatchAction;
-
-  @override
-  Widget build(BuildContext context) {
-    final visibleTasks = orderWaitingTasks(
-      tasks,
-    ).where((task) => _matchesFilter(task, filter)).toList(growable: false);
-
-    return QueueSelection(
-      ids: visibleTasks.map((task) => task.id).toList(),
-      onAction: onBatchAction ?? (_, _) async {},
-      builder: (toolbar, wrap) => Column(
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 0),
-            child: Column(
-              children: [
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: Text(
-                    strings.tabQueue,
-                    key: const ValueKey('queue-page-title'),
-                    style: Theme.of(context).textTheme.titleLarge?.copyWith(
-                      fontSize: 24,
-                      height: 1.25,
-                      fontWeight: FontWeight.w400,
-                    ),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (onBatchAction != null)
-                  Align(alignment: Alignment.centerRight, child: toolbar),
-                QueueFilterTabs(
-                  strings: strings,
-                  tasks: tasks,
-                  selected: filter,
-                  onSelected: onFilterChanged,
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: visibleTasks.isEmpty
-                ? ListView(
-                    padding: const EdgeInsets.fromLTRB(20, 36, 20, 120),
-                    children: [EmptyQueueCard(strings: strings)],
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 136),
-                    itemCount: visibleTasks.length,
-                    itemBuilder: (context, index) {
-                      final task = visibleTasks[index];
-                      return wrap(
-                        task.id,
-                        DownloadTaskCard(
-                          strings: strings,
-                          task: task,
-                          onToggle: () {
-                            if (task.canPause) {
-                              onPauseTask(task.id);
-                            } else if (task.canRun) {
-                              onStartTask(task.id);
-                            }
-                          },
-                          onStart: () => onStartTask(task.id),
-                          onPause: () => onPauseTask(task.id),
-                          onRemove: () => onRemoveTask(task.id),
-                          onCopySource: () => onCopySource(task),
-                          onShowProperties: () => onShowProperties(task),
-                          onOpenDetails: () => onOpenTaskDetails(task),
-                          onOpenFile: () => onOpenFile(task),
-                          onShareFile: () => onShareFile(task),
-                          onRedownload: () => onRedownloadTask(task.id),
-                        ),
-                      );
-                    },
-                  ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  bool _matchesFilter(DownloadTask task, QueueFilter filter) {
-    return switch (filter) {
-      QueueFilter.all => true,
-      QueueFilter.unfinished =>
-        task.state == DownloadState.running ||
-            task.state == DownloadState.queued ||
-            task.state == DownloadState.paused,
-      QueueFilter.ended =>
-        task.state == DownloadState.finished ||
-            task.state == DownloadState.handedOff,
-      QueueFilter.failed => task.state == DownloadState.failed,
-    };
   }
 }
 

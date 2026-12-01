@@ -4,6 +4,7 @@ mod downloader;
 mod protocol;
 mod queue_delta;
 pub use queue_delta::{QueueDelta, QueueSnapshotCache};
+mod metadata_cache;
 mod runner;
 mod safe_output;
 mod store;

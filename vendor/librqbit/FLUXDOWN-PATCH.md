@@ -10,3 +10,7 @@ Source revision: `00b97485160ff5b5aa2b379ea0815d568ec665f0`, path `crates/librqb
 (from the published package's `.cargo_vcs_info.json`). `LICENSE` preserves the
 upstream repository notice at that revision. The local budget waits concurrently
 with the session limit so applying both does not halve a task's allowed speed.
+
+Low-rate limits allow one 16 KiB protocol block as the minimum burst while retaining
+the configured refill rate. This prevents `InsufficientCapacity` below 16 KiB/s;
+the host regression checks the first block and the next block's actual wait.

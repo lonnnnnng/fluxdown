@@ -54,6 +54,7 @@ class DownloadTask {
     this.revision = 0,
     this.queuePriority = 0,
     this.queueOrder = 0,
+    this.queuedAt,
     this.completedOutputPath,
     this.downloadedBytes = 0,
     this.totalBytes,
@@ -107,6 +108,7 @@ class DownloadTask {
       state: DownloadState.queued,
       createdAt: now,
       updatedAt: now,
+      queuedAt: now,
       torrentName: torrentName,
       torrentFiles: List.unmodifiable(torrentFiles),
       selectedTorrentFileIndexes: selectedTorrentFileIndexes == null
@@ -142,6 +144,7 @@ class DownloadTask {
       revision: json['revision'] as int? ?? 0,
       queuePriority: json['queuePriority'] as int? ?? 0,
       queueOrder: json['queueOrder'] as int? ?? 0,
+      queuedAt: _dateTimeFromJson(json['queuedAt']),
       completedOutputPath: json['completedOutputPath'] as String?,
       downloadedBytes: json['downloadedBytes'] as int? ?? 0,
       totalBytes: json['totalBytes'] as int?,
@@ -193,6 +196,7 @@ class DownloadTask {
   final int revision;
   final int queuePriority;
   final int queueOrder;
+  final DateTime? queuedAt;
   final String? completedOutputPath;
   final DateTime? startedAt;
   final DateTime? pausedAt;
@@ -320,6 +324,7 @@ class DownloadTask {
     int? revision,
     int? queuePriority,
     int? queueOrder,
+    DateTime? queuedAt,
     String? completedOutputPath,
     bool clearCompletedOutputPath = false,
     DateTime? startedAt,
@@ -368,6 +373,12 @@ class DownloadTask {
       revision: revision ?? this.revision,
       queuePriority: queuePriority ?? this.queuePriority,
       queueOrder: queueOrder ?? this.queueOrder,
+      // 作者: long。恢复与重试重新开始等待，普通进度回写不能重置排队时钟。
+      queuedAt:
+          queuedAt ??
+          (state == DownloadState.queued && this.state != DownloadState.queued
+              ? updatedAt ?? nextUpdate
+              : this.queuedAt),
       completedOutputPath: clearCompletedOutputPath
           ? null
           : completedOutputPath ?? this.completedOutputPath,
@@ -418,6 +429,7 @@ class DownloadTask {
       'revision': revision,
       'queuePriority': queuePriority,
       'queueOrder': queueOrder,
+      'queuedAt': queuedAt?.toIso8601String(),
       'completedOutputPath': completedOutputPath,
       'startedAt': startedAt?.toIso8601String(),
       'pausedAt': pausedAt?.toIso8601String(),

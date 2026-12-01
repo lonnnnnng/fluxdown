@@ -89,6 +89,7 @@ class FluxDownCoreTask {
     this.revision = 0,
     this.queuePriority = 0,
     this.queueOrder = 0,
+    this.queuedAt,
     this.completedOutputPath,
     this.startedAt,
     this.finishedAt,
@@ -136,6 +137,7 @@ class FluxDownCoreTask {
       revision: (json['revision'] as num?)?.toInt() ?? 0,
       queuePriority: (json['queue_priority'] as num?)?.toInt() ?? 0,
       queueOrder: (json['queue_order'] as num?)?.toInt() ?? 0,
+      queuedAt: _dateTimeFromMilliseconds(json['queued_at_ms']),
       startedAt: _dateTimeFromMilliseconds(json['started_at_ms']),
       finishedAt: _dateTimeFromMilliseconds(json['finished_at_ms']),
       handoffBackend: json['handoff_backend'] as String?,
@@ -171,6 +173,7 @@ class FluxDownCoreTask {
   final int revision;
   final int queuePriority;
   final int queueOrder;
+  final DateTime? queuedAt;
   final DateTime? startedAt;
   final DateTime? finishedAt;
   final String? handoffBackend;
@@ -219,6 +222,7 @@ class FluxDownCoreTask {
       revision: revision,
       queuePriority: queuePriority,
       queueOrder: queueOrder,
+      queuedAt: queuedAt,
       completedOutputPath: completedOutputPath,
       downloadedBytes: downloadedBytes,
       totalBytes: totalBytes,
@@ -268,7 +272,8 @@ typedef _FreeNative = Void Function(Pointer<Utf8>);
 typedef _FreeDart = void Function(Pointer<Utf8>);
 
 class FluxDownCoreFfi {
-  FluxDownCoreFfi._(DynamicLibrary library) : _lib = library {
+  FluxDownCoreFfi._(DynamicLibrary library, {this.libraryPath})
+    : _lib = library {
     _abi = _lib.lookupFunction<_AbiNative, _AbiDart>('fluxdown_ffi_abi');
     if (_abi() != 1) {
       throw const FluxDownCoreException('FFI ABI 版本不兼容');
@@ -276,6 +281,13 @@ class FluxDownCoreFfi {
     _version = _lib.lookupFunction<_VersionNative, _VersionDart>(
       'fluxdown_version',
     );
+    try {
+      _previewCancel = _lib.lookupFunction<_StringInNative, _StringInDart>(
+        'fluxdown_preview_cancel',
+      );
+    } on ArgumentError {
+      /* 旧库继续由超时释放预览。 */
+    }
     _detect = _lib.lookupFunction<_StringInNative, _StringInDart>(
       'fluxdown_detect',
     );
@@ -393,7 +405,10 @@ class FluxDownCoreFfi {
   /// 按平台打开核心动态库；Windows 调试用，移动端见文件头注释。
   factory FluxDownCoreFfi.open({String? libraryPath}) {
     if (libraryPath != null) {
-      return FluxDownCoreFfi._(DynamicLibrary.open(libraryPath));
+      return FluxDownCoreFfi._(
+        DynamicLibrary.open(libraryPath),
+        libraryPath: libraryPath,
+      );
     }
     if (Platform.isWindows) {
       return FluxDownCoreFfi._(DynamicLibrary.open('fluxdown_ffi.dll'));
@@ -405,6 +420,13 @@ class FluxDownCoreFfi {
   }
 
   final DynamicLibrary _lib;
+  final String? libraryPath;
+  _StringInDart? _previewCancel;
+  void cancelPreview(String runId) {
+    final call = _previewCancel;
+    if (call != null) _unwrap(_call(call, runId));
+  }
+
   _StringInDart? _hlsVariants;
   Map<String, Object?> hlsVariantsAsync(String source) {
     final call = _hlsVariants;

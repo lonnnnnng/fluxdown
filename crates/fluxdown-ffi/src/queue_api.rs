@@ -3,31 +3,20 @@ use super::*;
 #[unsafe(no_mangle)]
 pub extern "C" fn fluxdown_hls_variants_async(source: *const c_char) -> *mut c_char {
     let source = cstr_to_string(source);
-    let run_id = next_async_run_id();
-    let state = Arc::new(StdMutex::new(AsyncRunState::Running));
-    async_runs()
-        .lock()
-        .unwrap()
-        .insert(run_id.clone(), state.clone());
-    runtime().spawn(async move {
+    preview::start(async move {
         let result = tokio::time::timeout(
             std::time::Duration::from_secs(30),
             fluxdown_core::hls_variants(&source),
         )
         .await;
-        let result = match result {
+        match result {
             Ok(value) => value
                 .map_err(|error| error.to_string())
                 .and_then(|value| serde_json::to_value(value).map_err(|error| error.to_string())),
             Err(_) => Err("读取 HLS 音轨超时".into()),
-        };
-        *state.lock().unwrap() = match result {
-            Ok(value) => AsyncRunState::Finished(json!({"variants":value})),
-            Err(error) => AsyncRunState::Failed(error),
-        };
-        expire_completed_run(&state);
-    });
-    string_to_cstr(envelope::<serde_json::Value>(Ok(json!({"runId":run_id}))))
+        }
+        .map(|value| json!({"variants":value}))
+    })
 }
 
 #[unsafe(no_mangle)]
@@ -67,7 +56,8 @@ pub extern "C" fn fluxdown_queue_maintenance(
     let path = cstr_to_string(store_path);
     let payload = cstr_to_string(payload);
     let result=runtime().block_on(async {
-        if payload.len()>32*1024*1024 {return Err("备份超过 32 MiB".into());}
+        // 作者: long。32 MiB 限制属于备份本体，额外预留操作名和目录包装，避免临界合法备份无法恢复。
+        if payload.len()>32*1024*1024+65536 {return Err("备份请求过大".into());}
         let value:serde_json::Value=serde_json::from_str(&payload).map_err(|error|error.to_string())?;
         let store=open_store(&path);
         match value["action"].as_str().unwrap_or("") {

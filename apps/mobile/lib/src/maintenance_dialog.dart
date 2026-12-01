@@ -4,6 +4,8 @@ import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'download_controller.dart';
+import 'backup_codec.dart';
+import 'backup_settings.dart';
 
 class MaintenanceDialog extends StatefulWidget {
   const MaintenanceDialog({
@@ -44,14 +46,21 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
   Future<void> export(bool diagnostics) => run(() async {
     final data = diagnostics
         ? widget.controller.exportDiagnostics()
-        : {...widget.controller.exportBackup(), 'settings': widget.settings};
+        : {
+            ...await widget.controller.exportBackup(),
+            'settings': exportBackupSettings(widget.settings),
+          };
+    final bytes = diagnostics
+        ? utf8.encode(jsonEncode(data))
+        : encodeBackup(data);
+    if (bytes.length > maxBackupBytes) {
+      throw const FormatException('导出超过 32 MiB');
+    }
     final saved = await FilePicker.saveFile(
       fileName: diagnostics
           ? 'fluxdown-diagnostics.json'
           : 'fluxdown-backup.json',
-      bytes: Uint8List.fromList(
-        utf8.encode(const JsonEncoder.withIndent('  ').convert(data)),
-      ),
+      bytes: Uint8List.fromList(bytes),
     );
     if (mounted) setState(() => message = saved == null ? '已取消导出' : '导出完成');
   });
@@ -73,17 +82,18 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
     }
     final data = (jsonDecode(utf8.decode(bytes)) as Map)
         .cast<String, Object?>();
-    if (data['format'] != 'fluxdown-mobile' &&
-        data['format'] != 'fluxdown-queue' &&
-        data['queue'] is! Map) {
-      throw const FormatException('备份格式不支持');
+    validateBackupEnvelope(data);
+    if (data['settings'] is Map) {
+      data['settings'] = mobileBackupSettings(
+        (data['settings'] as Map).cast<String, Object?>(),
+      );
     }
-    final preview = widget.controller.previewBackup(data);
+    final preview = await widget.controller.previewBackup(data);
     if (mounted) {
       setState(() {
         backup = data;
         message =
-            '队列 ${(data['queue'] is Map ? (data['queue'] as Map)['tasks'] as List : data['tasks'] as List? ?? data['mobileTasks'] as List? ?? []).length} 项；${preview?['conflicts'] ?? 0} 项原生冲突或删除记录将跳过，恢复后暂停。';
+            '队列 ${(data['queue'] is Map ? (data['queue'] as Map)['tasks'] as List : data['tasks'] as List? ?? data['mobileTasks'] as List? ?? []).length} 项；${preview?['conflicts'] ?? 0} 项原生冲突或删除记录将跳过，恢复后暂停。${(data['settings'] as Map?)?.keys.where(widget.settings.containsKey).length ?? 0} 项设置可恢复，跨端保存位置需重新选择。';
       });
     }
   });
@@ -141,9 +151,19 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
                           output.text.trim(),
                         );
                         if (restoreSettings && data['settings'] is Map) {
-                          await widget.onRestoreSettings(
-                            (data['settings'] as Map).cast<String, Object?>(),
-                          );
+                          try {
+                            await widget.onRestoreSettings(
+                              (data['settings'] as Map).cast<String, Object?>(),
+                            );
+                          } catch (_) {
+                            // 作者: long。队列已恢复但设置提交失败时明确呈现两部分结果，重试不会重复导入任务。
+                            if (mounted) {
+                              setState(
+                                () => message = '已恢复 $count 项任务并暂停；设置未恢复，请重试。',
+                              );
+                            }
+                            return;
+                          }
                         }
                         if (mounted) {
                           setState(() {

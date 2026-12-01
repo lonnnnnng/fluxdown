@@ -9,6 +9,8 @@ import 'download_task.dart';
 import 'core_bridge.dart';
 import 'ffi/fluxdown_ffi.dart';
 import 'native_queue_snapshot.dart';
+import 'native_maintenance.dart';
+import 'native_queue_worker.dart';
 
 /// Rust 队列异步运行的统一结果，保留核心报告或错误供控制器决定回退策略。
 class RustQueueRunResult {
@@ -27,7 +29,11 @@ class RustQueueRunResult {
 /// Flutter 队列仍负责承载 handedOff 等移动端专属状态；可由 Rust 执行的任务
 /// 会通过完整字段导入 native queue.json，再以任务 ID 幂等对齐，避免重启后重复入队。
 class RustQueueBackend {
-  RustQueueBackend({required this.core, required this.storePath});
+  RustQueueBackend({
+    required this.core,
+    required this.storePath,
+    NativeQueueWorker? worker,
+  }) : _worker = worker ?? NativeQueueWorker(core.libraryPath);
 
   final FluxDownCoreFfi core;
   final String storePath;
@@ -37,6 +43,10 @@ class RustQueueBackend {
   final _removedIds = <String>{};
   List<FluxDownCoreTask> _changedTasks = [];
   bool _didChange = false;
+  final NativeQueueWorker _worker;
+  int _readGeneration = 0;
+  int _pollers = 0;
+  Future<void>? _refreshing;
 
   Set<String> takeRemovedTaskIds() {
     final removed = Set<String>.of(_removedIds);
@@ -49,6 +59,7 @@ class RustQueueBackend {
   void resetDeletionAcknowledgements() => _acknowledgedDeletes.clear();
 
   void synchronizeDeletions(Iterable<String> ids) {
+    _readGeneration++;
     final pending = ids
         .where((id) => !_acknowledgedDeletes.contains(id))
         .toList();
@@ -108,6 +119,7 @@ class RustQueueBackend {
   }
 
   FluxDownCoreTask enqueue(DownloadTask task) {
+    _readGeneration++;
     final added = core.queueAdd(storePath, _requestFor(task));
     _acknowledgedDeletes.remove(task.id);
     _remember(added);
@@ -128,6 +140,7 @@ class RustQueueBackend {
   /// `ensureTasks` 只负责补齐缺失任务，不能覆盖 native 中较旧的同 ID 快照；
   /// 迁移事务需要显式 upsert，才能把 Flutter 侧较新的设置、状态和进度同步回去。
   List<FluxDownCoreTask> upsertTasks(Iterable<DownloadTask> tasks) {
+    _readGeneration++;
     final payloads = <Map<String, Object?>>[];
     for (final task in tasks) {
       if (supportsTask(task)) {
@@ -158,7 +171,46 @@ class RustQueueBackend {
   }
 
   void _refresh() {
+    _readGeneration++;
     final delta = core.queueDelta(storePath, _snapshot.cursor);
+    _applyRefresh(delta, delta == null ? core.queueList(storePath) : null);
+  }
+
+  Future<void> _refreshAsync() async {
+    final inFlight = _refreshing;
+    if (inFlight != null) return inFlight;
+    final operation = () async {
+      while (true) {
+        final generation = _readGeneration;
+        final delta = await _worker.call('delta', storePath, _snapshot.cursor);
+        final full = delta == null
+            ? (await _worker.call('list', storePath, null) as List)
+                  .cast<FluxDownCoreTask>()
+            : null;
+        // 作者: long。同步读取或用户操作已推进快照时，旧 reset 的缺席项不是删除，必须重新取最新结果。
+        if (generation != _readGeneration) continue;
+        _applyRefresh((delta as Map?)?.cast<String, Object?>(), full);
+        _readGeneration++;
+        break;
+      }
+    }();
+    _refreshing = operation;
+    try {
+      await operation;
+    } finally {
+      _refreshing = null;
+    }
+  }
+
+  @visibleForTesting
+  Future<void> refreshOffThread() => _refreshAsync();
+
+  void closeWorker() => _worker.close();
+
+  void _applyRefresh(
+    Map<String, Object?>? delta,
+    List<FluxDownCoreTask>? full,
+  ) {
     if (delta != null) {
       try {
         _snapshot.apply(delta);
@@ -177,7 +229,7 @@ class RustQueueBackend {
       }
       return;
     }
-    final tasks = core.queueList(storePath);
+    final tasks = full!;
     final ids = tasks.map((task) => task.id).toSet();
     _removedIds.addAll(_persisted.keys.where((id) => !ids.contains(id)));
     _persisted.removeWhere((id, _) => !ids.contains(id));
@@ -188,18 +240,29 @@ class RustQueueBackend {
     }
   }
 
-  FluxDownCoreTask pause(String taskId) => core.queuePause(storePath, taskId);
+  FluxDownCoreTask pause(String taskId) {
+    _readGeneration++;
+    return core.queuePause(storePath, taskId);
+  }
 
-  List<FluxDownCoreTask> operateMany(List<String> ids, String action) =>
-      core.queueOperateMany(storePath, ids, action);
+  List<FluxDownCoreTask> operateMany(List<String> ids, String action) {
+    _readGeneration++;
+    return core.queueOperateMany(storePath, ids, action);
+  }
 
-  FluxDownCoreTask resume(String taskId) => core.queueResume(storePath, taskId);
+  FluxDownCoreTask resume(String taskId) {
+    _readGeneration++;
+    return core.queueResume(storePath, taskId);
+  }
 
   void remove(String taskId) {
     synchronizeDeletions([taskId]);
   }
 
-  FluxDownCoreTask reset(String taskId) => core.queueReset(storePath, taskId);
+  FluxDownCoreTask reset(String taskId) {
+    _readGeneration++;
+    return core.queueReset(storePath, taskId);
+  }
 
   Future<RustQueueRunResult> runQueued({
     List<String>? taskIds,
@@ -288,10 +351,11 @@ class RustQueueBackend {
     required Duration pollInterval,
     FutureOr<void> Function(List<FluxDownCoreTask> tasks)? onProgress,
   }) async {
+    _pollers++;
     try {
       var initial = true;
       while (true) {
-        _refresh();
+        await _refreshAsync();
         if (initial || _didChange) {
           await onProgress?.call(
             initial && _snapshot.cursor != null
@@ -312,6 +376,7 @@ class RustQueueBackend {
         await Future<void>.delayed(pollInterval);
       }
     } finally {
+      if (--_pollers == 0) _worker.close();
       // 作者: long
       // 只有终态句柄才能被 Rust 回收；异常时尝试回收，若仍在运行则保留句柄避免丢失可观测状态。
       try {
@@ -360,6 +425,7 @@ class RustQueueBackend {
       'revision': task.revision,
       'queuePriority': task.queuePriority,
       'queueOrder': task.queueOrder,
+      'queuedAtMs': task.queuedAt?.millisecondsSinceEpoch,
       'startedAtMs': task.startedAt?.millisecondsSinceEpoch,
       'finishedAtMs': task.finishedAt?.millisecondsSinceEpoch,
       'handoffBackend': task.handoffBackend,
@@ -368,12 +434,15 @@ class RustQueueBackend {
   }
 
   Map<String, Object?> _taskPayload(DownloadTask task) => _requestFor(task);
-  int restoreMobileTasks(Iterable<DownloadTask> tasks, String? outputDir) =>
-      (core.queueMaintenance(storePath, {
+  Future<int> restoreMobileTasks(
+    Iterable<DownloadTask> tasks,
+    String? outputDir,
+  ) async =>
+      ((await nativeMaintenance(core.libraryPath, storePath, {
                 'action': 'importMobile',
                 'tasks': tasks.map(_requestFor).toList(),
                 'outputDir': outputDir,
-              })['imported']
+              }))['imported']
               as num)
           .toInt();
 }

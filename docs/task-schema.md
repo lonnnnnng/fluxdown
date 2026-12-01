@@ -43,6 +43,7 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | `current_speed_bytes_per_second` | number | 实时速率采样（B/s） |
 | `error` | string \| null | 最近一次失败原因；展示时脱敏，不保证原始存储已脱敏 |
 | `created_at_ms` / `updated_at_ms` | number | Unix 毫秒时间戳 |
+| `queued_at_ms` | number \| null | 本轮进入排队的时间；新任务、继续/重试入队和显式重下更新。仅 queued 任务计算优先级老化，暂停时间不计入；旧记录缺省回退 updated_at_ms |
 | `started_at_ms` / `finished_at_ms` | number \| null | 未开始/未结束时为 null |
 | `handoff_backend` | string \| null | `amule` 或 `system-handoff` 等外部后端；仅在 `handed-off` 时保存 |
 | `handed_off_at_ms` | number \| null | 外部客户端接收链接的 Unix 毫秒时间戳；不等同于文件完成时间 |
@@ -94,6 +95,7 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 - `taskIds` 为本次队列允许执行的任务 ID 数组；省略时扫描全部 queued，空数组表示不领取任务。Flutter 每轮只传已解析凭据的允许集合，私钥 SFTP 和后来加入的任务留给端侧/下一轮处理；单任务入口也传当前并发设置。
 - 可选ABI1增量入口：`fluxdown_queue_delta(path,cursor)`返回`base_cursor/cursor/reset/changed/removed/order`；游标落后返回reset。`fluxdown_queue_remove_many`返回已确认ID；`fluxdown_queue_operate_many`在锁内批量仲裁暂停/继续/重试/排序。旧库缺符号不影响加载。
 - `fluxdown_torrent_runtime_details(id)`只返回运行句柄详情，缺失返回null；不会因详情页轮询而重新联网获取metadata。`fluxdown_hls_variants_async`复用run status/forget读取清晰度和音轨。
+- `fluxdown_preview_cancel(run_id)` 只取消 metadata/HLS 预览，不取消下载任务；终态仍由 status/forget 回收。旧库缺失此可选符号时不影响 ABI 1 加载，但不能保证主动停止旧预览。当前导出清单为 28 个，iOS 保留符号与产物校验同步。
 - `fluxdown_bandwidth_reserve`的JSON参数`bytes/limit`：bytes=0配置总预算；非零只消耗已产生配额，返回`grantedBytes`，调用方短间隔重试剩余字节。未预约未来配额，取消不会留下等待债务。
 - `fluxdown_queue_maintenance`提供export/preview/import/importMobile/diagnostics/storage/deleteFiles；清理必须回传previewToken。备份版本1独立于队列schema2；导入保留删除记录，新增任务暂停，重定位清空旧进度/产物/收尾状态。Flutter透传`completedOutputPath`，平台完成HLS后更新为MP4。
 - `restart_pending` / Flutter `restartPending` 默认为 false；重下先持久化该标记，取得输出锁并完成清理后才由执行进度清除。容量不足、清理失败或启动前中断不会丢失重下意图。旧 schema 缺失按 false，C ABI 仍为 1。
@@ -123,6 +125,7 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 | `hls_keep_transport_stream` | `hlsKeepTransportStream` | 移动端新建任务可选，默认 false；true 时保留 TS |
 | `hls_pending_finalize` | `hlsPendingFinalize` | 完整读写保留待收尾阶段；暂停/失败重试只处理已有媒体，成功持久化 MP4 后清理 TS |
 | `created_at_ms` 等 | `createdAt` 等 `DateTime` | Rust FFI 投影会将毫秒字段转为 UTC `DateTime`；移动端持久化仍使用 ISO-8601，迁移通过任务级 upsert 完成 |
+| `queued_at_ms` | `queuedAt` | 本轮等待时间跨 Rust/Flutter 完整透传；旧客户端 upsert 缺省时保留已有值，重新入队时更新 |
 | 无 | `pausedAt` | 移动端专属暂停时间 |
 | `torrent_name` / `torrent_files` | `torrentName` / `torrentFiles` | 桌面与移动端均保存 metadata 目录名和完整文件描述；选择结果仍由 `torrent_file_indices` / `selectedTorrentFileIndexes` 保存 |
 | `torrent_file_indices` | `selectedTorrentFileIndexes` | 命名差异，均为用户确认的文件索引；空值/空数组沿用“全部”兼容语义 |
@@ -145,6 +148,12 @@ Rust canonical 队列文件为 `{"schema_version":2,"tasks":[...],"deleted_task_
 - native 合并先比较 `revision`，同版本再比较 `updatedAt`；同时间保留更大已下载量或完成态。Dart 修改时间按毫秒严格递增，不能用微秒较新却序列化成同毫秒的值提交。`handedOff` 和 Rust 不支持执行的旧任务保留在 Flutter 投影，其他任务以 Rust canonical 为主。
 - 异步句柄正常终态后主动 forget；观察者异常时延迟轮询释放，Rust 终态最长保留五分钟。TTL 只持弱引用，不延长已 forget 报告的内存生命周期。
 - Flutter 删除任务同时在例外投影保存 tombstone，并调用 native remove；迟到的 native upsert 只有时间戳晚于 tombstone 才能复用 ID。合并必须在清空内存列表前完成，不能因级联 clear 丢弃例外任务。
+
+## 备份与设置
+
+队列备份 version 1 的导入和导出均限制为 10,000 项、32 MiB；移动混合任务计入同一预算，桌面/移动包装连同设置也不能超过该限制。设置使用独立 `fluxdown-settings` version 1，通用字段为 `concurrency`、`threads`、`retries` 和字节/秒 `speedLimitBytesPerSecond`；`desktop`/`mobile` 保存各端偏好，不能把其他平台目录直接当成本机已授权目录。
+
+Flutter 的通用设置写到单个 `fluxdown.settingsSnapshot`，成功后才生效；队列与设置不是跨文件原子事务，部分失败需显示各自结果。native 维护调用及活动队列增量读取运行于后台 isolate，应用增量前通过读取代次拒绝旧结果。
 
 ## 后续演进约束
 

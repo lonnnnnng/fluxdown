@@ -1,6 +1,25 @@
 use super::*;
 
 #[tokio::test]
+async fn torrent_low_limit_accepts_one_protocol_block_and_throttles_the_next() {
+    let limits = librqbit::limits::Limits::new(LimitsConfig {
+        download_bps: NonZeroU32::new(8192),
+        upload_bps: None,
+    });
+    let block = NonZeroU32::new(16384).unwrap();
+    limits
+        .prepare_for_download(block)
+        .await
+        .expect("低速配额必须容纳一个协议块");
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(4), limits.prepare_for_download(block))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_millis(1800));
+}
+
+#[tokio::test]
 async fn cleanup_requires_unchanged_preview_and_keeps_unmanaged_files() {
     let root = tempfile::tempdir().unwrap();
     let mut request = DownloadRequest::new("https://example.test/master.m3u8", root.path());

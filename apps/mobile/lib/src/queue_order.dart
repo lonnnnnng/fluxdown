@@ -4,12 +4,14 @@ int compareQueueOrder(DownloadTask a, DownloadTask b, {DateTime? now}) {
   final timestamp = (now ?? DateTime.now()).millisecondsSinceEpoch;
   int priority(DownloadTask task) =>
       (task.queuePriority.clamp(-1, 1) +
-              ((timestamp - task.createdAt.millisecondsSinceEpoch).clamp(
-                        0,
-                        1 << 53,
-                      ) ~/
-                      1800000)
-                  .clamp(0, 2))
+              (task.state != DownloadState.queued
+                  ? 0
+                  : ((timestamp -
+                                    (task.queuedAt ?? task.updatedAt)
+                                        .millisecondsSinceEpoch)
+                                .clamp(0, 1 << 53) ~/
+                            1800000)
+                        .clamp(0, 2)))
           .clamp(-1, 1);
   final rank = priority(b).compareTo(priority(a));
   if (rank != 0) return rank;

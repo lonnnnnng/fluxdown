@@ -34,6 +34,7 @@ const MIN_CONCURRENCY: usize = 1;
 const MAX_CONCURRENCY: usize = 30;
 mod incoming;
 mod maintenance;
+mod preview;
 mod queue_snapshot;
 use tauri_plugin_deep_link::DeepLinkExt;
 static QUEUE_SNAPSHOT: tokio::sync::Mutex<Option<(PathBuf, queue_snapshot::QueueSnapshotCache)>> =
@@ -1506,6 +1507,8 @@ fn main() {
             maintenance::task_storage,
             maintenance::set_total_download_limit,
             maintenance::save_maintenance_export,
+            preview::metadata_preview,
+            preview::cancel_metadata_preview,
             task_output_path,
             open_task_output,
             open_torrent_file,

@@ -1,0 +1,257 @@
+Resolving dependencies...
+Downloading packages...
+  asn1lib 1.6.5 (1.6.9 available)
+  clock 1.1.2 (1.1.3 available)
+  code_assets 1.2.0 (2.2.0 available)
+  cross_file 0.3.5+2 (0.4.0 available)
+  crypto 3.0.7 (3.0.8 available)
+  dart_smb2 0.1.0 (0.5.2 available)
+  dartssh2 2.17.1 (4.2.0 available)
+  dbus 0.7.14 (0.8.1 available)
+  file_picker 11.0.2 (13.4.1 available)
+  flutter_secure_storage 10.3.4 (11.2.0 available)
+  flutter_secure_storage_darwin 0.3.2 (0.4.3 available)
+  flutter_secure_storage_windows 4.1.0 (4.2.2 available)
+  hooks 2.0.0 (2.2.0 available)
+  jni 1.0.0 (1.2.1 available)
+  jni_flutter 1.0.1 (1.1.0 available)
+  matcher 0.12.19 (0.12.20 available)
+  material_color_utilities 0.13.0 (0.13.1 available)
+  meta 1.17.0 (1.19.0 available)
+  mime 2.0.0 (2.1.0 available)
+  mobile_scanner 7.2.0 (7.5.0 available)
+  objective_c 9.4.1 (9.6.4 available)
+  open_filex 4.7.0 (5.0.0 available)
+  package_config 2.2.0 (3.0.0 available)
+  path_provider 2.1.5 (2.1.6 available)
+  path_provider_linux 2.2.1 (2.2.2 available)
+  path_provider_platform_interface 2.1.2 (2.1.3 available)
+  petitparser 7.0.2 (7.1.0 available)
+  platform 3.1.6 (3.2.0 available)
+  process 5.0.5 (5.0.6 available)
+  pub_semver 2.2.0 (2.2.1 available)
+  record_use 0.6.0 (1.1.1 available)
+  share_plus 12.0.2 (13.3.1 available)
+  share_plus_platform_interface 6.1.0 (7.2.0 available)
+  shared_preferences 2.5.5 (2.5.6 available)
+  shared_preferences_android 2.4.23 (2.5.5 available)
+  shared_preferences_foundation 2.5.6 (2.6.2 available)
+  stack_trace 1.12.1 (1.12.2 available)
+  test_api 0.7.10 (0.7.15 available)
+  url_launcher 6.3.2 (6.3.3 available)
+  url_launcher_android 6.3.30 (6.3.35 available)
+  url_launcher_ios 6.4.1 (6.4.2 available)
+  url_launcher_linux 3.2.2 (3.2.3 available)
+  url_launcher_macos 3.2.5 (3.2.6 available)
+  url_launcher_windows 3.1.5 (3.1.6 available)
+  uuid 4.5.3 (4.6.0 available)
+  vector_math 2.2.0 (2.4.4 available)
+  vm_service 15.2.0 (15.4.0 available)
+  web 1.1.1 (1.1.2 available)
+  webdriver 3.1.0 (3.2.0 available)
+  win32 5.15.0 (6.4.0 available)
+  xml 6.6.1 (7.1.0 available)
+  yaml 3.1.3 (3.1.4 available)
+Got dependencies!
+52 packages have newer versions incompatible with dependency constraints.
+Try `flutter pub outdated` for more information.
+00:00 +0: loading /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart
+00:00 +0: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: matches an exact known_hosts host and port
+00:00 +1: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: matches non-default port notation and rsa aliases
+00:00 +2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: rejects a changed fingerprint and unsupported host patterns
+00:00 +3: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: rejects a file without usable host keys
+00:00 +4: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: private-key connection rejects malformed PEM before opening a socket
+00:00 +5: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_sftp_host_key_test.dart: injects only the SFTP username for a private-key task
+00:00 +6: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +7: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +8: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +9: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +10: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +11: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +12: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +13: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +14: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +15: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +16: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +17: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +18: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:00 +19: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +20: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +21: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +22: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +23: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +24: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/startup_recovery_test.dart: corrupt queue shows retry without overwriting original data
+00:01 +25: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +26: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +27: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +28: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +29: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +30: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +31: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +32: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +33: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +34: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +35: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: failed task submission stays editable and can close
+00:01 +36: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:01 +37: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:01 +38: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:01 +39: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:01 +40: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:02 +41: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: latest version dialog has open-page and confirm actions
+00:02 +42: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +43: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +44: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +45: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +46: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +47: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +48: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +49: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +50: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding runs an actual HTTP task and verifies the downloaded file
+00:02 +51: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: settings shows current version and invokes update check
+00:02 +52: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: settings shows current version and invokes update check
+00:02 +53: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: settings shows current version and invokes update check
+00:02 +54: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_update_test.dart: settings shows current version and invokes update check
+00:02 +55: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding maps a Flutter task into the isolated Rust queue backend
+00:02 +56: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding maps a Flutter task into the isolated Rust queue backend
+00:02 +57: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding maps a Flutter task into the isolated Rust queue backend
+00:02 +58: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding maps a Flutter task into the isolated Rust queue backend
+00:02 +59: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/mobile_ui_test.dart: settings submits values without a protocol details entry
+00:02 +60: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +61: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +62: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +63: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +64: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +65: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +66: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +67: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +68: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +69: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +70: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +71: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +72: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +73: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +74: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/core_ffi_test.dart: native Rust binding controller executes an HTTP task through the Rust queue
+00:03 +75: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +76: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +77: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +78: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +79: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +80: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +81: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +82: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +83: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +84: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +85: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +86: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +87: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +88: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +89: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +90: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +91: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +92: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +93: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +94: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +95: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +96: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +97: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +98: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +99: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +100: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +101: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +102: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +103: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +104: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +105: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +106: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +107: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +108: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +109: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +110: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +111: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +112: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +113: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +114: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +115: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +116: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +117: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +118: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +119: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +120: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +121: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +122: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +123: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +124: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +125: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +126: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:03 +127: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:04 +128: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:04 +129: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:04 +130: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/queue_search_share_test.dart: search and protocol combine in narrow dark queue
+00:04 +131: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +132: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +133: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +134: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +135: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +136: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +137: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +138: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +139: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +140: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +141: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +142: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +143: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +144: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +145: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +146: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +147: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:04 +148: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +149: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +150: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +151: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +152: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +153: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +154: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +155: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +156: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +157: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +158: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +159: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +160: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +161: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +162: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +163: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +164: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +165: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +166: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +167: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +168: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +169: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +170: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +171: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +172: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:05 +173: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:06 +174: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:06 +175: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:06 +176: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:06 +177: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust HTTP pauses after bytes arrive and resumes Range after controller restart
+00:06 +178: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +179: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +180: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +181: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +182: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +183: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +184: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +185: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +186: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +186: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real SFTP controller enforces correct wrong and cleared host fingerprints for both run entries
+  Skip: requires FLUXDOWN_FIXTURE_BASE
+00:06 +186 ~1: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:06 +186 ~1: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/native_queue_regression_test.dart: real Rust TS HLS finishes as playable MP4 and wrong final hash remains failed
+  Skip: requires FLUXDOWN_FIXTURE_BASE
+00:06 +186 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux more than 64 MiB and multiple sort runs preserve audio/video
+00:07 +187 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux out-of-order PES samples produce the same ordered MP4
+00:07 +188 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux cancellation during parsing leaves source and previous target intact
+00:07 +189 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux missing source cleans its already-created spool
+00:07 +190 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux cancellation during merge closes files and preserves target
+00:09 +191 ~2: /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/test/hls_streaming_remux_test.dart: real media remux cancellation during output closes files and preserves target
+00:12 +192 ~2: All tests passed!

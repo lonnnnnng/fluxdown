@@ -77,7 +77,7 @@ flowchart TD
 - 进度：`total_bytes`、`downloaded_bytes`。
 - 速率：`current_speed_bytes_per_second`；桌面 UI 根据剩余字节与速率计算 ETA。
 - 错误：`error`。
-- 时间：`created_at_ms`、`updated_at_ms`、`started_at_ms`、`finished_at_ms`。
+- 时间：`created_at_ms`、`updated_at_ms`、`queued_at_ms`、`started_at_ms`、`finished_at_ms`。排队老化只计算本轮 `queued_at_ms`，暂停后继续和显式重下重新计时，旧记录回退更新时间。
 
 这个模型被 CLI、桌面 GUI 和桌面队列运行器共享。移动端有独立 Dart `DownloadTask`，FFI 的 `FluxDownCoreTask` 是 Rust 任务的字段投影。native 可用时 Rust `rust-queue.json` 管理支持执行的任务，Flutter `queue.json` 保留 `handedOff`、无 metadata 的旧 Torrent/Magnet 等例外任务及删除 tombstone；旧双队列通过任务 ID、时间戳和迁移事务快照收敛。字段和边界见 [任务模型与 FFI](task-schema.md)。
 
@@ -105,7 +105,7 @@ flowchart TD
 
 - `run_task(id)`：执行单个任务。
 - `run_queued(concurrency)`：按有界并发执行 `queued` 任务；本句柄有活动传输时每 250ms 扫描新任务，及时填补空槽。没有本地传输且槽位全被其他句柄占用时返回，由调用方后续调度。
-- 调度扫描只投影 ID/状态，取消观察者只读单个状态，避免反复深拷贝历史 Torrent 文件清单。有空槽时才读取完整的排队任务；扫描后已暂停/删除的任务跳过，领取锁继续核对并发和最新状态。
+- 调度扫描只投影 ID/状态，`runner/observer.rs` 让同进程同队列的所有活动任务共用一次 200 ms 状态读取，避免逐任务读取整库。有空槽时才读取完整的排队任务；扫描后已暂停/删除的任务跳过，领取锁继续核对并发和最新状态。
 - `include_task_reports` 默认开启，保持 CLI/旧 FFI 的完整报告；桌面与 Flutter 队列关闭它，只保留统计，详情从持久化队列读取，避免持续执行时再积累一份全部完成任务。单任务报告不受此选项影响。
 - 执行互斥：每个任务在队列目录旁持有独立系统文件锁，贯穿下载、暂停收尾和自动重试。领取任务时在队列写锁内核对状态、时间戳和并发容量，防止多调度器重复下载；暂停后立即继续需等旧执行释放锁。
 - 终态回写：只更新仍在运行的记录；用户已暂停、重新排队或删除时保留最新操作。暂时无并发槽位不会消耗自动重试预算。
@@ -125,7 +125,7 @@ flowchart TD
 - 处理取消、部分文件和断点续传。
 - 桌面/core HLS 支持 master variant 选择、分片缓存恢复和可选 TS 直出；移动端在 native 库可用时通过 Rust 队列执行相同的 variant/TS 选项，库不可用时回退 Dart 下载器。
 - HLS 缓存绑定播放列表和分片来源，复用前验证长度与 SHA-256；缓存索引按秒批量原子落盘，收尾再保存一次。突然中断时未登记的少量分片需重新下载。最终产物使用 64 KiB 缓冲顺序合并，不把全视频分片常驻内存；转封装暂停会终止 FFmpeg，产物就绪前保留缓存。
-- HLS 恢复还检查远端强 ETag 和最终地址；HEAD 不可用、实体变更、旧缓存无身份或加密片会重新 GET。同源播放列表/分片/密钥保留认证，跨 origin 不转发。
+- HLS 恢复先检查密钥身份、远端强 ETag 和最终地址，再做本地长度/摘要验证；HEAD 不可用、实体变更或旧缓存无身份时重新 GET。加密缓存只有密钥身份也一致才能复用。同源播放列表/分片/密钥保留认证，跨 origin 不转发。
 - HTTP 续传：旁挂检查点绑定原始来源、最终响应地址、强 ETag、已登记长度及本地前缀 SHA-256；只有身份与范围一致才追加。416 还必须确认同一实体及完整长度，不能仅凭大小宣称成功。检查点按秒保存，异常退出后的未登记尾部会截去；旧 Last-Modified 检查点、弱 ETag 或无可信检查点均完整重下，并行 Range 缺少强 ETag 时使用单连接。
 - 输出保护：输出目录内的 `.fluxdown-owner` 旁挂文件同时承担系统锁与任务所有者记录，不同任务不能并发或串行覆盖同一已有产物；冲突时要求修改文件名/目录。Torrent 在临时目录获取 metadata，按引擎实际多文件根目录保护产物后再启动下载。HTTP 连接超时 15 秒、无数据等待 30 秒，请求头与响应体等待均可暂停。
 - HLS 的相对 URI 以每级重定向后的响应 URL 解析，输出文件名仍取用户输入/原始链接。多次切换初始化段的播放列表明确拒绝，尚不支持该类容器拼接，不再静默忽略后续 MAP。
@@ -137,6 +137,7 @@ flowchart TD
 - FTP/FTPS/SFTP 续传保存来源摘要、修改时间、总量及本地可信前缀 SHA-256；校验不符完整重下。FTP 网络阶段可取消且有 30 秒等待上限；SFTP DNS/连接可取消，阻塞 SSH 由关闭真实 socket 唤醒。最终哈希也响应取消，串行 HTTP 复用传输摘要。
 - Torrent/Magnet：选中文件进度依据引擎 metadata 计算，初始化校验量不作为已下载量或无 Peer 超时；远程种子读取与加入 session 共用 90 秒 metadata 期限，取消时停止 session。Tracker 成功后的刷新间隔为 30 秒，失败退避由 librqbit 管理。
 - Torrent 引擎保留活动会话，供详情接口读取分文件字节数、tracker、peer 和会话速率；静态 metadata 只有文件清单与大小，不代表已下载进度。
+- `metadata_cache.rs` 对同源静态解析串行化并限制 4 个并行解析；仅缓存内容寻址的磁力原始种子数据，最多 16 份/32 MiB/5 分钟，下载确认后可复用。HTTP/本地种子没有被当作不可变资源缓存。预览取消会释放等待及会话，不能影响正式任务。
 
 主要依赖：
 
@@ -155,6 +156,7 @@ flowchart TD
 - 参数解析使用 `clap`。
 - 命令输出使用 JSON 或简单协议名。
 - 下载和队列逻辑全部委托给 `fluxdown-core`。
+- `start/run` 保留 stdout 的 JSON 报告，任务失败或队列含失败任务时返回退出码 1；暂停和外部移交仍按各自语义返回。
 
 CLI 是验证核心能力的主入口，也是发布二进制产物中最容易自动化测试的部分。
 
@@ -179,12 +181,13 @@ Tauri commands 包括：
 - `start_download`
 - `run_queue`
 - `torrent_task_details`、`list_hls_variants`
+- `metadata_preview`、`cancel_metadata_preview`
 
 这些 commands 直接调用 Rust core，因此桌面 GUI 和 CLI 的协议能力基本一致。
 
-前端从队列获取活动任务状态，在运行或排队中轮询 Torrent 会话详情。详情关闭或切换任务后丢弃迟到响应；静态详情的未知进度显示为未知，不从总任务状态推断每个文件已完成。分文件进度 UI 修复纳入 `1.0.16`，见 [验证记录](bugfix-verification-20260908.md)。
+前端从队列获取活动任务状态，在运行或排队中轮询 Torrent 会话详情；详情也走可取消预览通路，运行中先读引擎会话。关闭或切换任务时取消后台请求并丢弃迟到响应；静态详情的未知进度显示为未知，不从总任务状态推断每个文件已完成。兼容旧 command 仍保留，当前新建与详情 UI 使用新取消入口。
 
-列表查询保持一个在途请求，操作代次阻止旧结果回滚；普通定时轮询复用该请求，不无限续订慢查询。隐藏窗口时降为五秒刷新并保留完成通知，重新显示立即刷新。
+列表查询保持一个在途请求，操作代次阻止旧结果回滚；普通定时轮询复用该请求，不无限续订慢查询。空闲和隐藏窗口时每五秒刷新，重新显示/聚焦立即刷新，从而感知 CLI 的增删改。
 
 `list_downloads_delta` 保留原有旧任务恢复/路径迁移，从实际存储读取快照后，以完整任务内容指纹生成 changed/removed/order 和游标。后端缓存最新指纹与顺序，过期或缺失游标返回全量。前端 `queueSnapshot.ts` 独立维护已确认快照，变化项替换、未变项保留对象身份，无变化不替换数组；乐观操作使游标失效，避免把临时 UI 状态当成后端事实。旧后端/浏览器夹具仍可回退 `list_downloads`。存储内容未变时已复用解析结果，但磁盘字节读取、列表复制和桌面完整任务指纹仍是 O(N)，不能把热读取基准当成整个界面刷新延迟。
 
@@ -207,6 +210,9 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 - `download_task.dart`：任务模型、文件名推断、格式化。
 - `task_store.dart`：App documents 目录下的 `fluxdown/queue.json`，native 可用时保存移动例外任务及 tombstone；Rust canonical `rust-queue.json` 通过 `deleted_task_ids` 保存删除 tombstone。两侧原子写入都使用长期保留的旁路锁，旧双队列迁移在同级 `.queue-migration/` 写入可恢复快照和事务 marker。
 - `download_controller.dart`：添加、删除、暂停、启动和有界并发队列运行。
+- `native_queue_worker.dart` / `native_maintenance.dart`：活动轮询复用后台 isolate 执行同步 FFI 与解码，维护操作独立异步执行；读代次避免旧快照覆盖新任务。UI 包装/部分排序仍在主线程，不等同于已经完成 Profile 优化。
+- `mobile_preferences.dart`：通用设置串行写入一个版本化快照，持久化成功后才应用；失败重载插件缓存并呈现错误，恢复设置不在中途调度任务。
+- `queue_ui.dart`：队列标题、搜索、协议/状态组合筛选及多选入口，与下载执行模块分离。
 - `mobile_downloader.dart`：移动端协议分发。
 - `safe_download_output.dart`：Dart HTTP/FTP/SFTP/HLS 输出归属与独立暂存；`connection_guard.dart` 关闭真实连接并处理迟到连接；`download_run_tracker.dart` 统一手动/队列下载的前台服务生命周期。
 - `mobile_ftp.dart`、`mobile_sftp.dart`、`mobile_smb.dart`、`mobile_torrent.dart`、`mobile_ed2k.dart`：协议适配。
@@ -222,6 +228,12 @@ Flutter 当前部分复用 Rust core：协议识别和 Torrent/Magnet metadata �
 - 移动端已接入新建弹框扫码/剪切板与可选 SHA-256 文件校验；这些 UI 能力不依赖 Rust 下载控制器。
 
 FFI 保留同步 `queueRun` 兼容旧测试，同时提供非阻塞单任务/队列运行、状态轮询、暂停、继续、重置、删除、句柄回收、Torrent/Magnet metadata 异步读取和队列设置透传接口；实时指标与时间戳通过 `queueList` 读取 canonical 快照。迁移提交后仅在 Flutter 保留移动例外任务；初始化/入队失败时旧任务仍可回退 Dart，新建 Torrent/Magnet metadata 失败则直接报错。SFTP known_hosts 正文在每个句柄启动前物化为独立 OpenSSH 文件，单任务和队列都传路径，句柄终态后释放。Torrent/Magnet 下载执行回退、ed2k 移交和 SFTP 私钥仍是明确的适配边界；构建见 [移动端 Rust FFI](build-release.md#移动端-rust-ffi)。
+
+FFI `preview.rs` 为 Torrent/HLS 解析提供有界的可取消句柄，`fluxdown_preview_cancel` 只影响预览，终态仍通过 status/forget 回收。新建弹框关闭、换链接及提交时取消旧解析，旧响应不能覆盖新草稿。iOS 强制链接及 Android 成品符号检查共同维护当前 28 个导出。
+
+Android 分享导入的种子通过引用关系回收私有缓存：任务、草稿、原生未消费消息和已交付租约共同保留文件，只有明确释放且无引用的普通种子文件可删除。通知动作使用独立有界收件箱，不因草稿列表满而丢掉暂停操作。
+
+备份导入/导出统一 10,000 项和 32 MiB，移动混合队列合计受限；通用设置使用字节/秒 schema，端侧单位显式换算。队列恢复与设置不是跨文件事务，部分失败明确显示已完成部分。Torrent 详情可多选已完成文件分享，校验实际大小及输出目录包含关系，iPad 使用按钮位置作为分享面板锚点。
 
 Flutter 的 native 写回去重缓存只保存完整 payload 的 SHA-256 摘要，删除成功或重新读取队列后清除已不存在的 ID，不长期保存第二份完整 JSON。Dart Torrent 回退每任务只保留一个执行中和一个待处理状态，普通进度覆盖旧 pending，完成/错误优先保留，关闭时丢弃 pending；原生完成但文件尚未就绪时继续轮询。Dart HLS 明文直接复用下载字节，缓存存在时读取长度而非加载整片。测量与边界见 [内存优化报告](memory-optimization-20261129.md)。
 

@@ -11,6 +11,7 @@ class QueueSelection extends StatefulWidget {
   final Future<void> Function(List<String>, String) onAction;
   final Widget Function(Widget toolbar, Widget Function(String, Widget) wrap)
   builder;
+  // 作者: long。父页面以 selection toolbar 的稳定 key 判断是否需要独占一行，避免窄屏多选操作压缩标题。
   @override
   State<QueueSelection> createState() => _QueueSelectionState();
 }
@@ -51,6 +52,9 @@ class _QueueSelectionState extends State<QueueSelection> {
   Widget build(BuildContext context) {
     selected.removeWhere((id) => !widget.ids.contains(id));
     final toolbar = Wrap(
+      key: ValueKey(
+        selecting ? 'queue-selection-expanded' : 'queue-selection-collapsed',
+      ),
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
         IconButton(

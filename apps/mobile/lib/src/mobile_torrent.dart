@@ -641,6 +641,7 @@ Future<TorrentMetadata?> inspectTorrentMetadataFromSource(
   String source, {
   http.Client? client,
   Duration magnetMetadataTimeout = const Duration(minutes: 3),
+  PreviewCancellation? cancellation,
 }) async {
   final normalized = source.trim();
   // 作者: long
@@ -649,6 +650,7 @@ Future<TorrentMetadata?> inspectTorrentMetadataFromSource(
   final rustDetails = await FluxDownCoreBridge.inspectTorrentMetadata(
     normalized,
     timeout: magnetMetadataTimeout,
+    cancellation: cancellation,
   );
   final rustMetadata = _metadataFromRustDetails(rustDetails);
   if (rustMetadata == null) {

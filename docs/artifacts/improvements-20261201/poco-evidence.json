@@ -1,0 +1,24 @@
+{
+  "date": "2026-12-01",
+  "baseline": "165d78d",
+  "build": "uncommitted worktree, Debug arm64",
+  "device": "POCO F2 Pro",
+  "serial": "31936bb6",
+  "android": "16",
+  "package": "dev.fluxdown.mobile.validation",
+  "productionPackageBefore": "not-installed",
+  "productionPackageAfter": "not-installed",
+  "packagedFfiExports": 28,
+  "productIntegration": { "passed": 2, "skipped": 1, "skipReason": "external HLS media fixture unavailable" },
+  "uiIntegration": { "passed": 1 },
+  "ordinaryUiDownloads": [
+    { "name": "poco-verification.txt", "bytes": 38, "sha256": "51de58251c386888ef83d69b6e9c411cb1fa80b7ec27c22611f3b2a1a072b58f" },
+    { "name": "poco-background.bin", "bytes": 4194304, "sha256": "b14138a3ca83b79cc5b448a07ab8d1dd9e1220652bc0ca1b248c15c12b9e5a68" },
+    { "name": "poco-notification.bin", "bytes": 4194304, "sha256": "b14138a3ca83b79cc5b448a07ab8d1dd9e1220652bc0ca1b248c15c12b9e5a68", "backgroundSecondsApprox": 65 },
+    { "name": "poco-pause.bin", "bytes": 4194304, "sha256": "b14138a3ca83b79cc5b448a07ab8d1dd9e1220652bc0ca1b248c15c12b9e5a68", "pausedBy": "notification action", "pausedBytes": 1328128, "closedConnections": 16, "resumedBy": "task row tap", "checkpointBoundary": "No complete parallel chunks before pause; incomplete chunks fetched again." }
+  ],
+  "uiChecks": ["share link opens confirmation", "search", "HTTP protocol filter", "multiselect", "completion notification"],
+  "fixtureTransport": "local computer HTTP servers forwarded by adb reverse",
+  "fixtureCleanup": "Stopped only test servers; removed reverse ports 56534, 56535, 56536",
+  "notClaimed": ["public-resource compatibility", "all protocols", "long-term Doze/background survival", "Release APK acceptance", "16 KB kernel device run", "iPad native share"]
+}

@@ -1082,7 +1082,6 @@ class _SettingsNumberInputState extends State<SettingsNumberInput> {
                   vertical: 10,
                 ),
               ),
-              onChanged: (_) => commit(unfocus: false),
               onSubmitted: (_) => commit(),
               onEditingComplete: () => commit(),
               onTapOutside: (_) => commit(),

@@ -1,0 +1,17 @@
+Running Gradle task 'assembleDebug'...
+PASS liblibtorrent_flutter.so ELF=['0x4000', '0x4000', '0x4000'] ZIP=True
+SHA-256 d5e6cd8bdfd14c9d74586d0857dbeab768de1a519b99b8a6cb8ddc711272afc0
+Running Gradle task 'assembleDebug'...                              7.6s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+已核对验证包 dev.fluxdown.mobile.validation，目标设备 31936bb6
+00:00 +0: loading /Users/long/Documents/CodexProjects/downloader/fluxdown/apps/mobile/integration_test/ui_smoke_test.dart
+Running Gradle task 'assembleDebug'...
+PASS liblibtorrent_flutter.so ELF=['0x4000', '0x4000', '0x4000'] ZIP=True
+SHA-256 d5e6cd8bdfd14c9d74586d0857dbeab768de1a519b99b8a6cb8ddc711272afc0
+Running Gradle task 'assembleDebug'...                             12.5s
+✓ Built build/app/outputs/flutter-apk/app-debug.apk
+Installing build/app/outputs/flutter-apk/app-debug.apk...           5.1s
+00:00 +0: mobile can navigate queue, settings, and new task form
+00:13 +1: (tearDownAll)
+00:13 +1: All tests passed!
+正式包前后均未安装，隔离检查通过

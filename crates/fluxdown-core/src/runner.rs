@@ -12,6 +12,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
+mod observer;
 mod progress;
 use crate::store::ProgressUpdate;
 use progress::ProgressWriter;
@@ -504,34 +505,9 @@ async fn run_one(
             }
         })
     };
-    let cancel_task = {
-        let store = store.clone();
-        let task_id = task.id.clone();
-        let cancel = cancel.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(200));
-            loop {
-                interval.tick().await;
-                if cancel.is_cancelled() || shutdown.is_cancelled() {
-                    cancel.cancel();
-                    break;
-                }
-                match store.state(&task_id).await {
-                    Ok(state) if state != DownloadState::Running => {
-                        cancel.cancel();
-                        break;
-                    }
-                    Err(_) => {
-                        cancel.cancel();
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        })
-    };
+    let observation =
+        observer::StateObserver::observe(store.clone(), task.id.clone(), cancel.clone(), shutdown);
     work_guard.observers.push(progress_task.abort_handle());
-    work_guard.observers.push(cancel_task.abort_handle());
 
     let progress_callback = {
         let progress_tx = progress_tx.clone();
@@ -615,7 +591,7 @@ async fn run_one(
 
     drop(progress_tx);
     let _ = progress_task.await;
-    cancel_task.abort();
+    drop(observation);
 
     // 作者: long
     // 用户删除运行中任务时，删除动作本身就是取消并移出队列；下载协程收尾不能把任务重新写回，也不能让队列运行因为 NotFound 失败。
@@ -943,9 +919,11 @@ mod tests {
     async fn run_queue_starts_task_added_while_another_task_is_running() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
+        let (release, held) = tokio::sync::watch::channel(false);
         let server = tokio::spawn(async move {
             for _ in 0..2 {
                 let (mut stream, _) = listener.accept().await.unwrap();
+                let mut held = held.clone();
                 tokio::spawn(async move {
                     let mut request = [0; 1024];
                     let _ = stream.read(&mut request).await;
@@ -956,7 +934,8 @@ mod tests {
                     );
                     stream.write_all(response.as_bytes()).await.unwrap();
                     stream.write_all(&payload[..4096]).await.unwrap();
-                    tokio::time::sleep(Duration::from_millis(800)).await;
+                    // 作者: long。保持首个任务未完成，验证新增任务填补空槽，不用短睡眠与并行磁盘测试竞争。
+                    held.wait_for(|released| *released).await.unwrap();
                     let _ = stream.write_all(&payload[4096..]).await;
                 });
             }
@@ -999,7 +978,7 @@ mod tests {
             .await
             .unwrap();
 
-        tokio::time::timeout(Duration::from_millis(700), async {
+        tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 if store.get(&second.id).await.unwrap().state == DownloadState::Running {
                     break;
@@ -1009,6 +988,11 @@ mod tests {
         })
         .await
         .expect("new task should fill the spare concurrency slot");
+        assert_eq!(
+            store.get(&first.id).await.unwrap().state,
+            DownloadState::Running
+        );
+        release.send(true).unwrap();
         let report = run.await.unwrap();
         assert_eq!(report.started, 2);
         assert_eq!(report.finished, 2);

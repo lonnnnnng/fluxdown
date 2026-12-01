@@ -391,6 +391,10 @@ async fn run_cli() -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&report.redacted_for_display())?
             );
+            // 作者: long。stdout 保留可解析报告，退出码同时反映下载失败，避免脚本把失败任务当作成功。
+            if report.task.state == DownloadState::Failed {
+                bail!("下载任务失败，详情见 JSON 报告");
+            }
         }
         Command::Run {
             concurrency,
@@ -424,6 +428,9 @@ async fn run_cli() -> Result<()> {
                 "{}",
                 serde_json::to_string_pretty(&report.redacted_for_display())?
             );
+            if report.failed > 0 {
+                bail!("{} 个下载任务失败，详情见 JSON 报告", report.failed);
+            }
         }
         Command::Pause { id } => {
             let task = pause_task(&store, &id).await?;

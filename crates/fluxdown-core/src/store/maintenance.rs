@@ -1,5 +1,8 @@
 use super::*;
 
+pub const MAX_BACKUP_TASKS: usize = 10_000;
+pub const MAX_BACKUP_BYTES: usize = 32 * 1024 * 1024;
+
 #[derive(Serialize, Deserialize)]
 pub struct QueueBackup {
     pub format: String,
@@ -35,11 +38,14 @@ impl TaskStore {
                 task.output_dir = cwd.join(&task.output_dir);
             }
         }
-        Ok(QueueBackup {
+        let backup = QueueBackup {
             format: "fluxdown-queue".into(),
             version: 1,
             tasks,
-        })
+        };
+        // 作者: long。不能生成导入端拒绝的备份；数量、结构和字节预算与恢复使用同一校验。
+        validate_backup(&backup)?;
+        Ok(backup)
     }
     pub async fn preview_backup(
         &self,
@@ -110,7 +116,10 @@ impl TaskStore {
 }
 
 fn validate_backup(backup: &QueueBackup) -> Result<(), TaskStoreError> {
-    if backup.format != "fluxdown-queue" || backup.version != 1 || backup.tasks.len() > 10000 {
+    if backup.format != "fluxdown-queue"
+        || backup.version != 1
+        || backup.tasks.len() > MAX_BACKUP_TASKS
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "不支持的备份格式或任务数量超过 10000",
@@ -149,6 +158,21 @@ fn validate_backup(backup: &QueueBackup) -> Result<(), TaskStoreError> {
             .into());
         }
     }
+    // 作者: long。只计数不缓存序列化结果，防止检查备份大小时再复制一份大型文件清单。
+    struct BoundedSize(usize);
+    impl std::io::Write for BoundedSize {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(bytes.len());
+            if self.0 > MAX_BACKUP_BYTES {
+                return Err(std::io::Error::other("备份超过 32 MiB"));
+            }
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    serde_json::to_writer(&mut BoundedSize(0), backup)?;
     Ok(())
 }
 
@@ -162,6 +186,38 @@ fn safe_relative(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn export_rejects_queue_that_cannot_be_imported() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(root.path().join("queue.json"));
+        let task = crate::DownloadTask::from_request(crate::DownloadRequest::new(
+            "https://example.test/a",
+            root.path(),
+        ));
+        let mut tasks = (0..MAX_BACKUP_TASKS)
+            .map(|index| {
+                let mut value = task.clone();
+                value.id = format!("task-{index}");
+                value
+            })
+            .collect::<Vec<_>>();
+        store.upsert_many(tasks.clone()).await.unwrap();
+        assert_eq!(
+            store.export_backup().await.unwrap().tasks.len(),
+            MAX_BACKUP_TASKS
+        );
+        let mut extra = task;
+        extra.id = "extra".into();
+        tasks.push(extra.clone());
+        store.upsert(extra).await.unwrap();
+        assert!(store.export_backup().await.is_err());
+        let backup = QueueBackup {
+            format: "fluxdown-queue".into(),
+            version: 1,
+            tasks,
+        };
+        assert!(store.preview_backup(&backup).await.is_err());
+    }
     #[tokio::test]
     async fn restored_queue_skips_deleted_ids_and_resets_relocated_media() {
         let root = tempfile::tempdir().unwrap();

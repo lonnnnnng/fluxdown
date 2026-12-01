@@ -10,6 +10,11 @@ import 'dart:async';
 
 import 'ffi/fluxdown_ffi.dart';
 
+class PreviewCancellation {
+  bool cancelled = false;
+  void cancel() => cancelled = true;
+}
+
 class FluxDownCoreBridge {
   FluxDownCoreBridge._();
 
@@ -65,6 +70,7 @@ class FluxDownCoreBridge {
     Duration timeout = const Duration(minutes: 3),
     Duration pollInterval = const Duration(milliseconds: 200),
     FluxDownCoreFfi? core,
+    PreviewCancellation? cancellation,
   }) async {
     final engine = core ?? _ffi;
     if (engine == null) return null;
@@ -74,12 +80,14 @@ class FluxDownCoreBridge {
       engine.torrentDetailsAsync(source, taskId: taskId),
       timeout,
       pollInterval,
+      cancellation,
     );
   }
 
   static Future<List<Map<String, Object?>>> inspectHlsVariants(
-    String source,
-  ) async {
+    String source, {
+    PreviewCancellation? cancellation,
+  }) async {
     final engine = _ffi;
     if (engine == null) throw const FluxDownCoreException('下载引擎不可用');
     final report = await _awaitMetadata(
@@ -87,6 +95,7 @@ class FluxDownCoreBridge {
       engine.hlsVariantsAsync(source),
       const Duration(seconds: 35),
       const Duration(milliseconds: 200),
+      cancellation,
     );
     return ((report?['variants'] as List?) ?? [])
         .map((value) => (value as Map).cast<String, Object?>())
@@ -98,6 +107,7 @@ class FluxDownCoreBridge {
     Map<String, Object?> start,
     Duration timeout,
     Duration pollInterval,
+    PreviewCancellation? cancellation,
   ) async {
     final runId = start['runId'];
     if (runId is! String || runId.trim().isEmpty) return null;
@@ -106,6 +116,9 @@ class FluxDownCoreBridge {
     var terminal = false;
     try {
       while (DateTime.now().isBefore(deadline)) {
+        if (cancellation?.cancelled == true) {
+          throw const FluxDownCoreException('已取消资源解析');
+        }
         final status = engine.queueRunStatus(runId);
         final state = status['state'] as String?;
         if (state == 'finished') {
@@ -136,6 +149,7 @@ class FluxDownCoreBridge {
           // 句柄回收失败不改变已经得到的 metadata 结果；下次进程启动时由 Rust 注册表兜底释放。
         }
       } else {
+        engine.cancelPreview(runId);
         unawaited(releaseRunWhenFinished(engine, runId));
       }
     }

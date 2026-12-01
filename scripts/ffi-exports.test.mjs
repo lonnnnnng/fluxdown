@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { ffiExports, missingFfiExports } from './ffi-exports.mjs'
 
 test('all Rust C exports are retained by iOS and covered by artifact checks', () => {
-  const source = ['../crates/fluxdown-ffi/src/lib.rs', '../crates/fluxdown-ffi/src/queue_api.rs'].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n')
+  const source = ['../crates/fluxdown-ffi/src/lib.rs', '../crates/fluxdown-ffi/src/queue_api.rs', '../crates/fluxdown-ffi/src/preview.rs'].map(path => readFileSync(new URL(path, import.meta.url), 'utf8')).join('\n')
   const declared = [...source.matchAll(/pub extern "C" fn fluxdown_(\w+)/g)].map(match => match[1]).sort()
   assert.deepEqual([...ffiExports].sort(), declared)
   const config = readFileSync(new URL('../apps/mobile/ios/Flutter/FluxDownFfi.xcconfig', import.meta.url), 'utf8')

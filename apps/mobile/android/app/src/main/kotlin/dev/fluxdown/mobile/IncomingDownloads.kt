@@ -12,9 +12,16 @@ class IncomingDownloads(private val context: Context) {
     private var lastIntent: Intent? = null
     companion object {
         private val pending = ConcurrentLinkedQueue<Map<String, String>>()
+        private val leased = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+        private val actions = ConcurrentLinkedQueue<Map<String, String>>()
         private val imports = java.util.concurrent.ThreadPoolExecutor(1, 1, 30, java.util.concurrent.TimeUnit.SECONDS, java.util.concurrent.ArrayBlockingQueue(16))
-        fun enqueue(value: Map<String, String>) { if (pending.size < 200) pending.add(value) }
-        fun queueAction(action: String) { if (action == "pause" || action == "resume") enqueue(mapOf("action" to action)) }
+        @Synchronized fun enqueue(value: Map<String, String>): Boolean = pending.size < 200 && pending.add(value)
+        @Synchronized fun queueAction(action: String) {
+            if (action == "pause" || action == "resume") {
+                actions.clear()
+                actions.add(mapOf("action" to action))
+            }
+        }
     }
     fun accept(intent: Intent?) {
         if (intent == null || intent === lastIntent) return
@@ -36,7 +43,8 @@ class IncomingDownloads(private val context: Context) {
         try { imports.execute {
             try {
                 val directory = File(context.filesDir, "incoming-torrents").apply { mkdirs() }
-                require((directory.listFiles()?.sumOf { it.length() } ?: 0L) < 64L * 1024 * 1024) { "已导入种子缓存超过 64 MiB，请先处理现有资源" }
+                val used = directory.listFiles()?.sumOf { it.length() } ?: 0L
+                require(used < 64L * 1024 * 1024) { "已导入种子缓存超过 64 MiB，请先处理现有资源" }
                 val file = File(directory, "${UUID.randomUUID()}.torrent")
                 try {
                     context.contentResolver.openInputStream(uri).use { input ->
@@ -49,14 +57,43 @@ class IncomingDownloads(private val context: Context) {
                                 if (count < 0) break
                                 total += count
                                 require(total <= 8 * 1024 * 1024) { "种子文件超过 8 MiB" }
+                                require(used + total <= 64L * 1024 * 1024) { "已导入种子缓存超过 64 MiB" }
                                 output.write(buffer, 0, count)
                             }
                         }
                     }
-                    enqueue(mapOf("source" to file.absolutePath))
+                    if (!enqueue(mapOf("source" to file.absolutePath))) file.delete()
                 } catch (error: Exception) { file.delete(); throw error }
             } catch (error: Exception) { enqueue(mapOf("error" to (error.message ?: "种子导入失败"))) }
         } } catch (_: java.util.concurrent.RejectedExecutionException) { enqueue(mapOf("error" to "待导入资源过多，请稍后重试")) }
     }
-    fun take(): List<Map<String, String>> = buildList { while (true) add(pending.poll() ?: break) }
+    fun take(): List<Map<String, String>> = synchronized(Companion) { buildList {
+        while (true) add(actions.poll() ?: break)
+        while (true) {
+            val item = pending.poll() ?: break
+            item["source"]?.let { leased.add(it) }
+            add(item)
+        }
+    } }
+
+    fun cleanup(keep: List<String>, released: List<String>, complete: (String?) -> Unit) {
+        try { imports.execute {
+            try {
+                synchronized(Companion) {
+                leased.removeAll(released.toSet())
+                val retained = (keep + leased + pending.mapNotNull { it["source"] }).toSet()
+                val directory = File(context.filesDir, "incoming-torrents")
+                // 作者: long。与导入串行，只删除私有缓存目录中的无引用普通种子；绝不删除调用方传入路径。
+                directory.listFiles()?.forEach { file ->
+                    if (file.name.endsWith(".torrent") && !java.nio.file.Files.isSymbolicLink(file.toPath()) &&
+                        file.isFile && file.canonicalFile.parentFile == directory.canonicalFile &&
+                        file.absolutePath !in retained) {
+                        check(file.delete()) { "清理种子缓存失败" }
+                    }
+                }
+                }
+                complete(null)
+            } catch (error: Exception) { complete(error.message ?: "清理种子缓存失败") }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) { complete("种子导入繁忙，请稍后重试") }
+    }
 }

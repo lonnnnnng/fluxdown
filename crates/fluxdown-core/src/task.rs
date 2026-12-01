@@ -140,6 +140,9 @@ pub struct DownloadTask {
     pub error: Option<String>,
     pub created_at_ms: u128,
     pub updated_at_ms: u128,
+    /// 作者: long。本轮等待单独计时，暂停、失败和下载耗时不能累积为队列优先级。
+    #[serde(default)]
+    pub queued_at_ms: Option<u128>,
     /// 作者: long。单调版本用于跨运行时比较并发修改，墙钟时间不能充当唯一状态版本。
     #[serde(default)]
     pub revision: u64,
@@ -202,6 +205,7 @@ impl DownloadTask {
             error: None,
             created_at_ms: millis,
             updated_at_ms: millis,
+            queued_at_ms: Some(millis),
             revision: 0,
             started_at_ms: None,
             finished_at_ms: None,
@@ -234,6 +238,9 @@ impl DownloadTask {
     pub fn set_state(&mut self, state: DownloadState) {
         self.revision = self.revision.saturating_add(1);
         let millis = now_ms().max(self.updated_at_ms.saturating_add(1));
+        if state == DownloadState::Queued && self.state != DownloadState::Queued {
+            self.queued_at_ms = Some(millis);
+        }
         self.state = state;
         match state {
             DownloadState::Running => {
@@ -274,6 +281,17 @@ impl DownloadTask {
             }
         }
         self.updated_at_ms = millis;
+    }
+
+    pub fn effective_queue_priority(&self, now: u128) -> i8 {
+        // 作者: long。旧队列缺少入队时间时使用最后状态时间；只对正在排队的任务老化。
+        let age = if self.state == DownloadState::Queued {
+            (now.saturating_sub(self.queued_at_ms.unwrap_or(self.updated_at_ms)) / 1_800_000).min(2)
+                as i8
+        } else {
+            0
+        };
+        (self.queue_priority.clamp(-1, 1) + age).min(1)
     }
 
     pub fn mark_handed_off(&mut self, backend: Backend) {
@@ -329,6 +347,7 @@ impl DownloadTask {
         self.handoff_backend = None;
         self.handed_off_at_ms = None;
         self.updated_at_ms = now_ms();
+        self.queued_at_ms = Some(self.updated_at_ms);
     }
 
     pub fn redacted_for_display(&self) -> Self {
@@ -991,5 +1010,23 @@ mod tests {
         task.error = Some("old interruption".to_string());
         task.set_state(DownloadState::Finished);
         assert_eq!(task.error, None);
+    }
+
+    #[test]
+    fn only_current_queue_wait_ages_priority() {
+        let mut task =
+            DownloadTask::from_request(DownloadRequest::new("https://example.test/file", "/tmp"));
+        task.created_at_ms = 1;
+        task.queue_priority = -1;
+        task.queued_at_ms = Some(10_000_000);
+        assert_eq!(task.effective_queue_priority(10_000_001), -1);
+        assert_eq!(task.effective_queue_priority(13_600_000), 1);
+        task.set_state(DownloadState::Paused);
+        assert_eq!(task.effective_queue_priority(u128::MAX), -1);
+        task.set_state(DownloadState::Queued);
+        assert_eq!(task.queued_at_ms, Some(task.updated_at_ms));
+        assert_eq!(task.effective_queue_priority(task.updated_at_ms), -1);
+        task.queued_at_ms = None;
+        assert_eq!(task.effective_queue_priority(task.updated_at_ms), -1);
     }
 }

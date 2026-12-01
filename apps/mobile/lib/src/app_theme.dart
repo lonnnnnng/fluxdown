@@ -1,13 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'mobile_preferences.dart';
 
 const _themeModePreferenceKey = 'fluxdown.themeMode';
 
 Future<ThemeMode> loadMobileThemeMode() async {
   try {
-    final preferences = await SharedPreferences.getInstance();
-    return switch (preferences.getString(_themeModePreferenceKey)) {
+    final preferences = await MobilePreferences.load();
+    return switch (preferences[_themeModePreferenceKey]) {
       'light' => ThemeMode.light,
       'dark' => ThemeMode.dark,
       _ => ThemeMode.system,
@@ -19,10 +19,7 @@ Future<ThemeMode> loadMobileThemeMode() async {
 }
 
 Future<void> saveMobileThemeMode(ThemeMode mode) async {
-  final preferences = await SharedPreferences.getInstance();
-  if (!await preferences.setString(_themeModePreferenceKey, mode.name)) {
-    throw StateError('Theme preference could not be saved');
-  }
+  await MobilePreferences.update({_themeModePreferenceKey: mode.name});
 }
 
 // 作者: long

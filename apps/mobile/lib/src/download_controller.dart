@@ -18,6 +18,8 @@ import 'rust_queue_backend.dart';
 import 'task_store.dart';
 import 'transfer_metrics.dart';
 import 'queue_order.dart';
+import 'backup_codec.dart';
+import 'native_maintenance.dart';
 
 class MobileQueueRunReport {
   const MobileQueueRunReport({
@@ -104,26 +106,30 @@ class DownloadController {
     }
   }
 
-  Map<String, Object?> taskStorage(
+  Future<Map<String, Object?>> taskStorage(
     String id, {
     bool delete = false,
     String? previewToken,
-  }) {
+  }) async {
     final backend = _rustBackend;
     if (backend == null) throw StateError('下载引擎不可用，无法验证文件归属');
-    return backend.core.queueMaintenance(backend.storePath, {
+    return nativeMaintenance(backend.core.libraryPath, backend.storePath, {
       'action': delete ? 'deleteFiles' : 'storage',
       'id': id,
       'previewToken': previewToken,
     });
   }
 
-  Map<String, Object?> exportBackup() => {
+  Future<Map<String, Object?>> exportBackup() async => {
     'format': 'fluxdown-mobile',
     'version': 1,
-    'queue': _rustBackend?.core.queueMaintenance(_rustBackend.storePath, {
-      'action': 'export',
-    }),
+    'queue': _rustBackend == null
+        ? null
+        : await nativeMaintenance(
+            _rustBackend.core.libraryPath,
+            _rustBackend.storePath,
+            {'action': 'export'},
+          ),
     // 作者: long。原生任务已在 canonical 备份中完整保存，不再复制一份全队列与Torrent文件表，降低导出峰值内存。
     'mobileTasks': _tasks
         .where((task) => _rustBackend?.supportsTask(task) != true)
@@ -146,20 +152,24 @@ class DownloadController {
         .toList(),
   };
 
-  Map<String, Object?>? previewBackup(Map<String, Object?> backup) {
+  Future<Map<String, Object?>?> previewBackup(
+    Map<String, Object?> backup,
+  ) async {
+    validateBackupEnvelope(backup);
     final queue = backup['format'] == 'fluxdown-queue'
         ? backup
         : backup['queue'];
     final backend = _rustBackend;
     if (queue is! Map) return null;
     if (backend == null) throw StateError('恢复原生队列需要可用的 Rust 引擎');
-    return backend.core.queueMaintenance(backend.storePath, {
+    return nativeMaintenance(backend.core.libraryPath, backend.storePath, {
       'action': 'preview',
       'backup': queue,
     });
   }
 
   Future<int> restoreBackup(Map<String, Object?> backup, String? output) async {
+    validateBackupEnvelope(backup);
     if (_activeTaskIds.isNotEmpty || _hlsFinalizations.isNotEmpty) {
       throw StateError('请先暂停所有任务，等待传输停止后再恢复');
     }
@@ -207,21 +217,22 @@ class DownloadController {
     final backend = _rustBackend;
     if (nativeBackup is Map) {
       if (backend == null) throw StateError('恢复原生队列需要可用的 Rust 引擎');
-      final preview = backend.core.queueMaintenance(backend.storePath, {
-        'action': 'preview',
-        'backup': nativeBackup,
-      });
+      final preview = await nativeMaintenance(
+        backend.core.libraryPath,
+        backend.storePath,
+        {'action': 'preview', 'backup': nativeBackup},
+      );
       deletedIds.addAll((preview['deletedIds'] as List).cast<String>());
       nativeIds.addAll(
         ((nativeBackup['tasks'] as List).cast<Map>()).map(
           (task) => task['id'] as String,
         ),
       );
-      final result = backend.core.queueMaintenance(backend.storePath, {
-        'action': 'import',
-        'backup': nativeBackup,
-        'outputDir': output,
-      });
+      final result = await nativeMaintenance(
+        backend.core.libraryPath,
+        backend.storePath,
+        {'action': 'import', 'backup': nativeBackup, 'outputDir': output},
+      );
       count = (result['imported'] as num).toInt();
       final restored = backend.list();
       _tasks.removeWhere((task) => deletedIds.contains(task.id));
@@ -238,7 +249,7 @@ class DownloadController {
           )
           .toList();
       if (nativeCandidates.isNotEmpty) {
-        count += backend.restoreMobileTasks(nativeCandidates, output);
+        count += await backend.restoreMobileTasks(nativeCandidates, output);
         nativeIds.addAll(nativeCandidates.map((task) => task.id));
         _applyRustTasks(backend.list());
       }

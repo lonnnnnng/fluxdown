@@ -14,12 +14,15 @@ class NewTaskDialog extends StatefulWidget {
     this.onCreateWithCredential,
     this.initialSource = '',
     this.onBatchImport,
+    this.onInspectCancellable,
     super.key,
   });
 
   final AppStrings strings;
   final String initialSource;
   final VoidCallback? onBatchImport;
+  final Future<TorrentMetadata?> Function(String, PreviewCancellation)?
+  onInspectCancellable;
   final String defaultOutputFolder;
   final Future<String?> Function() onPickOutputFolder;
   final Future<String?> Function() onReadClipboard;
@@ -70,16 +73,28 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   List<Map<String, Object?>> hlsChoices = [];
   String? hlsChoiceSource;
   bool readingHls = false;
+  PreviewCancellation? _preview;
 
   Future<void> readHlsChoices() async {
     final source = sourceController.text.trim();
+    _preview?.cancel();
+    final cancellation = _preview = PreviewCancellation();
     setState(() {
       readingHls = true;
       errorText = null;
     });
     try {
-      final choices = await FluxDownCoreBridge.inspectHlsVariants(source);
-      if (!mounted || sourceController.text.trim() != source) return;
+      final choices = await FluxDownCoreBridge.inspectHlsVariants(
+        source,
+        cancellation: cancellation,
+      );
+      if (!mounted ||
+          busy ||
+          cancellation.cancelled ||
+          _preview != cancellation ||
+          sourceController.text.trim() != source) {
+        return;
+      }
       setState(() {
         hlsChoices = choices;
         hlsChoiceSource = source;
@@ -89,9 +104,16 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
         hlsAudioController.clear();
       });
     } catch (error) {
-      if (mounted) setState(() => errorText = '$error');
+      if (mounted &&
+          !cancellation.cancelled &&
+          _preview == cancellation &&
+          sourceController.text.trim() == source) {
+        setState(() => errorText = '$error');
+      }
     } finally {
-      if (mounted) setState(() => readingHls = false);
+      if (mounted && _preview == cancellation) {
+        setState(() => readingHls = false);
+      }
     }
   }
 
@@ -121,6 +143,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
 
   @override
   void dispose() {
+    _preview?.cancel();
     sourceController.dispose();
     fileNameController.dispose();
     outputFolderController.dispose();
@@ -131,6 +154,8 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   }
 
   Future<void> createFromInput() async {
+    _preview?.cancel();
+    readingHls = false;
     await createFromSource(sourceController.text);
   }
 
@@ -246,7 +271,11 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
       try {
         // 作者: long
         // Torrent/Magnet 的文件选择是新建参数，必须在写入队列前完成，取消时不会留下暂停的半成品任务。
-        final metadata = await widget.onInspectTorrentMetadata(normalized);
+        _preview?.cancel();
+        final cancellation = _preview = PreviewCancellation();
+        final metadata = widget.onInspectCancellable == null
+            ? await widget.onInspectTorrentMetadata(normalized)
+            : await widget.onInspectCancellable!(normalized, cancellation);
         if (!mounted) return;
         if (metadata == null) {
           setState(() {
@@ -352,6 +381,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   }
 
   void syncSuggestedFileName(String source) {
+    _preview?.cancel();
     if (hlsChoiceSource != source.trim()) {
       if (hlsChoiceSource != null) hlsVariantController.clear();
       hlsChoices = [];

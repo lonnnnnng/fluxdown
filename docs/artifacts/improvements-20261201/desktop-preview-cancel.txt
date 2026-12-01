@@ -1,0 +1,42 @@
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> vendor/librqbit/src/torrent_state/live/mod.rs:617:9
+    |
+617 |         &self,
+    |         ^^^^^ the lifetime is elided here
+618 |         reason: &'static str,
+619 |     ) -> TimedExistence<RwLockReadGuard<TorrentStateLocked>> {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+    = note: `#[warn(mismatched_lifetime_syntaxes)]` on by default
+help: use `'_` for type paths
+    |
+619 |     ) -> TimedExistence<RwLockReadGuard<'_, TorrentStateLocked>> {
+    |                                         +++
+
+warning: hiding a lifetime that's elided elsewhere is confusing
+   --> vendor/librqbit/src/torrent_state/live/mod.rs:623:9
+    |
+623 |         &self,
+    |         ^^^^^ the lifetime is elided here
+624 |         reason: &'static str,
+625 |     ) -> TimedExistence<RwLockWriteGuard<TorrentStateLocked>> {
+    |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the same lifetime is hidden here
+    |
+    = help: the same lifetime is referred to in inconsistent ways, making the signature confusing
+help: use `'_` for type paths
+    |
+625 |     ) -> TimedExistence<RwLockWriteGuard<'_, TorrentStateLocked>> {
+    |                                          +++
+
+warning: `librqbit` (lib) generated 2 warnings (run `cargo fix --lib -p librqbit` to apply 2 suggestions)
+   Compiling fluxdown-core v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/crates/fluxdown-core)
+   Compiling fluxdown-desktop v1.0.32 (/Users/long/Documents/CodexProjects/downloader/fluxdown/apps/desktop/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.99s
+     Running unittests src/main.rs (target/debug/deps/fluxdown_desktop-9b0eb0a06da52885)
+
+running 2 tests
+test preview::tests::cancelled_preview_never_starts_network_and_releases_registration ... ok
+test preview::tests::closing_pending_details_interrupts_network_wait ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 55 filtered out; finished in 0.03s

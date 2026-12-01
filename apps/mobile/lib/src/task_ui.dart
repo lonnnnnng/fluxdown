@@ -743,6 +743,7 @@ class TorrentFolderPage extends StatefulWidget {
     required this.controller,
     required this.task,
     this.loadFileProgress = loadTorrentFileProgress,
+    this.initiallySelecting = false,
     super.key,
   });
 
@@ -750,6 +751,7 @@ class TorrentFolderPage extends StatefulWidget {
   final DownloadController controller;
   final DownloadTask task;
   final TorrentFileProgressLoader loadFileProgress;
+  final bool initiallySelecting;
 
   @override
   State<TorrentFolderPage> createState() => _TorrentFolderPageState();
@@ -762,6 +764,64 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
   var _fileSpeeds = <int, int?>{};
   DateTime? _lastFileProgressAt;
   bool _loadingFileProgress = false;
+  late bool _selecting = widget.initiallySelecting;
+  final _shareSelection = <int>{};
+  final _shareButtonKey = GlobalKey();
+  bool _sharing = false;
+
+  bool _completeFile(TorrentFileEntry file) =>
+      task.state == DownloadState.finished ||
+      _fileDownloadedBytes[file.index] == file.size;
+
+  Future<void> _shareSelected() async {
+    if (_sharing || _shareSelection.isEmpty) return;
+    final box =
+        _shareButtonKey.currentContext?.findRenderObject() as RenderBox?;
+    // 作者: long。iPad 的分享面板必须锚定实际按钮；在异步读取文件前保存位置，避免页面离开后使用失效 context。
+    final origin = box == null
+        ? null
+        : box.localToGlobal(Offset.zero) & box.size;
+    setState(() => _sharing = true);
+    try {
+      final root = await Directory(task.outputFolder).resolveSymbolicLinks();
+      final files = <XFile>[];
+      for (final item in task.selectedTorrentFiles.where(
+        (file) => _shareSelection.contains(file.index),
+      )) {
+        final file = File(_torrentFileOutputPath(task, item));
+        final real = await file.resolveSymbolicLinks();
+        // 作者: long。仅分享引擎确认完成且仍位于任务目录中的文件，不能把预分配片段或目录链接当成成品。
+        if (!_completeFile(item) ||
+            !p.isWithin(root, real) ||
+            await file.length() != item.size) {
+          throw const FormatException('所选文件未完成或已移动');
+        }
+        files.add(XFile(real));
+      }
+      if (files.isEmpty || !mounted) return;
+      await SharePlus.instance.share(
+        ShareParams(files: files, sharePositionOrigin: origin),
+      );
+    } catch (_) {
+      if (mounted) {
+        await showDialog<void>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('无法分享'),
+            content: const Text('请确认所选文件已下载完成且仍在保存目录中。'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _sharing = false);
+    }
+  }
 
   @override
   void initState() {
@@ -886,6 +946,25 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
       appBar: AppBar(
         toolbarHeight: 64,
         title: Text(widget.strings.resourceDetails),
+        actions: [
+          IconButton(
+            tooltip: _selecting ? '取消选择' : '选择文件',
+            onPressed: () => setState(() {
+              _selecting = !_selecting;
+              _shareSelection.clear();
+            }),
+            icon: Icon(_selecting ? Icons.close : Icons.checklist),
+          ),
+          if (_selecting)
+            IconButton(
+              key: _shareButtonKey,
+              tooltip: '分享所选文件',
+              onPressed: _shareSelection.isEmpty || _sharing
+                  ? null
+                  : _shareSelected,
+              icon: const Icon(Icons.ios_share),
+            ),
+        ],
       ),
       body: SafeArea(
         child: ListView.builder(
@@ -1078,12 +1157,30 @@ class _TorrentFolderPageState extends State<TorrentFolderPage> {
               _fileDownloadedBytes[file.index],
               _fileSpeeds[file.index],
             );
-            return _TorrentFileRow(
+            final row = _TorrentFileRow(
               strings: widget.strings,
               task: task,
               file: file,
               metrics: metrics,
               onTap: () => _openTorrentFile(file),
+            );
+            if (!_selecting) return row;
+            return Row(
+              children: [
+                Checkbox(
+                  value: _shareSelection.contains(file.index),
+                  onChanged: !_completeFile(file) || _sharing
+                      ? null
+                      : (value) => setState(() {
+                          if (value == true) {
+                            _shareSelection.add(file.index);
+                          } else {
+                            _shareSelection.remove(file.index);
+                          }
+                        }),
+                ),
+                Expanded(child: row),
+              ],
             );
           },
         ),

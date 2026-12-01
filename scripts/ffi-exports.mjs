@@ -11,6 +11,7 @@ export const ffiExports = [
   'queue_remove', 'queue_reset', 'string_free', 'hls_variants_async',
   'bandwidth_reserve', 'queue_maintenance', 'queue_operate_many',
   'torrent_runtime_details', 'queue_delta', 'queue_remove_many',
+  'preview_cancel',
 ]
 
 export function missingFfiExports(symbolText, prefix = '') {

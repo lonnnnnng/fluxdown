@@ -236,7 +236,7 @@ bash scripts/build-ios-ffi.sh
 - 脚本默认构建真机 arm64 静态库；Runner 的 `Build FluxDown FFI` 阶段会根据 `PLATFORM_NAME` / `ARCHS` 构建真机或模拟器库，多模拟器架构使用 `lipo` 合并。
 - Rust 与 C 依赖共用 `IPHONEOS_DEPLOYMENT_TARGET=15.0`，与 Runner 对齐。不要让 Rust 默认部署目标与 Xcode SDK/Runner 目标分离。
 - 产物分别位于 `target/ffi-ios/iphoneos/libfluxdown_ffi.a` 和 `target/ffi-ios/iphonesimulator/libfluxdown_ffi.a`，不能因为两者都是 arm64 就混用。
-- `ios/Flutter/FluxDownFfi.xcconfig` 链入静态库和系统依赖，并保留当前 27 个 C ABI 导出（含 Torrent/Magnet metadata 异步读取、异步运行与队列控制），避免 Release dead-strip 后 `DynamicLibrary.process()` 找不到符号。Debug/Release 配置均包含该文件。
+- `ios/Flutter/FluxDownFfi.xcconfig` 链入静态库和系统依赖，并保留当前 28 个 C ABI 导出（含 metadata 取消、Torrent/Magnet metadata 异步读取、异步运行与队列控制），避免 Release dead-strip 后 `DynamicLibrary.process()` 找不到符号。Debug/Release 配置均包含该文件。
 - 手动 CI 复用同一脚本，并上传真机静态库 `fluxdown-ffi-ios-static`。静态库 artifact 不是可安装 App，也不能单独证明 Runner 已正确链接。
 
 ### FFI 回归测试
@@ -290,7 +290,7 @@ npm run mobile:ios:simulator:verify
 npm run mobile:ios:verify
 ```
 
-这两个入口检查 App 内 `Runner` / `Runner.debug.dylib` 的当前 27 个 FFI 导出符号。符号检查和 unsigned 构建不代替 iOS App 运行验证或签名验证。
+这两个入口检查 App 内 `Runner` / `Runner.debug.dylib` 的当前 28 个 FFI 导出符号。符号检查和 unsigned 构建不代替 iOS App 运行验证或签名验证。
 
 iOS framework 验证：
 

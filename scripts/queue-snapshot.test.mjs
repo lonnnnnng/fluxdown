@@ -7,6 +7,17 @@ const source = readFileSync(new URL('../apps/desktop/src/queueSnapshot.ts', impo
 const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2023 } });
 const { applyQueueDelta } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
 
+test('failed single click preserves checkpoint while explicit completed restart and idle observation remain available', async () => {
+  const source = readFileSync(new URL('../apps/desktop/src/queuePolicy.ts', import.meta.url), 'utf8');
+  const {outputText} = ts.transpileModule(source, {compilerOptions: {module: ts.ModuleKind.ESNext}});
+  const {clickRestartsTask, queueRefreshInterval} = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`);
+  for (const state of ['failed', 'paused', 'queued']) assert.equal(clickRestartsTask(state), false);
+  for (const state of ['finished', 'handed-off']) assert.equal(clickRestartsTask(state), true);
+  assert.equal(queueRefreshInterval(false, false, 1000), 5000);
+  assert.equal(queueRefreshInterval(true, false, 1000), 1000);
+  assert.equal(queueRefreshInterval(true, true, 300), 2000);
+});
+
 test('displayed waiting order matches priority and FIFO without moving completed rows',async()=>{
   const source=readFileSync(new URL('../apps/desktop/src/queueOrder.ts',import.meta.url),'utf8');
   const {outputText}=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2023}});
@@ -15,6 +26,14 @@ test('displayed waiting order matches priority and FIFO without moving completed
   assert.deepEqual(orderWaitingTasks(values,400).map(task=>task.id),['high','done','old','new']);
   values[0].queue_order=1;
   assert.deepEqual(orderWaitingTasks(values,400).map(task=>task.id),['high','done','new','old']);
+  const now=10_000_000;
+  const recent={id:'high',state:'queued',created_at_ms:now,queued_at_ms:now,queue_priority:1};
+  const old={id:'old',state:'queued',created_at_ms:1,updated_at_ms:now,queued_at_ms:now,queue_priority:-1};
+  assert.deepEqual(orderWaitingTasks([old,recent],now).map(task=>task.id),['high','old']);
+  old.queued_at_ms=now-3600000;
+  assert.deepEqual(orderWaitingTasks([old,recent],now).map(task=>task.id),['old','high']);
+  old.state='paused';
+  assert.deepEqual(orderWaitingTasks([old,recent],now).map(task=>task.id),['high','old']);
 });
 
 test('unchanged rows retain identity; changes, removals and order reconcile', () => {

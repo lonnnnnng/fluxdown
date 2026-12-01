@@ -33,7 +33,7 @@ async (page) => {
           fixture.enqueued = args.payload;
           return { ...fixture.task, ...args.payload, id: 'selection-regression', state: 'queued' };
         }
-        if (command !== 'torrent_task_details') return null;
+        if (command !== 'metadata_preview' || args.kind !== 'torrent') return null;
         fixture.calls++;
         const bytes = fixture.bytes;
         if (fixture.delay) await new Promise((resolve) => setTimeout(resolve, fixture.delay));

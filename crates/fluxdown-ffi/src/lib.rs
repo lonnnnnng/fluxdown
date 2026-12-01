@@ -27,6 +27,7 @@ use fluxdown_core::{
 use serde_json::json;
 use tokio::{runtime::Runtime, sync::Mutex};
 
+mod preview;
 mod queue_api;
 
 static RUNTIME: OnceLock<Runtime> = OnceLock::new();
@@ -167,33 +168,15 @@ pub extern "C" fn fluxdown_torrent_details_async(
         )));
     }
 
-    let run_id = next_async_run_id();
-    let state = Arc::new(StdMutex::new(AsyncRunState::Running));
-    {
-        let mut runs = async_runs().lock().expect("async run registry poisoned");
-        runs.insert(run_id.clone(), Arc::clone(&state));
-    }
-
-    runtime().spawn(async move {
+    preview::start(async move {
         // 作者: long
         // 元数据解析可能等待 Magnet 的 tracker/DHT，不能阻塞 Dart UI 线程，统一复用异步句柄轮询模型。
         let task_id = (!task_id.trim().is_empty()).then_some(task_id);
-        let result = torrent_details(&source, task_id.as_deref())
+        torrent_details(&source, task_id.as_deref())
             .await
             .map_err(|error| error.to_string())
-            .and_then(|details| serde_json::to_value(details).map_err(|error| error.to_string()));
-        let mut current = state.lock().expect("async run state poisoned");
-        *current = match result {
-            Ok(details) => AsyncRunState::Finished(details),
-            Err(error) => AsyncRunState::Failed(error),
-        };
-        drop(current);
-        expire_completed_run(&state);
-    });
-
-    string_to_cstr(envelope::<serde_json::Value>(Ok(
-        json!({ "runId": run_id }),
-    )))
+            .and_then(|details| serde_json::to_value(details).map_err(|error| error.to_string()))
+    })
 }
 
 /// 队列列表：`data` 为统一任务 schema 数组（与桌面端 serde JSON 对齐）。
@@ -802,6 +785,11 @@ fn task_from_import_payload(
     {
         task.updated_at_ms = value as u128;
     }
+    task.queued_at_ms = payload
+        .get("queuedAtMs")
+        .or_else(|| payload.get("queued_at_ms"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value as u128);
     task.started_at_ms = payload
         .get("startedAtMs")
         .or_else(|| payload.get("started_at_ms"))

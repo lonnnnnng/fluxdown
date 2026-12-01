@@ -1,5 +1,6 @@
 import 'dart:io';
-import 'dart:typed_data';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:fluxdown_mobile/src/download_controller.dart';
@@ -11,6 +12,44 @@ import 'package:fluxdown_mobile/src/task_store.dart';
 const base = String.fromEnvironment('FLUXDOWN_PRODUCT_MEDIA');
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  testWidgets(
+    'native imported torrent cleanup respects references and never follows links',
+    (tester) async {
+      final support = await getApplicationSupportDirectory();
+      final directory = Directory('${support.path}/incoming-torrents');
+      await directory.create(recursive: true);
+      final previous = await directory.list().map((file) => file.path).toList();
+      final retained = File('${directory.path}/retained-test.torrent');
+      final orphan = File('${directory.path}/orphan-test.torrent');
+      final outside = File('${support.path}/preserved-test.bin');
+      final link = Link('${directory.path}/link-test.torrent');
+      await retained.writeAsString('retained');
+      await orphan.writeAsString('orphan');
+      await outside.writeAsString('external');
+      await link.create(outside.path);
+      const channel = MethodChannel('dev.fluxdown.mobile/incoming');
+      try {
+        await channel.invokeMethod<void>('cleanup', {
+          'keep': [...previous, retained.path],
+          'released': <String>[],
+        });
+        expect(await retained.readAsString(), 'retained');
+        expect(await orphan.exists(), false);
+        expect(await outside.readAsString(), 'external');
+        expect(await link.exists(), true);
+        await channel.invokeMethod<void>('cleanup', {
+          'keep': previous,
+          'released': [retained.path],
+        });
+        expect(await retained.exists(), false);
+      } finally {
+        if (await retained.exists()) await retained.delete();
+        if (await orphan.exists()) await orphan.delete();
+        await link.delete();
+        await outside.delete();
+      }
+    },
+  );
   testWidgets(
     'shared rate actual HTTP backup and previewed cleanup on Android',
     (tester) async {
@@ -57,9 +96,9 @@ void main() {
         expect(clock.elapsedMilliseconds, greaterThanOrEqualTo(850));
         expect(await File('${directory.path}/one.bin').readAsBytes(), payload);
         expect(await File('${directory.path}/two.bin').readAsBytes(), payload);
-        final backup = controller.exportBackup();
-        final preview = controller.taskStorage(first.id);
-        controller.taskStorage(
+        final backup = await controller.exportBackup();
+        final preview = await controller.taskStorage(first.id);
+        await controller.taskStorage(
           first.id,
           delete: true,
           previewToken: preview['previewToken'] as String,

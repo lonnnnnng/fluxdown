@@ -12,9 +12,97 @@ import 'package:fluxdown_mobile/src/ffi/fluxdown_ffi.dart';
 import 'package:fluxdown_mobile/src/rust_queue_backend.dart';
 import 'package:fluxdown_mobile/src/task_store.dart';
 import 'package:fluxdown_mobile/src/incoming_downloads.dart';
+import 'package:fluxdown_mobile/src/native_queue_worker.dart';
 
 const library = String.fromEnvironment('FLUXDOWN_FFI_TEST_LIBRARY');
 void main() {
+  test(
+    'late reset never turns a newly loaded task into a deletion',
+    () async {
+      final root = await Directory.systemTemp.createTemp(
+        'fluxdown-late-reset-',
+      );
+      try {
+        final core = FluxDownCoreFfi.open(libraryPath: library);
+        final path = '${root.path}/queue.json';
+        core.queueAdd(path, {
+          'source': 'https://example.test/a',
+          'outputDir': root.path,
+        });
+        final worker = DelayedQueueWorker(core);
+        final backend = RustQueueBackend(
+          core: core,
+          storePath: path,
+          worker: worker,
+        );
+        final refreshing = backend.refreshOffThread();
+        await worker.started.future;
+        final added = core.queueAdd(path, {
+          'source': 'https://example.test/b',
+          'outputDir': root.path,
+        });
+        expect(backend.list().map((task) => task.id), contains(added.id));
+        worker.release.complete();
+        await refreshing;
+        expect(backend.takeRemovedTaskIds(), isNot(contains(added.id)));
+        expect(backend.list().map((task) => task.id), contains(added.id));
+        backend.closeWorker();
+      } finally {
+        await root.delete(recursive: true);
+      }
+    },
+    skip: library.isEmpty ? 'requires current host FFI' : false,
+  );
+  testWidgets(
+    'incoming cleanup retains live drafts and tasks then releases cancelled sources',
+    (tester) async {
+      final inbox = IncomingDownloads();
+      final draft = Completer<void>();
+      final keepTasks = <String>['saved.torrent'];
+      final queue = <Map<String, String>>[
+        {'source': 'draft.torrent'},
+      ];
+      final calls = <Map<dynamic, dynamic>>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        IncomingDownloads.channel,
+        (call) async {
+          if (call.method == 'cleanup') {
+            calls.add(call.arguments as Map);
+            return null;
+          }
+          final result = List.of(queue);
+          queue.clear();
+          return result;
+        },
+      );
+      inbox.start((_) => draft.future, taskSources: () => keepTasks);
+      await tester.pump(const Duration(seconds: 1));
+      await inbox.cleanup();
+      expect(
+        calls.last['keep'],
+        containsAll(['saved.torrent', 'draft.torrent']),
+      );
+      draft.complete();
+      await tester.pump();
+      await inbox.cleanup();
+      expect(calls.last['keep'], ['saved.torrent']);
+      expect(
+        calls.any(
+          (call) => (call['released'] as List).contains('draft.torrent'),
+        ),
+        isTrue,
+      );
+      keepTasks.clear();
+      await inbox.cleanup();
+      expect(calls.last['keep'], isEmpty);
+      inbox.stop();
+      await tester.pump();
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+        IncomingDownloads.channel,
+        null,
+      );
+    },
+  );
   testWidgets(
     'incoming input stays ordered while notification action bypasses an open dialog',
     (tester) async {
@@ -27,6 +115,7 @@ void main() {
       tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
         IncomingDownloads.channel,
         (MethodCall call) async {
+          if (call.method == 'cleanup') return null;
           final result = List.of(pending);
           pending.clear();
           return result;
@@ -86,7 +175,7 @@ void main() {
           'source': 'https://example.test/a.bin',
           'outputDir': directory.path,
         });
-        final backup = controller.exportBackup();
+        final backup = await controller.exportBackup();
         expect(controller.tasks, isEmpty);
         core.queueRemove(path, first.id);
         expect(await controller.restoreBackup(backup, null), 0);
@@ -95,7 +184,7 @@ void main() {
           'source': 'https://example.test/b.bin',
           'outputDir': directory.path,
         });
-        final good = controller.exportBackup();
+        final good = await controller.exportBackup();
         final newDirectory = await directory.createTemp('target-');
         final target = DownloadController(
           store: TaskStore(baseDirectory: newDirectory),
@@ -184,4 +273,20 @@ void main() {
     expect(rowClicks, 0);
     expect(tester.takeException(), isNull);
   });
+}
+
+class DelayedQueueWorker extends NativeQueueWorker {
+  DelayedQueueWorker(this.core) : super(core.libraryPath);
+  final FluxDownCoreFfi core;
+  final started = Completer<void>();
+  final release = Completer<void>();
+  @override
+  Future<Object?> call(String method, String path, String? cursor) async {
+    final value = core.queueDelta(path, cursor);
+    if (!started.isCompleted) {
+      started.complete();
+      await release.future;
+    }
+    return value;
+  }
 }

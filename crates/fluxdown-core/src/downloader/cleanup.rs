@@ -68,7 +68,7 @@ pub(crate) async fn task_storage(
             return Err(DownloadError::OutputConflict(path.display().to_string()));
         }
         let mut identity = String::new();
-        lock.read_to_string(&mut identity)?;
+        std::io::Read::take(&mut lock, 65).read_to_string(&mut identity)?;
         if identity != owner {
             return Err(DownloadError::OutputConflict(path.display().to_string()));
         }

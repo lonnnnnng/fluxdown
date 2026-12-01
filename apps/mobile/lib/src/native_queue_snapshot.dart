@@ -31,6 +31,21 @@ class NativeQueueSnapshot {
       cursor = delta['cursor'] as String;
       return;
     }
+    if (!reset && deleted.isEmpty && order == null) {
+      // 作者: long。普通进度只替换已存在项，不复制整库或重校验未变化顺序；新 ID 必须携带新顺序。
+      if (updates.any((task) => !_tasks.containsKey(task.id)) ||
+          updates.map((task) => task.id).toSet().length != updates.length) {
+        throw const FluxDownCoreException('队列增量缺少新增任务顺序');
+      }
+      for (final task in updates) {
+        _tasks[task.id] = task;
+      }
+      changed = updates;
+      removed = [];
+      didChange = updates.isNotEmpty;
+      cursor = delta['cursor'] as String;
+      return;
+    }
     final next = reset
         ? <String, FluxDownCoreTask>{}
         : Map<String, FluxDownCoreTask>.of(_tasks);

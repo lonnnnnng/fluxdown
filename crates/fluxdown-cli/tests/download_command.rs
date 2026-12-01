@@ -1684,13 +1684,9 @@ fn queue_run_marks_task_failed_when_sha256_mismatches() {
         .unwrap();
 
     server.join().unwrap();
-    assert!(
-        run_output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&run_output.stderr)
-    );
     let report: Value = serde_json::from_slice(&run_output.stdout).unwrap();
     assert_eq!(report["finished"], 0);
+    assert_eq!(run_output.status.code(), Some(1));
     assert_eq!(report["failed"], 1);
     assert_eq!(report["tasks"][0]["state"], "failed");
     let error = report["tasks"][0]["error"].as_str().unwrap();
@@ -1750,6 +1746,51 @@ fn queue_commands_redact_url_credentials_from_json_output() {
 
     let raw_store = std::fs::read_to_string(&store_path).unwrap();
     assert!(raw_store.contains(source));
+}
+
+#[test]
+fn failed_start_keeps_json_and_returns_failure_exit_code() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 2048];
+        let _ = stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("queue.json");
+    let added = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            store.to_str().unwrap(),
+            "add",
+            &format!("http://{address}/missing"),
+            "--output",
+            root.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(added.status.success());
+    let task: Value = serde_json::from_slice(&added.stdout).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            store.to_str().unwrap(),
+            "start",
+            task["id"].as_str().unwrap(),
+            "--retry-attempts",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["task"]["state"], "failed");
+    assert!(report["task"]["error"].as_str().is_some());
 }
 
 #[test]

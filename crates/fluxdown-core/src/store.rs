@@ -120,8 +120,7 @@ impl TaskStore {
         // 作者: long。默认先进先出，等待每半小时提升一级（最高高优先级），避免持续新增饿死旧任务。
         let now = now_ms();
         tasks.sort_by_key(|task| {
-            let age = (now.saturating_sub(task.created_at_ms) / (30 * 60 * 1000)).min(2) as i8;
-            let priority = (task.queue_priority.clamp(-1, 1) + age).min(1);
+            let priority = task.effective_queue_priority(now);
             (
                 -priority,
                 if task.queue_order == 0 {
@@ -147,6 +146,17 @@ impl TaskStore {
             .get(id)
             .map(|index| snapshot.file.tasks[*index].state)
             .ok_or_else(|| TaskStoreError::NotFound(id.to_string()))
+    }
+
+    pub(crate) async fn states(&self) -> Result<HashMap<String, DownloadState>, TaskStoreError> {
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let snapshot = self.read_snapshot().await?;
+        Ok(snapshot
+            .file
+            .tasks
+            .iter()
+            .map(|task| (task.id.clone(), task.state))
+            .collect())
     }
 
     pub async fn enqueue(&self, request: DownloadRequest) -> Result<DownloadTask, TaskStoreError> {
@@ -208,6 +218,15 @@ impl TaskStore {
                     continue;
                 }
                 task.revision = existing.revision.saturating_add(1);
+                if task.queued_at_ms.is_none() {
+                    task.queued_at_ms = if task.state == DownloadState::Queued
+                        && existing.state != DownloadState::Queued
+                    {
+                        Some(task.updated_at_ms)
+                    } else {
+                        existing.queued_at_ms.or(Some(existing.updated_at_ms))
+                    };
+                }
                 // 作者: long。旧移动端投影没有产物定位字段，普通进度回写不能抹掉核心确认的路径；重置由 reset 命令清除。
                 if task.completed_output_path.is_none() && !task.restart_pending {
                     task.completed_output_path = existing.completed_output_path.clone();

@@ -2,6 +2,8 @@ import { useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { Download, Upload, X } from "lucide-react";
+import { validateBackupEnvelope, maxBackupBytes } from "./backupCodec";
+import { exportBackupSettings, desktopBackupSettings } from "./backupSettings";
 
 type Backup = { queue: unknown; settings?: Record<string, unknown> };
 export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onClose }: {
@@ -21,10 +23,13 @@ export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onC
   async function exportData(action: "export" | "diagnostics") {
     await run(async () => {
       const data = await invoke("queue_maintenance", { action });
-      const content = action === "export" ? { format: "fluxdown-desktop", version: 1, queue: data, settings } : data;
+      const content = action === "export" ? { format: "fluxdown-desktop", version: 1, queue: data, settings: exportBackupSettings(settings as Record<string, unknown>) } : data;
+      if (action === "export") validateBackupEnvelope(content);
+      const encoded = JSON.stringify(content);
+      if (new TextEncoder().encode(encoded).length > maxBackupBytes) throw Error("导出超过 32 MiB");
       const path = await save({ defaultPath: `fluxdown-${action}-${Date.now()}.json`, filters: [{ name: "JSON", extensions: ["json"] }] });
       if (!path) return;
-      await invoke("save_maintenance_export", { path, content: JSON.stringify(content, null, 2) });
+      await invoke("save_maintenance_export", { path, content: encoded });
       setMessage("导出完成");
     });
   }
@@ -32,10 +37,12 @@ export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onC
     await run(async () => {
       if (file.size > 32 * 1024 * 1024) throw Error("备份超过 32 MiB");
       const parsed = JSON.parse(await file.text());
-      const wrapped: Backup = parsed.queue ? parsed : { queue: parsed };
+      const wrapped = validateBackupEnvelope(parsed);
+      if (wrapped.settings) wrapped.settings = desktopBackupSettings(wrapped.settings);
       const preview = await invoke<{ total: number; conflicts: number }>("queue_maintenance", { action: "preview", backup: wrapped.queue });
       setBackup(wrapped);
-      setMessage(`共 ${preview.total} 个任务，${preview.conflicts} 个重复或已删除任务将跳过。恢复后暂停，不包含文件本体。`);
+      const settingCount = Object.keys(wrapped.settings ?? {}).filter(key => Object.hasOwn(settings, key)).length;
+      setMessage(`共 ${preview.total} 个任务，${preview.conflicts} 个重复或已删除任务将跳过；${settingCount} 项设置可恢复。恢复后暂停，不包含文件本体，跨端保存位置需重新选择。`);
     });
   }
   return <div className="modalBackdrop"><section className="taskDialog maintenanceDialog" role="dialog" aria-modal="true" aria-label="备份与诊断" onKeyDown={(event) => { if (event.key === "Escape" && !busy) onClose(); }}>
