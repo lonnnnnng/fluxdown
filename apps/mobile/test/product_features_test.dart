@@ -13,9 +13,45 @@ import 'package:fluxdown_mobile/src/rust_queue_backend.dart';
 import 'package:fluxdown_mobile/src/task_store.dart';
 import 'package:fluxdown_mobile/src/incoming_downloads.dart';
 import 'package:fluxdown_mobile/src/native_queue_worker.dart';
+import 'package:fluxdown_mobile/src/mobile_downloader.dart';
 
 const library = String.fromEnvironment('FLUXDOWN_FFI_TEST_LIBRARY');
 void main() {
+  test(
+    'batch pause cancels transport before a native persistence error',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'fluxdown-pause-error-',
+      );
+      final core = FluxDownCoreFfi.open(libraryPath: library);
+      final backend = FailingPauseBackend(
+        core: core,
+        storePath: '${directory.path}/native.json',
+      );
+      final runner = CancellationProbe();
+      final controller = DownloadController(
+        store: TaskStore(baseDirectory: directory),
+        rustBackend: backend,
+        runner: runner,
+      );
+      try {
+        await controller.load();
+        final task = await controller.add(
+          source: 'https://example.test/file.bin',
+          outputFolder: directory.path,
+        );
+        await expectLater(
+          controller.operateMany([task.id], 'pause'),
+          throwsStateError,
+        );
+        expect(runner.cancelled, contains(task.id));
+        expect(controller.tasks.single.state, DownloadState.paused);
+      } finally {
+        await directory.delete(recursive: true);
+      }
+    },
+    skip: library.isEmpty ? 'requires current host FFI' : false,
+  );
   test(
     'late reset never turns a newly loaded task into a deletion',
     () async {
@@ -273,6 +309,21 @@ void main() {
     expect(rowClicks, 0);
     expect(tester.takeException(), isNull);
   });
+}
+
+class CancellationProbe extends MobileDownloadRunner {
+  final cancelled = <String>[];
+  @override
+  void cancel(String id) {
+    cancelled.add(id);
+  }
+}
+
+class FailingPauseBackend extends RustQueueBackend {
+  FailingPauseBackend({required super.core, required super.storePath});
+  @override
+  List<FluxDownCoreTask> operateMany(List<String> ids, String action) =>
+      throw StateError('storage unavailable');
 }
 
 class DelayedQueueWorker extends NativeQueueWorker {

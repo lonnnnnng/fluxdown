@@ -2,6 +2,16 @@ use fluxdown_core::{QueueBackup, TaskStore, default_store_path};
 use serde_json::{Value, json};
 
 #[tauri::command]
+pub(crate) async fn edit_download(
+    edit: fluxdown_core::TaskEdit,
+) -> Result<fluxdown_core::DownloadTask, String> {
+    TaskStore::new(default_store_path())
+        .edit_task(edit)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub(crate) fn set_total_download_limit(bytes_per_second: Option<u64>) {
     static BUDGET: std::sync::OnceLock<std::sync::Arc<fluxdown_core::bandwidth::BandwidthBudget>> =
         std::sync::OnceLock::new();

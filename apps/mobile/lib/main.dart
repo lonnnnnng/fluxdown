@@ -43,6 +43,7 @@ part 'src/settings_ui.dart';
 part 'src/new_task_ui.dart';
 part 'src/task_ui.dart';
 part 'src/queue_ui.dart';
+part 'src/edit_task_ui.dart';
 
 const _protocolE2eAutoRun = bool.fromEnvironment('FLUXDOWN_E2E_AUTO_RUN');
 
@@ -811,6 +812,9 @@ class _DownloadHomeState extends State<DownloadHome>
   var updateChecking = false;
   var _exitDialogShowing = false;
   var _backgroundExpired = false;
+  Future<void>? _backgroundExpirationWork;
+  Timer? _scheduleTimer;
+  final _scheduledStarts = <String>{};
   final backgroundService = MobileBackgroundService();
   final incomingDownloads = IncomingDownloads();
   late final _runTracker = DownloadRunTracker(backgroundService);
@@ -821,28 +825,99 @@ class _DownloadHomeState extends State<DownloadHome>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    backgroundService.setExpirationHandler(() async {
-      _backgroundExpired = true;
-      if (loading) return;
-      // 作者: long。系统即将挂起时先停止后续调度，再持久化排队/运行任务为暂停，避免界面长期显示假运行。
-      final pending = controller.tasks
+    backgroundService.setExpirationHandler(_expireBackground);
+    // 作者: long。只在应用进程可运行时检查预约，不冒充系统闹钟；手动暂停任务永不自动恢复。
+    _scheduleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!loading && !_backgroundExpired) _startDueScheduledTasks();
+    });
+    _load();
+  }
+
+  Future<void> _expireBackground() async {
+    _backgroundExpired = true;
+    if (loading) return;
+    if (_backgroundExpirationWork != null) return _backgroundExpirationWork;
+    // 作者: long。批量暂停先取消传输，再持久化状态；暂停全部完成之前不能确认超时消息或恢复调度。
+    final work = controller.operateMany(
+      controller.tasks
           .where(
             (task) =>
                 task.state == DownloadState.queued ||
                 task.state == DownloadState.running,
           )
           .map((task) => task.id)
-          .toList();
-      for (final id in pending) {
-        await controller.pause(id);
+          .toList(),
+      'pause',
+    );
+    _backgroundExpirationWork = work;
+    try {
+      await work;
+      await backgroundService.acknowledgeExpiration();
+    } finally {
+      _backgroundExpirationWork = null;
+    }
+  }
+
+  void _startDueScheduledTasks() {
+    // 作者: long。预约独立领取空闲槽位，不能等已有长批次全部完成；核心仍原子核对时间、暂停和总并发。
+    final available =
+        queueConcurrency -
+        {
+          ..._scheduledStarts,
+          ...controller.tasks
+              .where((task) => task.state == DownloadState.running)
+              .map((task) => task.id),
+        }.length;
+    for (final task
+        in controller.tasks
+            .where(
+              (task) =>
+                  task.state == DownloadState.queued &&
+                  task.scheduledAt != null &&
+                  task.readyToStart &&
+                  !_scheduledStarts.contains(task.id),
+            )
+            .take(available.clamp(0, queueConcurrency))) {
+      _scheduledStarts.add(task.id);
+      unawaited(
+        _runTracker
+            .run(
+              () => controller.start(
+                task.id,
+                manual: false,
+                concurrency: queueConcurrency,
+                maxRetries: retryAttempts,
+                speedLimitKbps: speedLimitKbps,
+                threadCount: downloadThreadCount,
+                onTorrentMetadata: selectTorrentFiles,
+              ),
+            )
+            .catchError((Object error) {
+              if (mounted) _showSnack('预约任务启动失败，请重试');
+            })
+            .whenComplete(() => _scheduledStarts.remove(task.id)),
+      );
+    }
+  }
+
+  Future<void> _resumeForeground() async {
+    try {
+      if (await backgroundService.pendingExpiration() || _backgroundExpired) {
+        await _expireBackground();
       }
-    });
-    _load();
+      if (!mounted || loading) return;
+      _backgroundExpired = false;
+      await backgroundService.endIosBackgroundWindow();
+      _scheduleQueue();
+    } catch (_) {
+      if (mounted) _showSnack('后台任务暂停保存失败，请检查存储后重试');
+    }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _scheduleTimer?.cancel();
     incomingDownloads.stop();
     backgroundService.setExpirationHandler(null);
     unawaited(backgroundService.stop());
@@ -858,9 +933,7 @@ class _DownloadHomeState extends State<DownloadHome>
       return;
     }
     if (state == AppLifecycleState.resumed) {
-      _backgroundExpired = false;
-      unawaited(backgroundService.endIosBackgroundWindow());
-      _scheduleQueue();
+      unawaited(_resumeForeground());
     }
   }
 
@@ -951,6 +1024,13 @@ class _DownloadHomeState extends State<DownloadHome>
           : savedSftpKnownHosts?.trim();
       loading = false;
     });
+    if (_backgroundExpired || await backgroundService.pendingExpiration()) {
+      await _expireBackground();
+      // 作者: long。冷启动的 resumed 可能早于异步加载；保存暂停完成后若已在前台，必须解除只属于后台的调度限制。
+      if (WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        _backgroundExpired = false;
+      }
+    }
     incomingDownloads.start((item) async {
       if (!mounted) return;
       final action = item['action'];
@@ -1009,6 +1089,7 @@ class _DownloadHomeState extends State<DownloadHome>
     int? hlsVariantIndex,
     String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
+    DateTime? scheduledAt,
   }) async {
     final normalizedSource = source.trim();
     final output = outputFolder.trim();
@@ -1054,6 +1135,7 @@ class _DownloadHomeState extends State<DownloadHome>
       hlsVariantIndex: hlsVariantIndex,
       hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
+      scheduledAt: scheduledAt,
     );
     setState(() {
       queueFilter = QueueFilter.all;
@@ -1064,6 +1146,11 @@ class _DownloadHomeState extends State<DownloadHome>
 
   void _scheduleQueue() {
     if (loading || _backgroundExpired) return;
+    if (!controller.tasks.any(
+      (task) => task.state == DownloadState.queued && task.readyToStart,
+    )) {
+      return;
+    }
     unawaited(
       _runTracker
           .run(
@@ -1830,6 +1917,33 @@ class _DownloadHomeState extends State<DownloadHome>
         strings: strings,
         task: task,
         filePath: _preferredOutputPath(task),
+        onEdit:
+            task.state == DownloadState.queued ||
+                task.state == DownloadState.paused ||
+                task.state == DownloadState.failed
+            ? () {
+                Navigator.pop(context);
+                unawaited(
+                  showDialog<void>(
+                    context: context,
+                    builder: (_) => EditTaskDialog(
+                      task: task,
+                      onPickOutput: pickOutputFolderForNewTask,
+                      onSave: (source, name, output, at) async {
+                        await controller.editTask(
+                          task,
+                          source: source,
+                          fileName: name,
+                          outputFolder: output,
+                          scheduledAt: at,
+                        );
+                        _scheduleQueue();
+                      },
+                    ),
+                  ),
+                );
+              }
+            : null,
       ),
     );
   }

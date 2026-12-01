@@ -41,6 +41,7 @@ class NewTaskDialog extends StatefulWidget {
     int? hlsVariantIndex,
     String? hlsAudioLanguage,
     bool hlsKeepTransportStream,
+    DateTime? scheduledAt,
   })
   onCreate;
   final List<String> credentialReferences;
@@ -56,6 +57,7 @@ class NewTaskDialog extends StatefulWidget {
     int? hlsVariantIndex,
     String? hlsAudioLanguage,
     bool hlsKeepTransportStream,
+    DateTime? scheduledAt,
   })?
   onCreateWithCredential;
 
@@ -127,8 +129,37 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
   var storageLoading = false;
   var storageUnavailable = false;
   var storageRequestId = 0;
+  DateTime? scheduledAt;
 
   AppStrings get strings => widget.strings;
+
+  Future<void> chooseScheduledAt() async {
+    final now = DateTime.now();
+    final initial = scheduledAt?.isAfter(now) == true
+        ? scheduledAt!
+        : now.add(const Duration(minutes: 5));
+    final date = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: now,
+      lastDate: DateTime(now.year + 5, 12, 31),
+    );
+    if (date == null || !mounted) return;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+    );
+    if (time == null || !mounted) return;
+    setState(
+      () => scheduledAt = DateTime(
+        date.year,
+        date.month,
+        date.day,
+        time.hour,
+        time.minute,
+      ),
+    );
+  }
 
   @override
   void initState() {
@@ -320,6 +351,10 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
     // 作者: long。准备阶段可退出且迟到结果不入队；真正提交队列时暂时锁定关闭，避免用户误以为已取消。
     setState(() => preparingMetadata = false);
     try {
+      if (scheduledAt != null && !scheduledAt!.isAfter(DateTime.now())) {
+        setState(() => errorText = '预约时间必须晚于当前时间');
+        return;
+      }
       final created = widget.onCreateWithCredential == null
           ? await widget.onCreate(
               source: normalized,
@@ -334,6 +369,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                   ? null
                   : hlsAudioController.text.trim(),
               hlsKeepTransportStream: hlsKeepTransportStream,
+              scheduledAt: scheduledAt?.toUtc(),
             )
           : await widget.onCreateWithCredential!(
               source: normalized,
@@ -349,6 +385,7 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                   ? null
                   : hlsAudioController.text.trim(),
               hlsKeepTransportStream: hlsKeepTransportStream,
+              scheduledAt: scheduledAt?.toUtc(),
             );
       if (!mounted) return;
       if (created) {
@@ -538,6 +575,37 @@ class _NewTaskDialogState extends State<NewTaskDialog> {
                         'new-task-file-name',
                         onChanged: (_) => fileNameEdited = true,
                       ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: busy ? null : chooseScheduledAt,
+                              icon: const Icon(Icons.schedule),
+                              label: Text(
+                                scheduledAt == null
+                                    ? (chinese ? '预约开始' : 'Schedule start')
+                                    : _formatDateTime(scheduledAt),
+                              ),
+                            ),
+                          ),
+                          if (scheduledAt != null)
+                            IconButton(
+                              tooltip: chinese ? '取消预约' : 'Clear schedule',
+                              onPressed: busy
+                                  ? null
+                                  : () => setState(() => scheduledAt = null),
+                              icon: const Icon(Icons.close),
+                            ),
+                        ],
+                      ),
+                      if (scheduledAt != null)
+                        Text(
+                          chinese
+                              ? '应用退出或被系统停止后，需重新打开应用。'
+                              : 'Reopen the app if it is closed or stopped by the system.',
+                          style: Theme.of(context).textTheme.bodySmall,
+                        ),
                       const SizedBox(height: 16),
                       field(
                         outputFolderController,

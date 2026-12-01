@@ -242,6 +242,8 @@ fn sanitizes_inferred_and_requested_file_names() {
 
     let hls_request = DownloadRequest {
         source: "https://example.com/live/index.m3u8".to_string(),
+        output_owner: None,
+        scheduled_at_ms: None,
         output_dir: PathBuf::from("/tmp/fluxdown"),
         file_name: Some("../movie:name.m3u8".to_string()),
         credential_ref: None,

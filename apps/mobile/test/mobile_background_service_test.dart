@@ -56,6 +56,35 @@ void main() {
   );
 
   test(
+    'expired foreground start never runs transfer and next foreground attempt recovers',
+    () async {
+      var denied = true;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'startForegroundDownload' && denied) {
+              throw PlatformException(code: 'background_expired');
+            }
+            return null;
+          });
+      final tracker = DownloadRunTracker(MobileBackgroundService());
+      var started = false;
+      await expectLater(
+        tracker.run(() async {
+          started = true;
+        }),
+        throwsA(isA<PlatformException>()),
+      );
+      expect(started, isFalse);
+      expect(tracker.isActive, isFalse);
+      denied = false;
+      await tracker.run(() async {
+        started = true;
+      });
+      expect(started, isTrue);
+    },
+  );
+
+  test(
     'bridges queue lifecycle and progress without leaking secrets',
     () async {
       final service = MobileBackgroundService();

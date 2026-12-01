@@ -33,7 +33,7 @@ pub use protocol::{
 pub use runner::{
     QueueRunReport, QueueRunner, QueueRunnerError, QueueRunnerOptions, TaskRunReport,
 };
-pub use store::{QueueBackup, TaskStore, TaskStoreError, default_store_path};
+pub use store::{QueueBackup, TaskEdit, TaskStore, TaskStoreError, default_store_path};
 pub use task::{
     DownloadRequest, DownloadState, DownloadTask, TorrentFileMetadata, normalize_sha256_text,
     normalize_torrent_file_metadata, normalize_torrent_name, redact_url_credentials,

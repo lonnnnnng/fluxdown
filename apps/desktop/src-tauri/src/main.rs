@@ -97,7 +97,24 @@ fn plan_download(source: String, output_dir: String) -> DownloadTask {
 
 #[tauri::command]
 async fn enqueue_download(payload: AddPayload) -> Result<DownloadTask, String> {
+    enqueue_download_at(payload, None).await
+}
+
+#[tauri::command]
+async fn enqueue_scheduled_download(
+    payload: AddPayload,
+    scheduled_at_ms: u64,
+) -> Result<DownloadTask, String> {
+    enqueue_download_at(payload, Some(scheduled_at_ms)).await
+}
+
+async fn enqueue_download_at(
+    payload: AddPayload,
+    scheduled_at_ms: Option<u64>,
+) -> Result<DownloadTask, String> {
     let mut request = DownloadRequest::new(payload.source, resolve_output_dir(&payload.output_dir));
+    // 作者: long。预约与入队一次提交，自动队列不能在补写时间前抢先启动。
+    request.scheduled_at_ms = scheduled_at_ms;
     request.file_name = payload.file_name;
     request.credential_ref = payload.credential_ref;
     request.expected_sha256 = validated_expected_sha256(payload.expected_sha256)?;
@@ -491,6 +508,7 @@ async fn run_queue(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -507,6 +525,7 @@ async fn run_queue_with_options(
     sftp_known_hosts: Option<String>,
     sftp_jump: Option<String>,
     sftp_jump_known_hosts: Option<String>,
+    task_ids: Option<Vec<String>>,
 ) -> Result<QueueRunReport, String> {
     run_queue_impl(
         concurrency,
@@ -517,6 +536,7 @@ async fn run_queue_with_options(
         sftp_known_hosts,
         sftp_jump,
         sftp_jump_known_hosts,
+        task_ids,
     )
     .await
 }
@@ -530,24 +550,26 @@ async fn run_queue_impl(
     sftp_known_hosts: Option<String>,
     sftp_jump: Option<String>,
     sftp_jump_known_hosts: Option<String>,
+    task_ids: Option<Vec<String>>,
 ) -> Result<QueueRunReport, String> {
     let store = TaskStore::new(default_store_path());
     migrate_download_paths(&store)
         .await
         .map_err(|error| error.to_string())?;
+    let mut options = runner_options_with_known_hosts(
+        retry_attempts,
+        thread_count,
+        speed_limit_mbps,
+        restart_existing,
+        sftp_known_hosts,
+        sftp_jump,
+        sftp_jump_known_hosts,
+    )?;
+    // 作者: long。批量操作只领取本次选中且成功变更的任务；并发槽位被其他任务占用时仍继续等待。
+    options.wait_for_capacity = task_ids.is_some();
+    options.task_ids = task_ids.map(|ids| ids.into_iter().collect());
     QueueRunner::new(store)
-        .run_queued_with_options(
-            clamp_concurrency(concurrency),
-            runner_options_with_known_hosts(
-                retry_attempts,
-                thread_count,
-                speed_limit_mbps,
-                restart_existing,
-                sftp_known_hosts,
-                sftp_jump,
-                sftp_jump_known_hosts,
-            )?,
-        )
+        .run_queued_with_options(clamp_concurrency(concurrency), options)
         .await
         .map_err(|error| error.to_string())
 }
@@ -673,6 +695,12 @@ async fn defer_direct_start_when_capacity_full(
     }
     if restart_existing {
         return store.request_restart(&task.id).await.map(Some);
+    }
+    if task.scheduled_at_ms.is_some() {
+        return Ok(Some(match store.prepare_manual_start(&task).await? {
+            Some(queued) => queued,
+            None => store.get(&task.id).await?,
+        }));
     }
 
     // 作者: long
@@ -1496,6 +1524,7 @@ fn main() {
             default_output_dir,
             plan_download,
             enqueue_download,
+            enqueue_scheduled_download,
             list_downloads,
             list_downloads_delta,
             pause_download,
@@ -1503,7 +1532,10 @@ fn main() {
             remove_download,
             operate_downloads,
             incoming::take_incoming_downloads,
+            incoming::peek_incoming_downloads,
+            incoming::acknowledge_incoming_downloads,
             maintenance::queue_maintenance,
+            maintenance::edit_download,
             maintenance::task_storage,
             maintenance::set_total_download_limit,
             maintenance::save_maintenance_export,
@@ -3085,6 +3117,7 @@ mod tests {
             None,
             Some(false),
             known_hosts,
+            None,
             None,
             None,
         )

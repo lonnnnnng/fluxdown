@@ -2255,6 +2255,10 @@ textarea:focus-visible,
 .actionButton.primary:hover, .iconButton.primary:hover { color: var(--on-primary); }
 .iconActions { gap: 4px; }
 .contentView { grid-template-rows: auto auto minmax(0, 1fr); gap: 18px; padding-top: 2px; }
+/* 作者: long。可选错误条和多选栏占据独立行，列表才使用剩余高度，避免新增控件被表头覆盖。 */
+.queueView { display: flex; flex-direction: column; }
+.queueView > :not(.taskBoard) { flex: 0 0 auto; }
+.queueView > .taskBoard { flex: 1 1 auto; }
 .insights { border: 0; border-radius: 0; background: transparent; gap: 24px; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px 2px 6px; }
 .metric, .metric.accent { border: 0; padding: 0; min-height: 50px; background: transparent; box-shadow: none; gap: 6px; }
 .metric strong { font-size: 23px; line-height: 1.25; }
@@ -2279,6 +2283,7 @@ textarea:focus-visible,
 .taskName span, .taskName em { font-size: 11px; line-height: 1.4; }
 .taskRow .fileMark { border: 0; border-radius: 13px; width: 38px; height: 38px; background: var(--panel-soft); }
 .taskFile { grid-template-columns: 38px minmax(0, 1fr); }
+.taskFile:has(> input[type="checkbox"]) { grid-template-columns: 18px 38px minmax(0, 1fr); }
 .statusPill { border: 0; background: transparent; font-size: 12px; padding: 4px 0; }
 .progressCell small, .speedCell { font-size: 11px; line-height: 1.45; white-space: normal; }
 .progressTrack { height: 3px; }

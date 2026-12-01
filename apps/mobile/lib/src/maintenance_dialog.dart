@@ -1,6 +1,3 @@
-import 'dart:convert';
-import 'dart:io';
-import 'dart:typed_data';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'download_controller.dart';
@@ -24,7 +21,8 @@ class MaintenanceDialog extends StatefulWidget {
 class _MaintenanceDialogState extends State<MaintenanceDialog> {
   String message = '';
   bool busy = false, restoreSettings = false;
-  Map<String, Object?>? backup;
+  PreparedBackup? backup;
+  String? backupName;
   final output = TextEditingController();
   @override
   void dispose() {
@@ -50,17 +48,15 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
             ...await widget.controller.exportBackup(),
             'settings': exportBackupSettings(widget.settings),
           };
-    final bytes = diagnostics
-        ? utf8.encode(jsonEncode(data))
-        : encodeBackup(data);
-    if (bytes.length > maxBackupBytes) {
-      throw const FormatException('导出超过 32 MiB');
-    }
+    final bytes = await encodeBackupInBackground(
+      data,
+      diagnostics: diagnostics,
+    );
     final saved = await FilePicker.saveFile(
       fileName: diagnostics
           ? 'fluxdown-diagnostics.json'
           : 'fluxdown-backup.json',
-      bytes: Uint8List.fromList(bytes),
+      bytes: bytes,
     );
     if (mounted) setState(() => message = saved == null ? '已取消导出' : '导出完成');
   });
@@ -71,27 +67,24 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
     );
     if (result == null) return;
     final file = result.files.single;
+    // 作者: long。确定选择新文件即撤销旧预览，错误提示不能与另一份可恢复数据并存。
+    if (!mounted) return;
+    setState(() {
+      backup = null;
+      backupName = file.name;
+      restoreSettings = false;
+      message = '正在读取备份…';
+    });
     if (file.size > 32 * 1024 * 1024) throw const FormatException('备份超过32 MiB');
-    final bytes =
-        file.bytes ??
-        await File(file.path!)
-            .openRead(0, 32 * 1024 * 1024 + 1)
-            .fold<List<int>>([], (all, chunk) => all..addAll(chunk));
-    if (bytes.length > 32 * 1024 * 1024) {
-      throw const FormatException('备份超过32 MiB');
-    }
-    final data = (jsonDecode(utf8.decode(bytes)) as Map)
-        .cast<String, Object?>();
-    validateBackupEnvelope(data);
-    if (data['settings'] is Map) {
-      data['settings'] = mobileBackupSettings(
-        (data['settings'] as Map).cast<String, Object?>(),
-      );
-    }
-    final preview = await widget.controller.previewBackup(data);
+    final prepared = await PreparedBackup.read(
+      path: file.path,
+      bytes: file.bytes,
+    );
+    final data = prepared.data;
+    final preview = await widget.controller.previewBackup(prepared);
     if (mounted) {
       setState(() {
-        backup = data;
+        backup = prepared;
         message =
             '队列 ${(data['queue'] is Map ? (data['queue'] as Map)['tasks'] as List : data['tasks'] as List? ?? data['mobileTasks'] as List? ?? []).length} 项；${preview?['conflicts'] ?? 0} 项原生冲突或删除记录将跳过，恢复后暂停。${(data['settings'] as Map?)?.keys.where(widget.settings.containsKey).length ?? 0} 项设置可恢复，跨端保存位置需重新选择。';
       });
@@ -145,9 +138,10 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
                 onPressed: busy
                     ? null
                     : () => run(() async {
-                        final data = backup!;
+                        final prepared = backup!;
+                        final data = prepared.data;
                         final count = await widget.controller.restoreBackup(
-                          data,
+                          prepared,
                           output.text.trim(),
                         );
                         if (restoreSettings && data['settings'] is Map) {
@@ -175,6 +169,8 @@ class _MaintenanceDialogState extends State<MaintenanceDialog> {
                 child: const Text('确认恢复'),
               ),
             ],
+            if (backupName != null)
+              Text('备份文件：$backupName', style: const TextStyle(fontSize: 12)),
             Text(message, style: const TextStyle(fontSize: 12)),
           ],
         ),

@@ -264,6 +264,20 @@ class RustQueueBackend {
     return core.queueReset(storePath, taskId);
   }
 
+  Future<FluxDownCoreTask> editTask(Map<String, Object?> edit) async {
+    _readGeneration++;
+    final task = FluxDownCoreTask.fromJson(
+      await nativeMaintenance(core.libraryPath, storePath, {
+        'action': 'editTask',
+        'edit': edit,
+      }),
+    );
+    // 作者: long。异步保存期间可能有轮询返回，提交后的代次再次递增，迟到快照不能回退编辑结果。
+    _readGeneration++;
+    _remember(task);
+    return task;
+  }
+
   Future<RustQueueRunResult> runQueued({
     List<String>? taskIds,
     int concurrency = 5,
@@ -308,6 +322,7 @@ class RustQueueBackend {
 
   Future<RustQueueRunResult> runTask(
     String taskId, {
+    bool respectSchedule = false,
     int concurrency = 5,
     int threadCount = 16,
     int retryAttempts = 3,
@@ -320,6 +335,7 @@ class RustQueueBackend {
     var safeToClean = true;
     try {
       final handle = core.queueRunWithOptionsAsync(storePath, taskId, {
+        'respectSchedule': respectSchedule,
         'concurrency': concurrency,
         'threadCount': threadCount,
         'retryAttempts': retryAttempts,
@@ -391,6 +407,8 @@ class RustQueueBackend {
     return {
       'taskId': task.id,
       'source': task.source,
+      'outputOwner': task.outputOwner,
+      'scheduledAtMs': task.scheduledAt?.millisecondsSinceEpoch,
       'outputDir': task.outputFolder,
       'fileName': task.fileName,
       'completedOutputPath': task.completedOutputPath,

@@ -3,6 +3,111 @@ use crate::{DownloadState, QueueRunner, QueueRunnerOptions, TaskStore};
 use tokio::net::TcpListener;
 
 #[tokio::test]
+async fn edited_link_never_splices_old_content_and_retains_cleanup_ownership() {
+    let (base, server) = serve(|request| {
+        assert!(!request.to_ascii_lowercase().contains("range:"));
+        response("200 OK", "ETag: \"new\"\r\n", "NEW!")
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::new(dir.path().join("queue.json"));
+    let original = format!("{base}/expired.bin");
+    let mut request = DownloadRequest::new(&original, dir.path());
+    request.file_name = Some("file.bin".into());
+    let task = store.enqueue(request).await.unwrap();
+    seed(dir.path(), &original, b"OL").await;
+    fs::write(
+        dir.path().join(".file.bin.fluxdown-owner"),
+        sha256_bytes(format!("{}\n{}", task.id, original)),
+    )
+    .await
+    .unwrap();
+    store
+        .set_state(&task.id, DownloadState::Running)
+        .await
+        .unwrap();
+    let task = store
+        .set_state(&task.id, DownloadState::Paused)
+        .await
+        .unwrap();
+    let edited = store
+        .edit_task(crate::TaskEdit {
+            id: task.id.clone(),
+            revision: task.revision,
+            source: format!("{base}/renewed.bin"),
+            file_name: "file.bin".into(),
+            output_dir: dir.path().to_path_buf(),
+            scheduled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let report = QueueRunner::new(store.clone())
+        .run_task_with_options(
+            &task.id,
+            QueueRunnerOptions {
+                retry_attempts: 0,
+                download: DownloadOptions::new(1, None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report.task.state,
+        DownloadState::Finished,
+        "{:?}",
+        report.task.error
+    );
+    assert_eq!(
+        fs::read(dir.path().join("file.bin")).await.unwrap(),
+        b"NEW!"
+    );
+    assert_eq!(report.task.output_owner, edited.output_owner);
+    assert!(
+        store.task_storage(&task.id, false, None).await.unwrap()["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|file| file["bytes"] == 4)
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn scheduled_queue_runs_only_due_tasks_and_manual_pause_survives() {
+    let (base, server) = serve(|_| response("200 OK", "", "scheduled")).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = TaskStore::new(dir.path().join("queue.json"));
+    let mut request = DownloadRequest::new(format!("{base}/scheduled.bin"), dir.path());
+    request.scheduled_at_ms = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 60000,
+    );
+    let task = store.enqueue(request).await.unwrap();
+    let runner = QueueRunner::new(store.clone());
+    assert_eq!(runner.run_queued(1).await.unwrap().started, 0);
+    assert!(!dir.path().join("scheduled.bin").exists());
+    let mut task = store
+        .set_state(&task.id, DownloadState::Paused)
+        .await
+        .unwrap();
+    task.scheduled_at_ms = Some(1);
+    store.update(task.clone()).await.unwrap();
+    assert_eq!(runner.run_queued(1).await.unwrap().started, 0);
+    let report = runner.run_task(&task.id).await.unwrap();
+    assert_eq!(report.task.state, DownloadState::Finished);
+    assert_eq!(report.task.scheduled_at_ms, None);
+    assert_eq!(
+        fs::read(dir.path().join("scheduled.bin")).await.unwrap(),
+        b"scheduled"
+    );
+    server.abort();
+}
+
+#[tokio::test]
 async fn aborting_torrent_future_releases_runtime_handle() {
     let dir = tempfile::tempdir().unwrap();
     let mut torrent = b"d4:infod6:lengthi4e4:name8:file.bin12:piece lengthi4e6:pieces20:".to_vec();

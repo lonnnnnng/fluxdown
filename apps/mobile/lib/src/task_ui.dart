@@ -125,6 +125,9 @@ class DownloadTaskCard extends StatelessWidget {
                                     visualState == DownloadState.running &&
                                         task.totalBytes != null
                                     ? '${(progress * 100).round()}%'
+                                    : task.state == DownloadState.queued &&
+                                          task.scheduledAt != null
+                                    ? '预约中'
                                     : strings.stateLabel(task.state),
                                 color: accentColor,
                               ),
@@ -1445,12 +1448,14 @@ class TaskPropertiesSheet extends StatelessWidget {
     required this.strings,
     required this.task,
     required this.filePath,
+    this.onEdit,
     super.key,
   });
 
   final AppStrings strings;
   final DownloadTask task;
   final String filePath;
+  final VoidCallback? onEdit;
 
   @override
   Widget build(BuildContext context) {
@@ -1466,6 +1471,20 @@ class TaskPropertiesSheet extends StatelessWidget {
             ).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w400),
           ),
           const SizedBox(height: 12),
+          if (onEdit != null)
+            Align(
+              alignment: Alignment.centerRight,
+              child: TextButton.icon(
+                onPressed: onEdit,
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('编辑与预约'),
+              ),
+            ),
+          if (task.scheduledAt != null)
+            PropertyRow(
+              label: '预约开始',
+              value: _formatDateTime(task.scheduledAt),
+            ),
           PropertyRow(
             label: strings.fileName,
             value: _taskOutputFileName(task),

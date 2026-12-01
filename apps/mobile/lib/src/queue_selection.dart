@@ -19,12 +19,22 @@ class QueueSelection extends StatefulWidget {
 class _QueueSelectionState extends State<QueueSelection> {
   bool selecting = false, busy = false;
   final selected = <String>{};
+  late Set<String> visibleIds = widget.ids.toSet();
+
+  @override
+  void didUpdateWidget(covariant QueueSelection oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    visibleIds = widget.ids.toSet();
+    // 作者: long。可见集合只建一次，避免全选一万项时每次进度刷新进行平方级 List.contains 扫描。
+    selected.retainAll(visibleIds);
+  }
+
   Future<void> operate(String action) async {
     if (busy) return;
     setState(() => busy = true);
     try {
       await widget.onAction(
-        selected.where(widget.ids.contains).toList(),
+        selected.where(visibleIds.contains).toList(),
         action,
       );
     } catch (error) {
@@ -50,7 +60,6 @@ class _QueueSelectionState extends State<QueueSelection> {
 
   @override
   Widget build(BuildContext context) {
-    selected.removeWhere((id) => !widget.ids.contains(id));
     final toolbar = Wrap(
       key: ValueKey(
         selecting ? 'queue-selection-expanded' : 'queue-selection-collapsed',

@@ -39,6 +39,8 @@ import { orderWaitingTasks } from "./queueOrder";
 import { clickRestartsTask, queueRefreshInterval } from "./queuePolicy";
 import { MaintenanceDialog } from "./MaintenanceDialog";
 import { StorageDialog } from "./StorageDialog";
+import { EditTaskDialog } from "./EditTaskDialog";
+import type { TaskEdit } from "./EditTaskDialog";
 import { applyQueueDelta } from "./queueSnapshot";
 import { persistSettings, stripSftpJumpPassword } from "./settingsStorage";
 import type { QueueDelta, QueueSnapshot } from "./queueSnapshot";
@@ -138,6 +140,9 @@ type IconName =
 
 type DownloadTask = {
   id: string;
+  revision?: number;
+  scheduled_at_ms?: number | null;
+  output_owner?: string | null;
   queue_priority?: number;
   queue_order?: number;
   queued_at_ms?: number | null;
@@ -905,10 +910,16 @@ function App() {
   const [expectedSha256, setExpectedSha256] = useState("");
   const [torrentFileIndices, setTorrentFileIndices] = useState("");
   const [outputDir, setOutputDir] = useState(settings.outputDir);
+  const [scheduledAt, setScheduledAt] = useState("");
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [queueActive, setQueueActive] = useState(false);
+  const queueRuns = useRef(0);
+  const scheduledRuns = useRef(new Set<string>());
+  const latestTasks = useRef(tasks);
+  latestTasks.current = tasks;
   const [menuTaskId, setMenuTaskId] = useState<string | null>(null);
   const [propertyTask, setPropertyTask] = useState<DownloadTask | null>(null);
+  const [editTask, setEditTask] = useState<DownloadTask | null>(null);
   const [action, setAction] = useState<TaskAction>("idle");
   const [updateDialogState, setUpdateDialogState] =
     useState<UpdateDialogState>("closed");
@@ -1056,11 +1067,14 @@ function App() {
     try { await running; } finally { listRefresh.current = null; }
   }, [notifyFinishedTasks]);
 
-  const runQueue = useCallback(async () => {
+  const runQueue = useCallback(async (taskIds?: string[]) => {
+    if (taskIds?.length === 0) return;
+    queueRuns.current++;
     setQueueActive(true);
     try {
       const report = await invoke<QueueRunReport>("run_queue_with_options", {
         concurrency: settings.concurrency,
+        taskIds: taskIds ?? null,
         retryAttempts: settings.retryAttempts,
         threadCount: settings.threadCount,
         speedLimitMbps:
@@ -1085,7 +1099,8 @@ function App() {
           : safeErrorText(error),
       );
     } finally {
-      setQueueActive(false);
+      queueRuns.current--;
+      setQueueActive(queueRuns.current > 0);
     }
   }, [settings, refreshTasks]);
 
@@ -1396,13 +1411,12 @@ function App() {
       autoRunKeyRef.current = "";
       return;
     }
-    if (queueActive) return;
+    if (queueActive || batchBusy || queueRuns.current > 0) return;
     if (tasks.some((task) => task.state === "running")) {
-      autoRunKeyRef.current = "";
       return;
     }
     const queuedIds = tasks
-      .filter((task) => task.state === "queued")
+      .filter((task) => task.state === "queued" && (!task.scheduled_at_ms || task.scheduled_at_ms <= Date.now()))
       .map((task) => task.id)
       .join(",");
     if (!queuedIds) {
@@ -1415,7 +1429,20 @@ function App() {
     // 自动开始由队列状态驱动，已有任务运行时新任务只排队，等运行槽位释放后再按并发设置启动。
     autoRunKeyRef.current = queuedIds;
     void runQueue();
-  }, [queueActive, runQueue, settings.autoStart, tasks]);
+  }, [batchBusy, queueActive, runQueue, settings.autoStart, tasks]);
+
+  useEffect(() => {
+    // 作者: long。用户显式预约独立于“新任务自动开始”；只调度到期的预约 ID，不带起其他等待任务。
+    const timer = window.setInterval(() => {
+      if (batchBusy) return;
+      const ids = latestTasks.current.filter((task) => task.state === "queued" && task.scheduled_at_ms != null && task.scheduled_at_ms <= Date.now() && !scheduledRuns.current.has(task.id)).map((task) => task.id);
+      if (ids.length > 0) {
+        ids.forEach((id) => scheduledRuns.current.add(id));
+        void runQueue(ids).finally(() => ids.forEach((id) => scheduledRuns.current.delete(id)));
+      }
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [batchBusy, runQueue]);
 
   useEffect(() => {
     const normalizedSource = source.trim();
@@ -1579,6 +1606,11 @@ function App() {
   async function createTask() {
     if (creatingTaskRef.current) return;
     setNewTaskError("");
+    const scheduledAtMs = scheduledAt ? new Date(scheduledAt).getTime() : null;
+    if (scheduledAtMs != null && (!Number.isFinite(scheduledAtMs) || scheduledAtMs <= Date.now())) {
+      setNewTaskError("预约时间必须晚于当前时间");
+      return;
+    }
     const normalizedSource = source.trim();
     if (!normalizedSource) {
       setNewTaskError("下载链接不能为空");
@@ -1632,7 +1664,8 @@ function App() {
     creatingTaskRef.current = true;
     setCreatingTask(true);
     try {
-      task = await invoke<DownloadTask>("enqueue_download", {
+      task = await invoke<DownloadTask>(scheduledAtMs == null ? "enqueue_download" : "enqueue_scheduled_download", {
+        scheduledAtMs,
         payload: {
           source: normalizedSource,
           output_dir: normalizedOutput,
@@ -1667,6 +1700,7 @@ function App() {
         support: fallbackSupport(normalizedSource),
         state: "queued",
         output_dir: normalizedOutput,
+        scheduled_at_ms: scheduledAtMs,
         file_name: fileName.trim() || suggestedFileName(normalizedSource),
         credential_ref: credentialRef.trim() || null,
         expected_sha256: normalizedSha256,
@@ -1854,6 +1888,15 @@ function App() {
     }
   }
 
+  async function saveEditedTask(edit: TaskEdit) {
+    taskOperations.current.set(edit.id, (taskOperations.current.get(edit.id) ?? 0) + 1);
+    listGeneration.current++;
+    const updated = await invoke<DownloadTask>("edit_download", { edit });
+    listGeneration.current++;
+    confirmedQueue.current = { cursor: null, tasks: [] };
+    setTasks((current) => current.map((task) => task.id === updated.id ? updated : task));
+  }
+
   async function removeTask(task: DownloadTask) {
     setAction("remove");
     taskOperations.current.set(task.id, (taskOperations.current.get(task.id) ?? 0) + 1);
@@ -1879,7 +1922,8 @@ function App() {
     if (batchBusy) return;
     setBatchBusy(true);
     const ids = tasks.filter((task) => selectedIds.has(task.id)).map((task) => task.id);
-    ids.forEach((id) => taskOperations.current.set(id, (taskOperations.current.get(id) ?? 0) + 1));
+    const generations = new Map(ids.map((id) => [id, (taskOperations.current.get(id) ?? 0) + 1]));
+    generations.forEach((generation, id) => taskOperations.current.set(id, generation));
     listGeneration.current++;
     try {
       const changed = await invoke<DownloadTask[]>("operate_downloads", {ids, action:operation});
@@ -1888,7 +1932,13 @@ function App() {
       await refreshTasks();
       setMessage(`已处理 ${changed.length} 项，其余任务状态不适用`);
       if (operation === "remove") setSelectedIds(new Set());
-      if (operation === "resume" || operation === "retry") void runQueue();
+      if (operation === "resume" || operation === "retry") {
+        const eligible = changed.filter(task => task.state === "queued" && taskOperations.current.get(task.id) === generations.get(task.id)).map(task => task.id);
+        // 作者: long。批量操作不让自动开始接管未选中的等待项；后续新任务或显式运行队列仍可触发原自动行为。
+        const selected = new Set(eligible);
+        autoRunKeyRef.current = latestTasks.current.filter(task => task.state === "queued" && !selected.has(task.id)).map(task => task.id).join(",");
+        if (eligible.length) void runQueue(eligible);
+      }
     } catch (error) { setMessage(safeErrorText(error)); }
     finally { setBatchBusy(false); }
   }
@@ -1903,6 +1953,7 @@ function App() {
 
   function openNewDialog() {
     setNewTaskError("");
+    setScheduledAt("");
     setOutputDir(settings.outputDir);
     setCredentialRef("");
     setSourceSupport(source.trim() ? fallbackSupport(source.trim()) : null);
@@ -1935,23 +1986,36 @@ function App() {
     fileNameEditedRef.current = false;
   }
 
-  const incomingHandler = useRef<(source:string)=>void>(()=>{});
+  const incomingHandler = useRef<(source:string)=>boolean>(()=>false);
   useEffect(() => {
     incomingHandler.current = (source) => {
-      if(newDialogOpen || batchImportOpen) { systemSources.current.push(source); return; }
+      if(newDialogOpen || batchImportOpen) return false;
       openNewDialog(); updateNewTaskSource(source);
+      return true;
     };
   });
   useEffect(() => {
     let active=true, busy=false;
+    const received = new Set<string>();
     const timer=window.setInterval(async()=>{
       if(busy) return; busy=true;
-      try { const sources=await invoke<string[]>("take_incoming_downloads"); if(active) { systemSources.current.push(...sources);if(!newDialogOpen&&!batchImportOpen&&systemSources.current.length)incomingHandler.current(systemSources.current.shift()!); } }
+      try {
+        const sources=await invoke<string[]>("peek_incoming_downloads");
+        if (!active) return;
+        for (const source of sources) {
+          if (!received.has(source)) { systemSources.current.push(source); received.add(source); }
+        }
+        if (sources.length) {
+          await invoke("acknowledge_incoming_downloads", { sources });
+          sources.forEach(source => received.delete(source));
+        }
+        if (active && systemSources.current.length && incomingHandler.current(systemSources.current[0])) systemSources.current.shift();
+      }
       catch { /* 浏览器预览没有系统输入通道。 */ }
       finally {busy=false;}
     },1000);
     return()=>{active=false;window.clearInterval(timer);};
-  },[newDialogOpen,batchImportOpen]);
+  },[]);
 
   function updateNewTaskSource(value: string) {
     setHlsAudioLanguage("");
@@ -2067,7 +2131,7 @@ function App() {
                   data-action="start-queue"
                   data-testid="start-queue-button"
                   disabled={queueActive}
-                  onClick={runQueue}
+                      onClick={() => void runQueue()}
                 >
                   <Icon name="play" />
                   {queueActive ? "运行中" : "开始队列"}
@@ -2227,6 +2291,8 @@ function App() {
           busy={creatingTask}
           expectedSha256={expectedSha256}
           fileName={fileName}
+          scheduledAt={scheduledAt}
+          onScheduledAtChange={setScheduledAt}
           credentialRef={credentialRef}
           hlsVariants={hlsVariants}
           hlsVariantIndex={hlsVariantIndex}
@@ -2348,8 +2414,9 @@ function App() {
       ) : null}
 
       {propertyTask ? (
-        <PropertyDialog onClose={() => setPropertyTask(null)} task={propertyTask} onStorage={()=>{setStorageTaskId(propertyTask.id);setPropertyTask(null);}}/>
+        <PropertyDialog onClose={() => setPropertyTask(null)} task={propertyTask} onEdit={() => { setEditTask(propertyTask); setPropertyTask(null); }} onStorage={()=>{setStorageTaskId(propertyTask.id);setPropertyTask(null);}}/>
       ) : null}
+      {editTask && <EditTaskDialog task={editTask} onClose={() => setEditTask(null)} onSave={saveEditedTask} onPickDirectory={pickDirectory} />}
     </>
   );
 }
@@ -2556,7 +2623,7 @@ function TaskRow({
           {displayTaskError(task) ? <em>{displayTaskError(task)}</em> : null}
         </div>
       </div>
-      <span className="statusPill">{task.state === "running" && task.total_bytes != null ? `${Math.round(progress * 100)}%` : stateLabel(task.state)}</span>
+      <span className="statusPill">{task.state === "running" && task.total_bytes != null ? `${Math.round(progress * 100)}%` : task.state === "queued" && task.scheduled_at_ms ? "预约中" : stateLabel(task.state)}</span>
       <div className="progressCell">
         <div className="progressTrack">
           <span />
@@ -3035,6 +3102,7 @@ function TorrentSelectionDialog({
 }
 
 function NewTaskDialog({
+  scheduledAt, onScheduledAtChange,
   hlsAudioLanguage,onHlsAudioLanguageChange,
   error,
   busy,
@@ -3069,6 +3137,8 @@ function NewTaskDialog({
   support,
   torrentFileIndices,
 }: {
+  scheduledAt: string;
+  onScheduledAtChange: (value: string) => void;
   hlsAudioLanguage:string;
   onHlsAudioLanguageChange:(value:string)=>void;
   error: string;
@@ -3176,6 +3246,8 @@ function NewTaskDialog({
             </button>
           </div>
         </label>
+        <label className="fieldBlock"><span>预约开始（可选）</span><input type="datetime-local" value={scheduledAt} onChange={(event) => onScheduledAtChange(event.target.value)} /></label>
+        {scheduledAt && <p className="settingNote">应用退出后需重新打开应用，到点任务才会开始。</p>}
         {isTorrentLike ? (
           <div className="fieldBlock torrentSelectionBlock">
             <div className="fieldLabelRow">
@@ -3405,10 +3477,12 @@ function PropertyDialog({
   onClose,
   task,
   onStorage,
+  onEdit,
 }: {
   onClose: () => void;
   task: DownloadTask;
   onStorage: () => void;
+  onEdit: () => void;
 }) {
   return (
     <div className="modalBackdrop" onMouseDown={onClose}>
@@ -3421,7 +3495,7 @@ function PropertyDialog({
         </header>
         <dl>
           <dt>文件名</dt>
-          <dd><button className="actionButton" onClick={onStorage}>文件与缓存</button></dd>
+          <dd><button className="actionButton" onClick={onStorage}>文件与缓存</button>{(task.state === "queued" || task.state === "paused" || task.state === "failed") && <button className="actionButton" onClick={onEdit}>编辑与预约</button>}</dd>
           <dd>{taskTitle(task)}</dd>
           <dt>下载链接</dt>
           <dd>{displayTaskSource(task)}</dd>
@@ -3431,6 +3505,7 @@ function PropertyDialog({
           <dd>{protocolLabel(task.protocol)}</dd>
           <dt>状态</dt>
           <dd>{stateLabel(task.state)}</dd>
+          {task.scheduled_at_ms && <><dt>预约开始</dt><dd>{new Date(task.scheduled_at_ms).toLocaleString()}</dd></>}
           {task.state === "handed-off" ? (
             <>
               <dt>移交方式</dt>

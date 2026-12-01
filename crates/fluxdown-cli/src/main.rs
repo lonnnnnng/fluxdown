@@ -97,6 +97,11 @@ enum Command {
     },
     Add {
         source: String,
+        #[arg(
+            long,
+            help = "Schedule queue start at UTC epoch milliseconds; run the queue when due"
+        )]
+        scheduled_at_ms: Option<u64>,
         #[arg(short, long, default_value = ".")]
         output: PathBuf,
         #[arg(short = 'n', long)]
@@ -124,6 +129,20 @@ enum Command {
         credential_ref: Option<String>,
     },
     List,
+    /// 编辑未运行任务；不删除或移动旧文件。省略预约参数保持原预约，clear-schedule 清除。
+    Edit {
+        id: String,
+        #[arg(long)]
+        source: Option<String>,
+        #[arg(short = 'n', long)]
+        name: Option<String>,
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+        #[arg(long, conflicts_with = "clear_schedule")]
+        scheduled_at_ms: Option<u64>,
+        #[arg(long)]
+        clear_schedule: bool,
+    },
     Start {
         id: String,
         #[arg(long, default_value_t = DEFAULT_RETRY_ATTEMPTS)]
@@ -324,6 +343,7 @@ async fn run_cli() -> Result<()> {
         }
         Command::Add {
             source,
+            scheduled_at_ms,
             output,
             name,
             expected_sha256,
@@ -334,6 +354,7 @@ async fn run_cli() -> Result<()> {
             credential_ref,
         } => {
             let mut request = DownloadRequest::new(source, output);
+            request.scheduled_at_ms = scheduled_at_ms;
             request.file_name = name;
             request.credential_ref = credential_ref;
             request.expected_sha256 = validated_expected_sha256(expected_sha256)?;
@@ -358,6 +379,43 @@ async fn run_cli() -> Result<()> {
                 .map(|task| task.redacted_for_display())
                 .collect::<Vec<_>>();
             println!("{}", serde_json::to_string_pretty(&tasks)?);
+        }
+        Command::Edit {
+            id,
+            source,
+            name,
+            output,
+            scheduled_at_ms,
+            clear_schedule,
+        } => {
+            let task = store.get(&id).await?;
+            let cwd = std::env::current_dir()?;
+            let output = output.unwrap_or(task.output_dir);
+            let output = if output.is_absolute() {
+                output
+            } else {
+                cwd.join(output)
+            };
+            let edited = store
+                .edit_task(fluxdown_core::TaskEdit {
+                    id,
+                    revision: task.revision,
+                    source: source.unwrap_or(task.source),
+                    file_name: name
+                        .or(task.file_name)
+                        .unwrap_or_else(|| "download.bin".into()),
+                    output_dir: output,
+                    scheduled_at_ms: if clear_schedule {
+                        None
+                    } else {
+                        scheduled_at_ms.or(task.scheduled_at_ms)
+                    },
+                })
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&edited.redacted_for_display())?
+            );
         }
         Command::Start {
             id,

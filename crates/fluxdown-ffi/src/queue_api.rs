@@ -64,6 +64,10 @@ pub extern "C" fn fluxdown_queue_maintenance(
             "storage"|"deleteFiles"=>store.task_storage(value["id"].as_str().ok_or("缺少任务ID")?,value["action"]=="deleteFiles",value["previewToken"].as_str()).await.map_err(|error|error.to_string()),
             "export"=>serde_json::to_value(store.export_backup().await.map_err(|error|error.to_string())?).map_err(|error|error.to_string()),
             "diagnostics"=>store.diagnostics().await.map_err(|error|error.to_string()),
+            "editTask" => {
+                let edit: fluxdown_core::TaskEdit = serde_json::from_value(value["edit"].clone()).map_err(|error|error.to_string())?;
+                serde_json::to_value(store.edit_task(edit).await.map_err(|error|error.to_string())?).map_err(|error|error.to_string())
+            },
             "preview"=>store.preview_backup(&serde_json::from_value(value["backup"].clone()).map_err(|error|error.to_string())?).await.map_err(|error|error.to_string()),
             "import"=>Ok(json!({"imported":store.import_backup(serde_json::from_value(value["backup"].clone()).map_err(|error|error.to_string())?,value["outputDir"].as_str().filter(|value|!value.is_empty()).map(Into::into)).await.map_err(|error|error.to_string())?})),
             "importMobile"=> {

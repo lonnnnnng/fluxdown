@@ -47,6 +47,7 @@ use url::Url;
 
 mod cleanup;
 mod hls_audio;
+mod hls_stage;
 #[cfg(test)]
 mod product_regression_tests;
 mod torrent_input;
@@ -2060,7 +2061,7 @@ impl DownloadEngine {
             .await
             .ok()
             .and_then(|bytes| serde_json::from_slice::<HlsCacheManifest>(&bytes).ok());
-        let cache_manifest = if existing_cache_manifest.as_ref().is_some_and(|manifest| {
+        let mut cache_manifest = if existing_cache_manifest.as_ref().is_some_and(|manifest| {
             hls_cache_manifest_matches_source(manifest, &expected_cache_manifest)
         }) {
             existing_cache_manifest.expect("checked above")
@@ -2070,9 +2071,6 @@ impl DownloadEngine {
             write_hls_cache_manifest(&segment_cache_dir, &expected_cache_manifest).await?;
             expected_cache_manifest
         };
-        let cache_segments = cache_manifest.segments.clone();
-        let cache_manifest = Arc::new(Mutex::new((cache_manifest, Instant::now())));
-
         let limiter = DownloadSpeedLimiter::for_options(&options);
         let init_bytes = if let Some(map) = init_section {
             let _memory = tokio::select! {
@@ -2113,6 +2111,41 @@ impl DownloadEngine {
         if is_fmp4 && init_bytes.is_empty() {
             return Err(DownloadError::InvalidM3u8);
         }
+        let init_digest = sha256_bytes(&init_bytes);
+        let track_output = if is_fmp4 {
+            &output_path
+        } else {
+            &fallback_ts_path
+        };
+        if options.hls_keep_transport_stream
+            && let Some(bytes) = self
+                .reuse_hls_track(
+                    track_output,
+                    &init_digest,
+                    &cache_manifest,
+                    &segment_specs,
+                    &media_playlist_url,
+                    &media_playlist_text,
+                    &cancel,
+                )
+                .await?
+        {
+            emit_progress(&progress, bytes, Some(bytes));
+            return Ok(DownloadSummary {
+                protocol: Protocol::M3u8,
+                backend: Backend::BuiltIn,
+                display_name: display_name_from_path(track_output),
+                output_path: track_output.clone(),
+                bytes_written: bytes,
+                resumed_from: bytes,
+                total_bytes: Some(bytes),
+                segments_written: Some(segment_specs.len()),
+                sha256: None,
+            });
+        }
+        cache_manifest.completed_track = None;
+        let cache_segments = cache_manifest.segments.clone();
+        let cache_manifest = Arc::new(Mutex::new((cache_manifest, Instant::now())));
         let mut output = crate::safe_output::open_async(&temp_ts_path, true, true).await?;
         let mut bytes_written = init_bytes.len() as u64;
         let mut segments_written = 0;
@@ -2309,7 +2342,12 @@ impl DownloadEngine {
 
         // 作者: long
         // 产物确认落盘后才清理缓存；转封装中途暂停时保留全部分片，继续无需重新下载视频。
-        if !options.hls_keep_transport_stream {
+        if options.hls_keep_transport_stream {
+            let completed = hls_stage::record(&output_path, &init_digest, &cancel).await?;
+            let mut checkpoint = cache_manifest.lock().await;
+            checkpoint.0.completed_track = Some(completed);
+            write_hls_cache_manifest(&segment_cache_dir, &checkpoint.0).await?;
+        } else {
             let _ = fs::remove_dir_all(&segment_cache_dir).await;
         }
 
@@ -2669,6 +2707,8 @@ struct HlsCacheManifest {
     playlist_url_sha256: String,
     playlist_sha256: String,
     segments: Vec<HlsCacheSegmentMetadata>,
+    #[serde(default)]
+    completed_track: Option<hls_stage::CompletedTrack>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2728,6 +2768,7 @@ fn hls_cache_manifest(
 ) -> HlsCacheManifest {
     HlsCacheManifest {
         version: HLS_CACHE_MANIFEST_VERSION,
+        completed_track: None,
         // 作者: long
         // 清单只保留 URL 的摘要，不把可能含用户名/密码的原始地址写入磁盘。
         playlist_url_sha256: sha256_bytes(playlist_url.as_str()),
@@ -3397,14 +3438,19 @@ async fn claim_paths(
     _explicit_restart: bool,
 ) -> Result<Vec<std::fs::File>, DownloadError> {
     let output_root = request.output_dir.clone();
-    let owner = sha256_bytes(
-        format!(
-            "{}\n{}",
-            request.task_id.as_deref().unwrap_or("direct"),
-            request.source
+    let owner = request.output_owner.clone().unwrap_or_else(|| {
+        sha256_bytes(
+            format!(
+                "{}\n{}",
+                request.task_id.as_deref().unwrap_or("direct"),
+                request.source
+            )
+            .as_bytes(),
         )
-        .as_bytes(),
-    );
+    });
+    if owner.len() != 64 || !owner.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(std::io::Error::other("任务文件归属摘要无效").into());
+    }
     tokio::task::spawn_blocking(move || {
         let mut guards = Vec::new();
         paths.sort();

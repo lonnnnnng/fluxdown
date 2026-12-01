@@ -152,10 +152,14 @@ class DownloadController {
         .toList(),
   };
 
-  Future<Map<String, Object?>?> previewBackup(
-    Map<String, Object?> backup,
-  ) async {
-    validateBackupEnvelope(backup);
+  Future<Map<String, Object?>?> previewBackup(Object document) async {
+    final backup =
+        (document is PreparedBackup
+                ? document
+                : await PreparedBackup.fromValue(
+                    document as Map<String, Object?>,
+                  ))
+            .data;
     final queue = backup['format'] == 'fluxdown-queue'
         ? backup
         : backup['queue'];
@@ -168,8 +172,14 @@ class DownloadController {
     });
   }
 
-  Future<int> restoreBackup(Map<String, Object?> backup, String? output) async {
-    validateBackupEnvelope(backup);
+  Future<int> restoreBackup(Object document, String? output) async {
+    final backup =
+        (document is PreparedBackup
+                ? document
+                : await PreparedBackup.fromValue(
+                    document as Map<String, Object?>,
+                  ))
+            .data;
     if (_activeTaskIds.isNotEmpty || _hlsFinalizations.isNotEmpty) {
       throw StateError('请先暂停所有任务，等待传输停止后再恢复');
     }
@@ -490,7 +500,11 @@ class DownloadController {
     int? hlsVariantIndex,
     String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
+    DateTime? scheduledAt,
   }) async {
+    if (scheduledAt != null && !scheduledAt.isAfter(DateTime.now())) {
+      throw const FormatException('预约时间必须晚于当前时间');
+    }
     final task = DownloadTask.create(
       source: source,
       outputFolder: outputFolder,
@@ -503,6 +517,7 @@ class DownloadController {
       hlsVariantIndex: hlsVariantIndex,
       hlsAudioLanguage: hlsAudioLanguage,
       hlsKeepTransportStream: hlsKeepTransportStream,
+      scheduledAt: scheduledAt,
     );
     // 作者: long。先持久化再发布到可执行列表，保存失败不能留下可被后续快照复活的新任务。
     _saveQueue = _saveQueue.catchError((_) {}).then((_) async {
@@ -550,7 +565,37 @@ class DownloadController {
   }
 
   Future<void> operateMany(List<String> ids, String action) async {
-    final selected = _tasks.where((task) => ids.contains(task.id)).toList();
+    final wanted = ids.toSet();
+    final selected = _tasks.where((task) => wanted.contains(task.id)).toList();
+    final now = DateTime.now().toUtc();
+    if (action == 'pause' || action == 'remove') {
+      // 作者: long。存储损坏也不能阻止系统超时/用户暂停取消真实传输；先使内存调度与迟到回调失效，再触碰磁盘。
+      for (final task in selected) {
+        if (action == 'pause' &&
+            task.state != DownloadState.running &&
+            task.state != DownloadState.queued) {
+          continue;
+        }
+        _executionGenerations[task.id] =
+            (_executionGenerations[task.id] ?? 0) + 1;
+        _heldHlsFinalizations.add(task.id);
+        _hlsFinalizer.cancel(task.id);
+        _runner.cancel(task.id);
+        _pendingStarts.remove(task.id);
+        if (task.state == DownloadState.running ||
+            task.state == DownloadState.queued) {
+          _replace(
+            task.id,
+            (current) => current.copyWith(
+              state: DownloadState.paused,
+              pausedAt: now,
+              currentSpeedBytesPerSecond: 0,
+            ),
+          );
+        }
+      }
+      _emit();
+    }
     final backend = _rustBackend;
     if (backend != null) {
       final nativeIds = selected
@@ -559,11 +604,10 @@ class DownloadController {
           .toList();
       if (action == 'remove') {
         backend.synchronizeDeletions(nativeIds);
-      } else {
+      } else if (nativeIds.isNotEmpty) {
         _applyRustTasks(backend.operateMany(nativeIds, action));
       }
     }
-    final now = DateTime.now().toUtc();
     for (final previous in selected) {
       final id = previous.id;
       if (action == 'resume' || action == 'retry') {
@@ -573,11 +617,6 @@ class DownloadController {
           (action == 'pause' &&
               (previous.state == DownloadState.running ||
                   previous.state == DownloadState.queued))) {
-        _executionGenerations[id] = (_executionGenerations[id] ?? 0) + 1;
-        _heldHlsFinalizations.add(id);
-        _hlsFinalizer.cancel(id);
-        _runner.cancel(id);
-        _pendingStarts.remove(id);
         if (action == 'remove') {
           _runner.discardTorrent(id);
           _deletedTaskIds[id] = now.millisecondsSinceEpoch;
@@ -600,6 +639,7 @@ class DownloadController {
             (action == 'retry' && task.state == DownloadState.failed)) {
           return task.copyWith(
             state: DownloadState.queued,
+            clearScheduledAt: true,
             clearError: true,
             clearFinishedAt: true,
           );
@@ -631,6 +671,37 @@ class DownloadController {
       });
     }
     await _save();
+    _emit();
+  }
+
+  Future<void> editTask(
+    DownloadTask snapshot, {
+    required String source,
+    required String fileName,
+    required String outputFolder,
+    DateTime? scheduledAt,
+  }) async {
+    final backend = _rustBackend;
+    if (backend == null || !backend.supportsTask(snapshot)) {
+      throw StateError('此任务需要更新下载引擎后编辑');
+    }
+    if (_activeTaskIds.contains(snapshot.id) ||
+        _pendingStarts.containsKey(snapshot.id)) {
+      throw StateError('下载仍在停止，请稍后保存');
+    }
+    // 作者: long。等待已有保存完成，再由核心核对 revision 和执行锁，成功后只接纳 canonical 结果。
+    await _saveQueue;
+    final native = await backend.editTask({
+      'id': snapshot.id,
+      'revision': snapshot.revision,
+      'source': source,
+      'fileName': fileName,
+      'outputDir': outputFolder,
+      'scheduledAtMs': scheduledAt?.millisecondsSinceEpoch,
+    });
+    final task = native.toDownloadTask();
+    if (task == null) throw StateError('编辑结果无效');
+    _replace(task.id, (_) => task);
     _emit();
   }
 
@@ -675,6 +746,7 @@ class DownloadController {
       (task) => task.copyWith(
         state: DownloadState.queued,
         downloadedBytes: 0,
+        clearScheduledAt: true,
         clearTotalBytes: true,
         clearError: true,
         clearStartedAt: true,
@@ -694,6 +766,7 @@ class DownloadController {
 
   Future<void> start(
     String id, {
+    bool manual = true,
     int concurrency = defaultQueueConcurrency,
     int maxRetries = defaultRetryAttempts,
     int speedLimitKbps = 0,
@@ -702,9 +775,11 @@ class DownloadController {
   }) async {
     if (!_totalLimitConfigured) configureTotalLimit(speedLimitKbps);
     if (_activeTaskIds.contains(id)) {
+      if (!manual) return;
       final task = _maybeTaskById(id);
       if (task != null && task.canRun) {
         _pendingStarts[id] = _StartRequest(
+          manual: manual,
           concurrency: concurrency,
           maxRetries: maxRetries,
           speedLimitKbps: speedLimitKbps,
@@ -714,14 +789,27 @@ class DownloadController {
       }
       return;
     }
-    final task = _maybeTaskById(id);
-    if (task == null || !task.canRun) {
+    var task = _maybeTaskById(id);
+    if (task == null ||
+        !task.canRun ||
+        (!manual &&
+            (task.state != DownloadState.queued || !task.readyToStart))) {
       return;
+    }
+    if (manual &&
+        task.scheduledAt != null &&
+        _rustBackend?.supportsTask(task) != true) {
+      // 作者: long。用户手动继续覆盖旧预约；普通队列扫描仍只能领取到期的 queued 任务。
+      task = task.copyWith(clearScheduledAt: true);
+      final updated = task;
+      _replace(id, (_) => updated);
+      await _save();
     }
     _activeTaskIds.add(id);
     try {
       await _startActiveTask(
         id,
+        manual: manual,
         concurrency: concurrency,
         maxRetries: maxRetries,
         speedLimitKbps: speedLimitKbps,
@@ -737,6 +825,7 @@ class DownloadController {
         // 用户暂停后马上点继续时，上一轮下载 Future 可能还没释放 active 标记；这里在旧任务真正收尾后补启动，避免“点了继续但没反应”。
         await start(
           id,
+          manual: pending.manual,
           concurrency: pending.concurrency,
           maxRetries: pending.maxRetries,
           speedLimitKbps: pending.speedLimitKbps,
@@ -749,6 +838,7 @@ class DownloadController {
 
   Future<void> _startActiveTask(
     String id, {
+    required bool manual,
     required int concurrency,
     required int maxRetries,
     required int speedLimitKbps,
@@ -761,6 +851,7 @@ class DownloadController {
         _executionGenerations[id] == generation && _maybeTaskById(id) != null;
     final task = _taskById(id);
     _heldHlsFinalizations.remove(id);
+    if (!manual && !task.readyToStart) return;
     if (task.hlsPendingFinalize) {
       await _finalizeHls(id);
       return;
@@ -790,6 +881,7 @@ class DownloadController {
             rustCredential != null)) {
       await _startActiveTaskWithRust(
         task,
+        respectSchedule: !manual,
         concurrency: concurrency,
         maxRetries: maxRetries,
         speedLimitKbps: speedLimitKbps,
@@ -814,6 +906,7 @@ class DownloadController {
         id,
         (current) => current.copyWith(
           state: DownloadState.running,
+          clearScheduledAt: true,
           clearError: true,
           startedAt: _startedAtForRun(current, now),
           clearPausedAt: true,
@@ -1041,6 +1134,7 @@ class DownloadController {
 
   Future<void> _startActiveTaskWithRust(
     DownloadTask task, {
+    required bool respectSchedule,
     required int concurrency,
     required bool Function() stillActive,
     required int maxRetries,
@@ -1059,6 +1153,7 @@ class DownloadController {
       }
       final result = await backend.runTask(
         task.id,
+        respectSchedule: respectSchedule,
         concurrency: concurrency,
         threadCount: threadCount,
         retryAttempts: maxRetries,
@@ -1191,6 +1286,7 @@ class DownloadController {
         started += 1;
         await start(
           id,
+          manual: false,
           concurrency: concurrency,
           maxRetries: maxRetries,
           speedLimitKbps: speedLimitKbps,
@@ -1587,6 +1683,7 @@ class DownloadController {
     DownloadTask? next;
     for (final task in _tasks) {
       if (task.state != DownloadState.queued ||
+          !task.readyToStart ||
           _activeTaskIds.contains(task.id)) {
         continue;
       }
@@ -1759,6 +1856,7 @@ class _QueueRunRequest {
 
 class _StartRequest {
   const _StartRequest({
+    this.manual = true,
     required this.concurrency,
     required this.maxRetries,
     required this.speedLimitKbps,
@@ -1767,6 +1865,7 @@ class _StartRequest {
   });
 
   final int maxRetries;
+  final bool manual;
   final int concurrency;
   final int speedLimitKbps;
   final int threadCount;

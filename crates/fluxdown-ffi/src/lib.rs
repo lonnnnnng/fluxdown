@@ -558,6 +558,17 @@ fn request_from_payload(payload: &serde_json::Value) -> Result<DownloadRequest, 
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_store_path_dir);
     let mut request = DownloadRequest::new(source, output_dir);
+    request.scheduled_at_ms = payload
+        .get("scheduledAtMs")
+        .or_else(|| payload.get("scheduled_at_ms"))
+        .filter(|value| !value.is_null())
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|at| *at <= 253402300799000)
+                .ok_or_else(|| "预约时间必须为有效的 UTC 毫秒整数".to_string())
+        })
+        .transpose()?;
     request.hls_audio_language = payload
         .get("hlsAudioLanguage")
         .or_else(|| payload.get("hls_audio_language"))
@@ -727,6 +738,16 @@ fn task_from_import_payload(
         .get("revision")
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0);
+    task.output_owner = payload
+        .get("outputOwner")
+        .or_else(|| payload.get("output_owner"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned);
+    task.scheduled_at_ms = payload
+        .get("scheduledAtMs")
+        .or_else(|| payload.get("scheduled_at_ms"))
+        .and_then(serde_json::Value::as_u64)
+        .or(task.scheduled_at_ms);
     if let Some(state) = payload.get("state").and_then(serde_json::Value::as_str) {
         task.state = match state {
             "queued" => DownloadState::Queued,
@@ -879,6 +900,11 @@ fn queue_options_from_json(raw: &str) -> Result<(usize, QueueRunnerOptions), Str
         concurrency,
         QueueRunnerOptions {
             concurrency: Some(concurrency),
+            wait_for_capacity: false,
+            respect_schedule: object
+                .get("respectSchedule")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             total_speed_limit_bps: speed_limit_bps,
             include_task_reports: object
                 .get("includeTaskReports")

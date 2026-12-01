@@ -13,6 +13,7 @@ export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onC
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [backup, setBackup] = useState<Backup | null>(null);
+  const [backupName, setBackupName] = useState("");
   const [restoreSettings, setRestoreSettings] = useState(false);
   const [target, setTarget] = useState("");
   const picker = useRef<HTMLInputElement>(null);
@@ -35,6 +36,11 @@ export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onC
   }
   async function importFile(file: File) {
     await run(async () => {
+      // 作者: long。新文件读取或预览失败后不能继续确认上一份备份，避免用户恢复了错误的数据。
+      setBackup(null);
+      setBackupName(file.name);
+      setRestoreSettings(false);
+      setMessage("正在读取备份…");
       if (file.size > 32 * 1024 * 1024) throw Error("备份超过 32 MiB");
       const parsed = JSON.parse(await file.text());
       const wrapped = validateBackupEnvelope(parsed);
@@ -51,6 +57,7 @@ export function MaintenanceDialog({ settings, onRestoreSettings, onRestored, onC
     <div className="batchActions"><button className="actionButton" disabled={busy} onClick={() => void exportData("export")}><Download size={16} />导出备份</button><button className="actionButton" disabled={busy} onClick={() => void exportData("diagnostics")}>导出诊断</button><button className="actionButton" disabled={busy} onClick={() => picker.current?.click()}><Upload size={16} />导入备份</button></div>
     <input ref={picker} type="file" hidden accept=".json" onChange={(event) => { const file = event.target.files?.[0]; if (file) void importFile(file); event.target.value = ""; }} />
     {backup && <><label className="fieldBlock"><span>重定位下载目录</span><input value={target} placeholder="留空保持原路径" onChange={(event) => setTarget(event.target.value)} /></label>{backup.settings && <label className="restoreSettings"><input type="checkbox" checked={restoreSettings} onChange={(event) => setRestoreSettings(event.target.checked)} />同时恢复设置</label>}</>}
+    {backupName && <p className="dialogHint" style={{overflowWrap:"anywhere"}}>备份文件：{backupName}</p>}
     <p className="dialogStatus" role="status">{message}</p>
     <footer className="batchActions"><button className="actionButton" disabled={busy} onClick={onClose}>关闭</button>{backup && <button className="actionButton primary" disabled={busy} onClick={() => void run(async () => {
       const result = await invoke<{ imported: number }>("queue_maintenance", { action: "import", backup: backup.queue, outputDir: target || null });

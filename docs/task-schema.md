@@ -27,6 +27,8 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 | `state` | string | Rust：`queued`/`running`/`finished`/`failed`/`paused`/`handed-off`；Flutter 使用 `handedOff`。移交态只表示外部客户端已接收链接，不能映射成内建下载完成 |
 | `output_dir` | string | 保存目录 |
 | `file_name` | string \| null | 另存文件名（规范化为单文件名） |
+| `scheduled_at_ms` | integer \| null | 一次性预约开始 UTC epoch 毫秒；仅 queued 任务到时调度，手动暂停优先 |
+| `output_owner` | string \| null | 更换链接后保留的输出归属摘要；不额外保存原链接或凭据 |
 | `completed_output_path` | string \| null | 核心确认的实际产物相对路径；桌面打开/分享校验目录包含关系后使用，不递归搜索同名文件。FFI 导入兼容 `completedOutputPath`，拒绝越界路径；空字符串/`.` 表示保存根目录，旧队列缺省为 null |
 | `revision` | number | 单调任务版本，旧队列缺省为 0；状态、进度和终态提交都递增，避免同毫秒快照覆盖新状态 |
 | `credential_ref` | string \| null | 系统凭据库引用名；只保存引用，不保存用户名、密码或私钥。桌面端/CLI 使用系统凭据库，移动端从 Keystore/Keychain 读取密码或 SFTP 私钥 |
@@ -52,7 +54,7 @@ Rust canonical 队列使用版本 `2`，Flutter 专属投影仍使用版本 `1`�
 
 Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref`、`expected_sha256`、
 `torrent_file_indices`、`torrent_name`、`torrent_files`、`speed_limit_mbps`、
-`hls_variant_index`、`hls_keep_transport_stream`。
+`hls_variant_index`、`hls_keep_transport_stream`、`scheduled_at_ms`。
 `task_id` 用于运行器关联活动会话，不是新建任务必填项。请求中的
 `hls_keep_transport_stream` 为可选布尔值，落入任务时缺省为 false。
 
@@ -74,10 +76,15 @@ Rust 请求包含 `source`、`output_dir`、可选 `file_name`、`credential_ref
 | `speedLimitMbps` | 否 | 对应 `speed_limit_mbps`，输入单位为 MB/s（字节）；同样按值 × 1024² 换算为字节/秒 |
 | `hlsVariantIndex` | 否 | HLS master playlist 的 zero-based variant 编号；缺省使用第一个 |
 | `hlsKeepTransportStream` | 否 | 为 true 时保留 HLS TS 原始流，不尝试转封装为 MP4 |
+| `scheduledAtMs` | 否 | 一次性预约 UTC epoch 毫秒；普通新建必须晚于当前时刻，恢复记录可以是过去时刻 |
 
 当前 FFI 队列接口会读取并映射 Torrent metadata、`hlsVariantIndex` 与 `hlsKeepTransportStream`；另有 `fluxdown_torrent_details_async` 提供 metadata 预览。移动端下载器同时通过自己的 camelCase 队列字段执行这些选项。移动正式入口在 native 库可用时优先将 HTTP/HTTPS/WebDAV(S)/HLS，以及已经完成 metadata 选择的 Torrent/Magnet 交给 Rust 队列；metadata 调用失败时新建 Torrent/Magnet 任务直接报错，ed2k 外部移交仍由 Dart/原生适配器执行。库缺失、私钥凭据或初始化失败时普通下载自动回退 Dart，metadata 不回退。
 
 `torrentFileIndices` 的 `null` 保留历史“未指定”语义；非数组、负数、字符串和小数编号明确拒绝，不能过滤成空数组后意外下载全部文件。Dart 运行时的 `outputIdentitySource` 仅用于注入凭据前后的文件归属一致性，不序列化到队列或 FFI JSON。
+
+`outputOwner` 是持久化的输出归属摘要，和临时 `outputIdentitySource` 不同；Flutter/FFI 导入须透传，普通入队不能指定。`fluxdown_queue_maintenance` 的 `editTask` 操作接受 `edit: {id, revision, source, fileName, outputDir, scheduledAtMs}`。核心同时持执行锁和存储锁，拒绝旧 revision、执行中的任务、跨协议或未经重新确认的 Torrent/Magnet 链接更换；已开始下载的任务不迁移产物路径。链接改变后保持原归属，原 checkpoint 的链接身份不符时完整重新获取，不拼接旧片段。
+
+预约保持 `queued`，两端显示“预约中”。核心扫描和原子领取都核对时间；显式手动开始/继续会解除预约，自动调度不会恢复手动暂停。移动宿主定时使用单任务 `respectSchedule: true`，可与正在运行的批次共享全局并发槽位。时刻以 UTC 固定瞬时保存；应用关闭或被系统停止时不承诺唤醒，重新打开会扫描到期任务。每日时间窗口和系统级定时唤醒尚未实现。
 
 `fluxdown_queue_upsert(store_path, task_json)` 用于移动端迁移已有任务。已有 ID 只有在传入 `revision` 与当前记录相同、更新时间严格更新时才能提交，成功返回递增后的版本；冲突返回完整当前记录，调用方必须接受其状态和进度，不能只复制版本号重试旧数据。新建重复 ID 明确报错，已有队列中检测到重复 ID 也保留原文件并报错。
 

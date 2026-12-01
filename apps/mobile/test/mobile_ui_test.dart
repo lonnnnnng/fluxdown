@@ -40,6 +40,7 @@ void main() {
                         hlsVariantIndex,
                         hlsAudioLanguage,
                         hlsKeepTransportStream = false,
+                        scheduledAt,
                       }) async {
                         attempts++;
                         throw StateError(
@@ -153,6 +154,7 @@ void main() {
                           hlsVariantIndex,
                           hlsAudioLanguage,
                           hlsKeepTransportStream = false,
+                          scheduledAt,
                         }) async {
                           creates++;
                           return true;
@@ -404,6 +406,7 @@ void main() {
                   hlsVariantIndex,
                   hlsAudioLanguage,
                   hlsKeepTransportStream = false,
+                  scheduledAt,
                 }) async {
                   createCount += 1;
                   return true;
@@ -666,6 +669,7 @@ void main() {
                     hlsVariantIndex,
                     hlsAudioLanguage,
                     hlsKeepTransportStream = false,
+                    scheduledAt,
                   }) async {
                     credentialReference = credentialRef;
                     return true;
@@ -1168,6 +1172,7 @@ void main() {
                   hlsVariantIndex,
                   hlsAudioLanguage,
                   hlsKeepTransportStream = false,
+                  scheduledAt,
                 }) async {
                   createCount += 1;
                   createdSelection = selectedTorrentFileIndexes;
@@ -1457,6 +1462,7 @@ Future<bool> _acceptTask({
   int? hlsVariantIndex,
   String? hlsAudioLanguage,
   bool hlsKeepTransportStream = false,
+  DateTime? scheduledAt,
 }) async {
   return true;
 }

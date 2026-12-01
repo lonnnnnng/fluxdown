@@ -27,10 +27,13 @@ class DownloadForegroundService : Service() {
 
         private const val CHANNEL_ID = "fluxdown_downloads"
         private const val NOTIFICATION_ID = 4101
+        var activeService = java.lang.ref.WeakReference<DownloadForegroundService>(null)
     }
 
     override fun onCreate() {
         super.onCreate()
+        activeService = java.lang.ref.WeakReference(this)
+        DownloadBackgroundState.running = true
         createNotificationChannel()
         val notification = buildNotification(0, 0, 0, 0)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -46,7 +49,7 @@ class DownloadForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // 作者: long。引擎不在此服务中重建，空 intent 不能显示一个永远不下载的空队列。
-        if (intent == null) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
+        if (intent == null || DownloadBackgroundState.blocked) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
         when (intent?.action) {
             ACTION_STOP -> {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -67,6 +70,23 @@ class DownloadForegroundService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // 作者: long。系统只留数秒停止服务，不能等待网络或 Dart 落盘；先通知暂停，再立即退出前台服务。
+        try {
+            DownloadBackgroundState.expire(this)
+        } finally {
+            DownloadBackgroundState.running = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    override fun onDestroy() {
+        if (activeService.get() === this) activeService.clear()
+        DownloadBackgroundState.running = false
+        super.onDestroy()
+    }
 
     private fun updateNotification(
         runningTasks: Int,

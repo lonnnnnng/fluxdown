@@ -77,6 +77,8 @@ class DownloadTask {
     this.hlsPendingFinalize = false,
     this.restartPending = false,
     this.outputIdentitySource,
+    this.outputOwner,
+    this.scheduledAt,
   });
 
   factory DownloadTask.create({
@@ -92,6 +94,7 @@ class DownloadTask {
     int? hlsVariantIndex,
     String? hlsAudioLanguage,
     bool hlsKeepTransportStream = false,
+    DateTime? scheduledAt,
   }) {
     final now = DateTime.now().toUtc();
     final protocol = detectProtocol(source);
@@ -109,6 +112,7 @@ class DownloadTask {
       createdAt: now,
       updatedAt: now,
       queuedAt: now,
+      scheduledAt: scheduledAt?.toUtc(),
       torrentName: torrentName,
       torrentFiles: List.unmodifiable(torrentFiles),
       selectedTorrentFileIndexes: selectedTorrentFileIndexes == null
@@ -135,6 +139,8 @@ class DownloadTask {
     return DownloadTask(
       id: json['id'] as String,
       source: json['source'] as String,
+      outputOwner: json['outputOwner'] as String?,
+      scheduledAt: _dateTimeFromJson(json['scheduledAt']),
       outputFolder: json['outputFolder'] as String,
       fileName: json['fileName'] as String,
       protocol: protocol,
@@ -184,6 +190,10 @@ class DownloadTask {
 
   final String id;
   final String source;
+  final String? outputOwner;
+  final DateTime? scheduledAt;
+  bool get readyToStart =>
+      scheduledAt == null || !scheduledAt!.isAfter(DateTime.now());
   final String outputFolder;
   final String fileName;
   final String protocol;
@@ -310,6 +320,9 @@ class DownloadTask {
   DownloadTask copyWith({
     String? source,
     String? outputIdentitySource,
+    String? outputOwner,
+    DateTime? scheduledAt,
+    bool clearScheduledAt = false,
     String? outputFolder,
     String? fileName,
     String? protocol,
@@ -361,6 +374,8 @@ class DownloadTask {
       id: id,
       source: source ?? this.source,
       outputIdentitySource: outputIdentitySource ?? this.outputIdentitySource,
+      outputOwner: outputOwner ?? this.outputOwner,
+      scheduledAt: clearScheduledAt ? null : scheduledAt ?? this.scheduledAt,
       outputFolder: outputFolder ?? this.outputFolder,
       fileName: fileName ?? this.fileName,
       protocol: protocol ?? this.protocol,
@@ -417,6 +432,8 @@ class DownloadTask {
     return {
       'id': id,
       'source': source,
+      'outputOwner': outputOwner,
+      'scheduledAt': scheduledAt?.toIso8601String(),
       'outputFolder': outputFolder,
       'fileName': fileName,
       'protocol': protocol,

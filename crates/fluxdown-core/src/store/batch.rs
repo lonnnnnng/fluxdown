@@ -63,6 +63,9 @@ impl TaskStore {
                 _ => None,
             };
             if let Some(next) = next {
+                if matches!(action, "resume" | "retry") {
+                    task.scheduled_at_ms = None;
+                }
                 // 作者: long。批量重试保留断点；完成任务不会被“继续/重试”意外重下，优先级只影响未启动任务。
                 match action {
                     "high" => task.queue_priority = 1,

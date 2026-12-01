@@ -45,3 +45,42 @@ pub(crate) fn accept_at(values: impl IntoIterator<Item = String>, cwd: Option<&s
 pub(crate) fn take_incoming_downloads() -> Vec<String> {
     std::mem::take(&mut *queue().lock().unwrap_or_else(|error| error.into_inner()))
 }
+
+#[tauri::command]
+pub(crate) fn peek_incoming_downloads() -> Vec<String> {
+    queue()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .clone()
+}
+
+#[tauri::command]
+pub(crate) fn acknowledge_incoming_downloads(sources: Vec<String>) {
+    // 作者: long。只有前端已接收入内存草稿才确认移除；切换弹框或 IPC 失败后仍可重取。
+    let confirmed: std::collections::HashSet<_> = sources.into_iter().collect();
+    queue()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .retain(|source| !confirmed.contains(source));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unacknowledged_sources_survive_repeated_reads_and_new_arrivals() {
+        let a = "magnet:?xt=urn:btih:1111111111111111111111111111111111111111".to_string();
+        let b = "magnet:?xt=urn:btih:2222222222222222222222222222222222222222".to_string();
+        accept([a.clone()]);
+        let first = peek_incoming_downloads();
+        assert!(first.contains(&a));
+        assert!(peek_incoming_downloads().contains(&a));
+        accept([b.clone()]);
+        acknowledge_incoming_downloads(vec![a.clone()]);
+        let rest = peek_incoming_downloads();
+        assert!(!rest.contains(&a));
+        assert!(rest.contains(&b));
+        acknowledge_incoming_downloads(vec![b]);
+    }
+}

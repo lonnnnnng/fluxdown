@@ -21,7 +21,7 @@ class DownloadRunTracker {
     } finally {
       _active--;
       if (_active == 0) {
-        _lifecycle = _lifecycle.then((_) async {
+        _lifecycle = _lifecycle.catchError((Object _) {}).then((_) async {
           if (_active == 0) await service.stop();
         });
         await _lifecycle;

@@ -23,6 +23,12 @@ pub struct TorrentFileMetadata {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadRequest {
     pub source: String,
+    /// 作者: long。链接替换后仍使用原任务的文件归属摘要，不把旧链接或凭据额外存入队列。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_owner: Option<String>,
+    /// 作者: long。一次性开始时刻以 UTC 毫秒保存，设备时区变化不会更改预约的绝对时间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at_ms: Option<u64>,
     pub output_dir: PathBuf,
     pub file_name: Option<String>,
     /// 系统凭据库中的引用名；队列只保存引用，不保存用户名或密码。
@@ -58,6 +64,8 @@ impl DownloadRequest {
     pub fn new(source: impl Into<String>, output_dir: impl Into<PathBuf>) -> Self {
         Self {
             source: source.into(),
+            output_owner: None,
+            scheduled_at_ms: None,
             output_dir: output_dir.into(),
             file_name: None,
             credential_ref: None,
@@ -98,6 +106,11 @@ pub struct DownloadTask {
     #[serde(default)]
     pub queue_order: i64,
     pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_owner: Option<String>,
+    /// 作者: long。一次性开始时刻保存为 UTC 毫秒；手动暂停仍优先，不自动恢复暂停任务。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scheduled_at_ms: Option<u64>,
     pub protocol: Protocol,
     pub support: SupportStatus,
     pub state: DownloadState,
@@ -181,6 +194,8 @@ impl DownloadTask {
             protocol,
             support: support_status(protocol),
             source: request.source,
+            output_owner: request.output_owner,
+            scheduled_at_ms: request.scheduled_at_ms,
             state: DownloadState::Queued,
             output_dir: request.output_dir,
             file_name,
@@ -217,6 +232,8 @@ impl DownloadTask {
     pub fn request(&self) -> DownloadRequest {
         DownloadRequest {
             source: self.source.clone(),
+            output_owner: self.output_owner.clone(),
+            scheduled_at_ms: self.scheduled_at_ms,
             output_dir: self.output_dir.clone(),
             file_name: self
                 .file_name
@@ -336,6 +353,7 @@ impl DownloadTask {
     }
 
     pub fn reset_for_restart(&mut self) {
+        self.scheduled_at_ms = None;
         self.completed_output_path = None;
         self.hls_pending_finalize = false;
         self.downloaded_bytes = 0;

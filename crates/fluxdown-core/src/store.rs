@@ -13,8 +13,10 @@ use tokio::fs;
 use tokio::sync::Mutex;
 
 mod batch;
+mod editing;
 mod maintenance;
 pub(crate) use batch::ProgressUpdate;
+pub use editing::TaskEdit;
 pub use maintenance::QueueBackup;
 
 static TASK_STORE_WRITE_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -116,7 +118,17 @@ impl TaskStore {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         // 作者: long。调度只依赖 ID/状态，不能每 250ms 复制所有历史任务的 Torrent 文件清单。
         let snapshot = self.read_snapshot().await?;
-        let mut tasks = snapshot.file.tasks.iter().collect::<Vec<_>>();
+        let mut tasks = snapshot
+            .file
+            .tasks
+            .iter()
+            .filter(|task| {
+                task.state == DownloadState::Queued
+                    && task
+                        .scheduled_at_ms
+                        .is_none_or(|at| u128::from(at) <= now_ms())
+            })
+            .collect::<Vec<_>>();
         // 作者: long。默认先进先出，等待每半小时提升一级（最高高优先级），避免持续新增饿死旧任务。
         let now = now_ms();
         tasks.sort_by_key(|task| {
@@ -134,6 +146,14 @@ impl TaskStore {
         });
         Ok(tasks
             .into_iter()
+            // 作者: long。只有待领取任务需要优先级排序；其余状态仍供并发计数和兼容读者使用，不参与历史任务排序。
+            .chain(
+                snapshot
+                    .file
+                    .tasks
+                    .iter()
+                    .filter(|task| task.state != DownloadState::Queued),
+            )
             .map(|task| (task.id.clone(), task.state))
             .collect())
     }
@@ -160,6 +180,15 @@ impl TaskStore {
     }
 
     pub async fn enqueue(&self, request: DownloadRequest) -> Result<DownloadTask, TaskStoreError> {
+        if request.output_owner.is_some() {
+            return Err(std::io::Error::other("新任务不能指定已有文件归属").into());
+        }
+        if request
+            .scheduled_at_ms
+            .is_some_and(|at| u128::from(at) <= now_ms() || at > 253402300799000)
+        {
+            return Err(std::io::Error::other("预约时间必须晚于当前时间").into());
+        }
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
         let _process_guard = self.lock_for_write().await?;
         let mut file = self.read_file().await?;
@@ -231,6 +260,9 @@ impl TaskStore {
                 if task.completed_output_path.is_none() && !task.restart_pending {
                     task.completed_output_path = existing.completed_output_path.clone();
                 }
+                // 作者: long。旧客户端投影缺少编辑/预约字段，普通进度回写不能解除文件归属或提前启动预约。
+                task.output_owner = existing.output_owner.clone().or(task.output_owner);
+                task.scheduled_at_ms = existing.scheduled_at_ms.or(task.scheduled_at_ms);
                 if matches!(task.state, DownloadState::Queued | DownloadState::Paused) {
                     task.restart_pending |= existing.restart_pending;
                 }
@@ -333,6 +365,9 @@ impl TaskStore {
         if task.state == DownloadState::Running
             || task.state != expected.state
             || task.updated_at_ms != expected.updated_at_ms
+            || task
+                .scheduled_at_ms
+                .is_some_and(|at| u128::from(at) > now_ms())
         {
             return Ok(None);
         }
@@ -340,6 +375,7 @@ impl TaskStore {
             task.reset_for_restart();
             task.restart_pending = true;
         }
+        task.scheduled_at_ms = None;
         task.set_state(DownloadState::Running);
         let claimed = task.clone();
         self.write_file(&file).await?;
@@ -398,6 +434,9 @@ impl TaskStore {
         let Some(task) = file.tasks.iter_mut().find(|candidate| candidate.id == id) else {
             return Err(TaskStoreError::NotFound(id.to_string()));
         };
+        if state == DownloadState::Queued {
+            task.scheduled_at_ms = None;
+        }
         task.set_state(state);
         let updated = task.clone();
         self.write_file(&file).await?;
@@ -421,6 +460,9 @@ impl TaskStore {
             .ok_or_else(|| TaskStoreError::NotFound(id.into()))?;
         if !allowed.contains(&task.state) {
             return Ok(task.clone());
+        }
+        if next == DownloadState::Queued {
+            task.scheduled_at_ms = None;
         }
         task.set_state(next);
         let updated = task.clone();

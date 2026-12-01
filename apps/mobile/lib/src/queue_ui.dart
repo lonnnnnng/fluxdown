@@ -40,6 +40,7 @@ class QueueView extends StatefulWidget {
 
 class _QueueViewState extends State<QueueView> {
   final _search = TextEditingController();
+  final _orderCache = QueueOrderCache();
   String? _protocol;
   @override
   void dispose() {
@@ -64,7 +65,8 @@ class _QueueViewState extends State<QueueView> {
         onShareFile = widget.onShareFile,
         onRedownloadTask = widget.onRedownloadTask;
     final query = _search.text.trim().toLowerCase();
-    final visibleTasks = orderWaitingTasks(tasks)
+    final visibleTasks = _orderCache
+        .order(tasks)
         .where(
           (task) =>
               _matchesFilter(task, filter) &&

@@ -129,6 +129,10 @@ fn validate_backup(backup: &QueueBackup) -> Result<(), TaskStoreError> {
     let mut ids = HashSet::new();
     for task in &backup.tasks {
         if task.id.is_empty()
+            || task.scheduled_at_ms.is_some_and(|at| at > 253402300799000)
+            || task.output_owner.as_ref().is_some_and(|owner| {
+                owner.len() != 64 || !owner.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
             || task.id.len() > 256
             || !ids.insert(&task.id)
             || task.source.len() > 8192

@@ -164,12 +164,38 @@ class MainActivity : FlutterActivity() {
             }
         }
 
-        MethodChannel(
+        val backgroundChannel = MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
             "dev.fluxdown.mobile/background"
-        ).setMethodCallHandler { call, result ->
+        )
+        DownloadBackgroundState.channel = backgroundChannel
+        backgroundChannel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "simulateBackgroundTimeout" -> {
+                    // 作者: long。独立 Debug 验证包调用真实超时回调，不改整台手机的系统配额；正式包不暴露测试入口。
+                    if (!packageName.endsWith(".validation") || (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+                        result.notImplemented()
+                    } else {
+                        val service = DownloadForegroundService.activeService.get()
+                        if (service == null) result.error("no_service", "下载服务尚未启动", null)
+                        else { service.onTimeout(0, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC); result.success(null) }
+                    }
+                }
+                "pendingBackgroundExpiration" -> result.success(DownloadBackgroundState.pending(this))
+                "acknowledgeBackgroundExpiration" -> {
+                    DownloadBackgroundState.acknowledge(this)
+                    result.success(null)
+                }
                 "startForegroundDownload", "updateForegroundDownload" -> {
+                    if (DownloadBackgroundState.blocked) {
+                        result.error("background_expired", "后台下载时间已耗尽，请返回应用后继续", null)
+                        return@setMethodCallHandler
+                    }
+                    // 作者: long。迟到的进度只能更新已存在的服务，不能在任务结束或系统超时后重新启动前台服务。
+                    if (call.method == "updateForegroundDownload" && !DownloadBackgroundState.running) {
+                        result.success(null)
+                        return@setMethodCallHandler
+                    }
                     requestNotificationPermissionIfNeeded()
                     val action = if (call.method == "startForegroundDownload") {
                         DownloadForegroundService.ACTION_START
@@ -195,12 +221,16 @@ class MainActivity : FlutterActivity() {
                             call.argument<Int>(DownloadForegroundService.EXTRA_PROGRESS) ?: 0,
                         )
                     }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        startForegroundService(serviceIntent)
-                    } else {
-                        startService(serviceIntent)
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            startForegroundService(serviceIntent)
+                        } else {
+                            startService(serviceIntent)
+                        }
+                        result.success(null)
+                    } catch (error: RuntimeException) {
+                        result.error("background_start_failed", error.message, null)
                     }
-                    result.success(null)
                 }
 
                 "stopForegroundDownload" -> {
@@ -222,6 +252,16 @@ class MainActivity : FlutterActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         incoming.accept(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        DownloadBackgroundState.resumed()
+    }
+
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        DownloadBackgroundState.channel = null
+        super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

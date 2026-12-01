@@ -31,7 +31,10 @@ pub(crate) async fn task_storage(
     paths.sort();
     paths.dedup();
     let root = std::fs::canonicalize(&task.output_dir)?;
-    let owner = sha256_bytes(format!("{}\n{}", task.id, task.source));
+    let owner = task
+        .output_owner
+        .clone()
+        .unwrap_or_else(|| sha256_bytes(format!("{}\n{}", task.id, task.source)));
     let mut files = Vec::<(PathBuf, u64, String)>::new();
     let mut directories = Vec::new();
     let mut guarded = Vec::new();

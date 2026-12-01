@@ -80,6 +80,9 @@ pub struct QueueRunnerOptions {
     pub restart_existing: bool,
     pub concurrency: Option<usize>,
     pub task_ids: Option<HashSet<String>>,
+    pub wait_for_capacity: bool,
+    /// 作者: long。定时触发只能领取仍排队且已到期的任务，不能把用户暂停当成手动继续。
+    pub respect_schedule: bool,
     pub include_task_reports: bool,
     pub total_speed_limit_bps: Option<u64>,
 }
@@ -92,6 +95,8 @@ impl Default for QueueRunnerOptions {
             restart_existing: false,
             concurrency: None,
             task_ids: None,
+            wait_for_capacity: false,
+            respect_schedule: false,
             include_task_reports: true,
             total_speed_limit_bps: None,
         }
@@ -198,11 +203,15 @@ impl QueueRunner {
                 }
 
                 if join_set.is_empty() {
-                    if queued_count == 0 || (available_slots == 0 && external_running > 0) {
+                    if queued_count == 0
+                        || (available_slots == 0
+                            && external_running > 0
+                            && !options.wait_for_capacity)
+                    {
                         break;
                     }
                     // 作者: long
-                    // 没有本地活动任务且外部占满槽位时交还控制权；本句柄有传输时持续扫描新任务。
+                    // 显式选中的任务等待其他执行器释放槽位；通用扫描保留无本地传输时交还控制权的旧行为。
                     poll_interval.tick().await;
                     continue;
                 }
@@ -273,11 +282,24 @@ impl QueueRunner {
             self.store.request_restart(id).await?
         } else {
             let task = self.store.get(id).await?;
-            if task.state == DownloadState::Failed {
-                // 作者: long。另一个执行器可能已领取或完成重试，锁内检查避免旧失败快照把它重新排队。
-                self.store
-                    .transition(id, &[DownloadState::Failed], DownloadState::Queued)
-                    .await?
+            if options.respect_schedule && task.state != DownloadState::Queued {
+                return Ok(TaskRunReport {
+                    task,
+                    summary: None,
+                });
+            }
+            if !options.respect_schedule
+                && (task.state == DownloadState::Failed
+                    || (task.scheduled_at_ms.is_some()
+                        && matches!(task.state, DownloadState::Queued | DownloadState::Paused)))
+            {
+                let Some(prepared) = self.store.prepare_manual_start(&task).await? else {
+                    return Ok(TaskRunReport {
+                        task: self.store.get(id).await?,
+                        summary: None,
+                    });
+                };
+                prepared
             } else {
                 task
             }
@@ -996,6 +1018,100 @@ mod tests {
         let report = run.await.unwrap();
         assert_eq!(report.started, 2);
         assert_eq!(report.finished, 2);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn scoped_queue_waits_for_capacity_without_starting_unselected_tasks() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (entered, received) = tokio::sync::oneshot::channel();
+        let (release, released) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nA")
+                .await
+                .unwrap();
+            entered.send(()).unwrap();
+            released.await.unwrap();
+            stream.write_all(b"BCD").await.unwrap();
+            let (mut stream, _) = listener.accept().await.unwrap();
+            stream.read(&mut request).await.unwrap();
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nEFGH")
+                .await
+                .unwrap();
+        });
+        let directory = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(directory.path().join("queue.json"));
+        let mut tasks = Vec::new();
+        for name in ["a", "b", "unselected"] {
+            tasks.push(
+                store
+                    .enqueue(DownloadRequest::new(
+                        format!("http://{address}/{name}"),
+                        directory.path(),
+                    ))
+                    .await
+                    .unwrap(),
+            );
+        }
+        let run_scope = |id: String| {
+            let runner = QueueRunner::new(store.clone());
+            tokio::spawn(async move {
+                runner
+                    .run_queued_with_options(
+                        1,
+                        QueueRunnerOptions {
+                            task_ids: Some([id].into_iter().collect()),
+                            wait_for_capacity: true,
+                            download: DownloadOptions::new(1, None),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap()
+            })
+        };
+        let first = run_scope(tasks[0].id.clone());
+        received.await.unwrap();
+        let second = run_scope(tasks[1].id.clone());
+        // 作者: long。第二个选中范围不能因槽位已满就提前返回；它也不能顺带执行范围外任务。
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert!(!second.is_finished());
+        release.send(()).unwrap();
+        assert_eq!(first.await.unwrap().finished, 1);
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(5), second)
+                .await
+                .unwrap()
+                .unwrap()
+                .finished,
+            1
+        );
+        assert_eq!(
+            store.get(&tasks[2].id).await.unwrap().state,
+            DownloadState::Queued
+        );
+        let empty = QueueRunner::new(store.clone())
+            .run_queued_with_options(
+                1,
+                QueueRunnerOptions {
+                    task_ids: Some(HashSet::new()),
+                    wait_for_capacity: true,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(empty.started, 0);
+        assert_eq!(
+            store.get(&tasks[2].id).await.unwrap().state,
+            DownloadState::Queued
+        );
         server.await.unwrap();
     }
 

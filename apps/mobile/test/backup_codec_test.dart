@@ -3,6 +3,25 @@ import 'package:fluxdown_mobile/src/backup_codec.dart';
 import 'package:fluxdown_mobile/src/backup_settings.dart';
 
 void main() {
+  test('background codec returns immutable validated snapshot', () async {
+    final source = <String, Object?>{
+      'format': 'fluxdown-mobile',
+      'version': 1,
+      'mobileTasks': [],
+      'settings': {'threadCount': 16, 'speedLimitMbps': 1.5},
+    };
+    final bytes = await encodeBackupInBackground(source);
+    final prepared = await PreparedBackup.read(bytes: bytes);
+    expect((prepared.data['settings'] as Map)['speedLimitKbps'], 1536);
+    expect(
+      () => (prepared.data['mobileTasks'] as List).add({}),
+      throwsUnsupportedError,
+    );
+    expect(() => prepared.data['version'] = 99, throwsUnsupportedError);
+    source['version'] = 2;
+    expect(prepared.data['version'], 1);
+    await expectLater(PreparedBackup.fromValue(source), throwsFormatException);
+  });
   test(
     'desktop legacy and shared settings convert byte units and preserve native preferences',
     () {

@@ -57,16 +57,18 @@ class SafeDownloadOutput {
           lockedType != FileSystemEntityType.file) {
         throw const FileSystemException('下载目标不是普通文件');
       }
-      final identity = SHA256Digest()
-          .process(
-            Uint8List.fromList(
-              utf8.encode(
-                '${task.id}\n${task.outputIdentitySource ?? task.source}',
-              ),
-            ),
-          )
-          .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
-          .join();
+      final identity =
+          task.outputOwner ??
+          SHA256Digest()
+              .process(
+                Uint8List.fromList(
+                  utf8.encode(
+                    '${task.id}\n${task.outputIdentitySource ?? task.source}',
+                  ),
+                ),
+              )
+              .map((byte) => byte.toRadixString(16).padLeft(2, '0'))
+              .join();
       final previous = await guard.readIdentity(owner);
       if (previous.isNotEmpty) {
         if (previous != identity) {

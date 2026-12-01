@@ -7,6 +7,23 @@ import 'package:flutter/services.dart';
 class MobileBackgroundService {
   static const _channel = MethodChannel('dev.fluxdown.mobile/background');
 
+  Future<bool> pendingExpiration() async {
+    try {
+      return await _channel.invokeMethod<bool>('pendingBackgroundExpiration') ??
+          false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
+  Future<void> acknowledgeExpiration() async {
+    try {
+      await _channel.invokeMethod<void>('acknowledgeBackgroundExpiration');
+    } on MissingPluginException {
+      // 作者: long。iOS 直接发送 expiration 回调，不维护 Android 的待确认标记。
+    }
+  }
+
   void setExpirationHandler(Future<void> Function()? onExpired) {
     _channel.setMethodCallHandler(
       onExpired == null
@@ -24,7 +41,8 @@ class MobileBackgroundService {
       });
     } on MissingPluginException {
       // 桌面/测试运行时没有移动原生通道，按前台模式继续工作。
-    } on PlatformException {
+    } on PlatformException catch (error) {
+      if (error.code == 'background_expired') rethrow;
       // 后台通知权限或系统策略拒绝时不阻断下载，前台队列仍可继续执行。
     }
   }

@@ -95,7 +95,11 @@ impl DownloadEngine {
                 sha256: None,
             });
         }
-        let temporary = output.with_extension("merge.mp4");
+        // 作者: long。合并半成品不能续传，用本次独立目录托管；失败、取消或 Future 被丢弃时均释放，保留可复用轨道。
+        let merge_directory = tempfile::Builder::new()
+            .prefix(".fluxdown-hls-merge-")
+            .tempdir_in(&request.output_dir)?;
+        let temporary = merge_directory.path().join("merge.mp4");
         let result = Command::new("ffmpeg")
             .kill_on_drop(true)
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])

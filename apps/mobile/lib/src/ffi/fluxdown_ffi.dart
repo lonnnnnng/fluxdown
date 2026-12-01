@@ -64,6 +64,8 @@ class FluxDownCoreTask {
   const FluxDownCoreTask({
     required this.id,
     required this.source,
+    this.outputOwner,
+    this.scheduledAt,
     required this.protocol,
     required this.state,
     this.fileName,
@@ -101,6 +103,8 @@ class FluxDownCoreTask {
     return FluxDownCoreTask(
       id: json['id'] as String,
       source: json['source'] as String? ?? '',
+      outputOwner: json['output_owner'] as String?,
+      scheduledAt: _dateTimeFromMilliseconds(json['scheduled_at_ms']),
       protocol: json['protocol'] as String? ?? 'unknown',
       state: json['state'] as String? ?? 'queued',
       fileName: json['file_name'] as String?,
@@ -147,6 +151,8 @@ class FluxDownCoreTask {
 
   final String id;
   final String source;
+  final String? outputOwner;
+  final DateTime? scheduledAt;
   final String protocol;
   final String state;
   final String? fileName;
@@ -213,6 +219,8 @@ class FluxDownCoreTask {
     return DownloadTask(
       id: id,
       source: normalizedSource,
+      outputOwner: outputOwner,
+      scheduledAt: scheduledAt,
       outputFolder: normalizedOutput,
       fileName: normalizedFileName,
       protocol: protocol.trim().isEmpty ? 'unknown' : protocol,
