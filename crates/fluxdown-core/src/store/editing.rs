@@ -14,6 +14,63 @@ pub struct TaskEdit {
 }
 
 impl TaskStore {
+    /// 作者: long。旧记录缺少创建目录，只接受用户明确指定的基准，不根据本次 CLI 的工作目录猜测。
+    pub async fn bind_legacy_paths(
+        &self,
+        id: &str,
+        revision: u64,
+        base: PathBuf,
+    ) -> Result<DownloadTask, TaskStoreError> {
+        if !base.is_absolute() || !base.is_dir() {
+            return Err(std::io::Error::other("原工作目录必须是已存在的绝对目录").into());
+        }
+        let _execution = self
+            .try_lock_task(id)
+            .await?
+            .ok_or_else(|| std::io::Error::other("下载仍在停止，请稍后绑定目录"))?;
+        let _guard = TASK_STORE_WRITE_LOCK.lock().await;
+        let _process_guard = self.lock_for_write().await?;
+        let mut file = self.read_file().await?;
+        let task = file
+            .tasks
+            .iter_mut()
+            .find(|task| task.id == id)
+            .ok_or_else(|| TaskStoreError::NotFound(id.to_owned()))?;
+        if task.state == DownloadState::Running || task.revision != revision {
+            return Err(std::io::Error::other("任务状态已变化，请重新读取后绑定目录").into());
+        }
+        let mut changed = false;
+        if task.output_dir.is_relative() {
+            task.output_dir = std::path::absolute(base.join(&task.output_dir))?;
+            changed = true;
+        }
+        if task.protocol == Protocol::Torrent
+            && url::Url::parse(&task.source).is_err()
+            && Path::new(&task.source).is_relative()
+        {
+            // 作者: long。路径绑定不换资源，已有文件仍归原任务所有；不重置断点或进度。
+            task.output_owner.get_or_insert_with(|| {
+                format!(
+                    "{:x}",
+                    Sha256::digest(format!("{}\n{}", task.id, task.source))
+                )
+            });
+            task.source = std::path::absolute(base.join(&task.source))?
+                .to_string_lossy()
+                .into_owned();
+            changed = true;
+        }
+        if changed {
+            task.revision = task.revision.saturating_add(1);
+            task.updated_at_ms = now_ms().max(task.updated_at_ms.saturating_add(1));
+        }
+        let bound = task.clone();
+        if changed {
+            self.write_file(&file).await?;
+        }
+        Ok(bound)
+    }
+
     /// 作者: long。宿主在并发已满时也能按版本取消预约并排队，不能绕过较新的用户暂停。
     pub async fn prepare_manual_start(
         &self,
@@ -71,7 +128,7 @@ impl TaskStore {
         if source.is_empty()
             || source.len() > 8192
             || protocol == Protocol::Unknown
-            || !edit.output_dir.is_absolute()
+            || (!edit.output_dir.is_absolute() && edit.output_dir != task.output_dir)
             || name.is_empty()
             || sanitize_download_file_name(name, "download.bin") != name
         {
@@ -96,7 +153,7 @@ impl TaskStore {
             )
             .into());
         }
-        if !edit.output_dir.is_dir() {
+        if destination_changed && !edit.output_dir.is_dir() {
             return Err(std::io::Error::other("保存位置必须是已存在的目录").into());
         }
         if matches!(task.protocol, Protocol::Torrent | Protocol::Magnet)
@@ -193,6 +250,24 @@ impl TaskStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn unbound_legacy_paths_are_rejected_by_shared_runner_without_writing_output() {
+        let root = tempfile::tempdir().unwrap();
+        let store = TaskStore::new(root.path().join("queue.json"));
+        let task = store
+            .enqueue(DownloadRequest::new("https://example.invalid/legacy", "."))
+            .await
+            .unwrap();
+        let error = crate::QueueRunner::new(store.clone())
+            .run_task(&task.id)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("bind-paths"));
+        assert_eq!(
+            store.get(&task.id).await.unwrap().state,
+            DownloadState::Queued
+        );
+    }
     #[tokio::test]
     async fn stale_manual_start_preserves_new_pause_and_schedule() {
         let root = tempfile::tempdir().unwrap();

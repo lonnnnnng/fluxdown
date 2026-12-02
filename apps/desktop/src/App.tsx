@@ -40,6 +40,7 @@ import { clickRestartsTask, queueRefreshInterval } from "./queuePolicy";
 import { MaintenanceDialog } from "./MaintenanceDialog";
 import { StorageDialog } from "./StorageDialog";
 import { EditTaskDialog } from "./EditTaskDialog";
+import { IncomingDialog } from "./IncomingDialog";
 import type { TaskEdit } from "./EditTaskDialog";
 import { applyQueueDelta } from "./queueSnapshot";
 import { persistSettings, stripSftpJumpPassword } from "./settingsStorage";
@@ -895,7 +896,12 @@ function App() {
   const [maintenanceOpen,setMaintenanceOpen]=useState(false);
   const [storageTaskId,setStorageTaskId]=useState<string|null>(null);
   const batchSources = useRef<string[]>([]);
-  const systemSources = useRef<string[]>([]);
+  const activeIncomingSource = useRef<string | null>(null);
+  const deferredIncoming = useRef(new Set<string>());
+  const [incomingSources, setIncomingSources] = useState<string[]>([]);
+  const [incomingOpen, setIncomingOpen] = useState(false);
+  const [incomingRejected, setIncomingRejected] = useState(0);
+  const [incomingError, setIncomingError] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -1726,6 +1732,15 @@ function App() {
     listGeneration.current++;
     confirmedQueue.current = { cursor: null, tasks: [] };
     setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
+    const handledIncoming = activeIncomingSource.current;
+    activeIncomingSource.current = null;
+    if (handledIncoming) {
+      // 作者: long。任务已经成功创建；确认持久化失败时保留收件记录，但本次会话不再弹出同一草稿。
+      deferredIncoming.current.add(handledIncoming);
+      void invoke("acknowledge_incoming_downloads", { sources: [handledIncoming] })
+        .then(() => deferredIncoming.current.delete(handledIncoming))
+        .catch((error) => setIncomingError(`任务已创建，导入确认待重试：${safeErrorText(error)}`));
+    }
     setNewDialogOpen(false);
     updateNewTaskSource("");
     setFileName("");
@@ -1972,6 +1987,10 @@ function App() {
 
   function closeNewDialog() {
     if (creatingTaskRef.current) return;
+    const discarded = activeIncomingSource.current;
+    activeIncomingSource.current = null;
+    // 作者: long。关闭弹框只延后处理，磁盘收件箱保留到创建成功或在收件箱中明确舍弃。
+    if (discarded) deferredIncoming.current.add(discarded);
     batchSources.current = [];
     setNewDialogOpen(false);
     setSourceSupport(null);
@@ -1989,29 +2008,39 @@ function App() {
   const incomingHandler = useRef<(source:string)=>boolean>(()=>false);
   useEffect(() => {
     incomingHandler.current = (source) => {
-      if(newDialogOpen || batchImportOpen) return false;
+      if(newDialogOpen || batchImportOpen || incomingOpen) return false;
+      activeIncomingSource.current = source;
       openNewDialog(); updateNewTaskSource(source);
       return true;
     };
   });
   useEffect(() => {
     let active=true, busy=false;
-    const received = new Set<string>();
     const timer=window.setInterval(async()=>{
       if(busy) return; busy=true;
       try {
-        const sources=await invoke<string[]>("peek_incoming_downloads");
+        let sources:string[];
+        try {
+          const status=await invoke<{sources:string[],rejected:number}>("incoming_download_status");
+          sources=status.sources; if(active) setIncomingRejected(status.rejected);
+        } catch {
+          sources=await invoke<string[]>("peek_incoming_downloads");
+        }
         if (!active) return;
-        for (const source of sources) {
-          if (!received.has(source)) { systemSources.current.push(source); received.add(source); }
+        setIncomingError("");
+        const taskSources = new Set(latestTasks.current.map(task=>task.source));
+        const existing = sources.filter((source) => taskSources.has(source));
+        if (existing.length) {
+          await invoke("acknowledge_incoming_downloads", { sources: existing });
+          existing.forEach(source=>deferredIncoming.current.delete(source));
         }
-        if (sources.length) {
-          await invoke("acknowledge_incoming_downloads", { sources });
-          sources.forEach(source => received.delete(source));
-        }
-        if (active && systemSources.current.length && incomingHandler.current(systemSources.current[0])) systemSources.current.shift();
+        const pending = sources.filter((source) => !existing.includes(source));
+        if (!active) return;
+        setIncomingSources(current => current.length===pending.length && current.every((item,index)=>item===pending[index]) ? current : pending);
+        const next = pending.find(source=>!deferredIncoming.current.has(source));
+        if (next) incomingHandler.current(next);
       }
-      catch { /* 浏览器预览没有系统输入通道。 */ }
+      catch (error) { if(active && !isMissingTauriBackendError(error)) setIncomingError(safeErrorText(error)); }
       finally {busy=false;}
     },1000);
     return()=>{active=false;window.clearInterval(timer);};
@@ -2095,6 +2124,7 @@ function App() {
                 <h1>下载任务</h1>
               </div>
               <div className="toolbar">
+                {(incomingSources.length>0 || incomingRejected>0 || incomingError) && <button className="actionButton" data-testid="incoming-open" onClick={()=>setIncomingOpen(true)}>待处理导入 ({incomingSources.length})</button>}
                 <button className="iconButton" title="备份与诊断" aria-label="备份与诊断" onClick={()=>setMaintenanceOpen(true)}><HardDrive size={18}/></button>
                 <button className="actionButton" onClick={() => setBatchImportOpen(true)}>批量导入</button>
                 <button className="actionButton" aria-pressed={selecting} onClick={() => {setSelecting(!selecting); setSelectedIds(new Set());}}>多选</button>
@@ -2264,6 +2294,17 @@ function App() {
           />
       )}
 
+      {incomingOpen && <IncomingDialog sources={incomingSources} rejected={incomingRejected} error={incomingError} onClose={()=>{
+        incomingSources.forEach(source=>deferredIncoming.current.add(source));
+        setIncomingOpen(false);
+      }} onOpen={source=>{
+        setIncomingOpen(false); activeIncomingSource.current=source;
+        deferredIncoming.current.delete(source); openNewDialog(); updateNewTaskSource(source);
+      }} onDiscard={async source=>{
+        await invoke("acknowledge_incoming_downloads",{sources:[source]});
+        setIncomingSources(current=>current.filter(item=>item!==source));
+        deferredIncoming.current.delete(source); setIncomingRejected(0);
+      }}/ >}
       {batchImportOpen && <BatchImportDialog existing={tasks.map((task) => task.source)} onClose={() => setBatchImportOpen(false)} onConfirm={(sources) => {
         batchSources.current = sources.slice(1);
         setBatchImportOpen(false);
@@ -2306,6 +2347,7 @@ function App() {
           torrentMetadataError={torrentMetadataError}
           torrentMetadataLoading={torrentMetadataLoading}
           onClose={closeNewDialog}
+          deferredImport={activeIncomingSource.current !== null}
           onCreate={createTask}
           onExpectedSha256Change={setExpectedSha256}
           onFileNameChange={(value) => {
@@ -3102,6 +3144,7 @@ function TorrentSelectionDialog({
 }
 
 function NewTaskDialog({
+  deferredImport,
   scheduledAt, onScheduledAtChange,
   hlsAudioLanguage,onHlsAudioLanguageChange,
   error,
@@ -3137,6 +3180,7 @@ function NewTaskDialog({
   support,
   torrentFileIndices,
 }: {
+  deferredImport: boolean;
   scheduledAt: string;
   onScheduledAtChange: (value: string) => void;
   hlsAudioLanguage:string;
@@ -3352,7 +3396,7 @@ function NewTaskDialog({
         </details>
         </fieldset>
         <footer className="dialogFooter">
-          <button data-testid="new-task-cancel" disabled={busy} onClick={onClose}>取消</button>
+          <button data-testid="new-task-cancel" disabled={busy} onClick={onClose}>{deferredImport ? "稍后处理" : "取消"}</button>
           <button className="primary" data-testid="new-task-create" disabled={busy || (isTorrentLike && torrentMetadataLoading)} onClick={onCreate}>
             {busy ? "正在创建…" : "创建任务"}
           </button>

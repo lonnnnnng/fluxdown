@@ -17,6 +17,49 @@ import 'package:fluxdown_mobile/src/mobile_downloader.dart';
 
 const library = String.fromEnvironment('FLUXDOWN_FFI_TEST_LIBRARY');
 void main() {
+  testWidgets('deferred native import is kept until successful confirmation', (
+    tester,
+  ) async {
+    final inbox = IncomingDownloads();
+    final pending = <Map<String, String>>[
+      {'id': 'persisted-id', 'source': 'https://example.test/file.torrent'},
+    ];
+    final acknowledged = <String>[];
+    var attempts = 0;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      IncomingDownloads.channel,
+      (call) async {
+        if (call.method == 'take') {
+          final values = List.of(pending);
+          pending.clear();
+          return values;
+        }
+        if (call.method == 'acknowledge') {
+          acknowledged.addAll(
+            ((call.arguments as Map)['ids'] as List).cast<String>(),
+          );
+        }
+        return null;
+      },
+    );
+    inbox.start((item) async {
+      attempts++;
+      if (attempts == 1) inbox.deferCurrent();
+    });
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(inbox.deferred.length, 1);
+    expect(acknowledged, isEmpty);
+    await inbox.processDeferred(inbox.deferred.single);
+    expect(inbox.deferred, isEmpty);
+    expect(acknowledged, ['persisted-id']);
+    inbox.stop();
+    await tester.pump();
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      IncomingDownloads.channel,
+      null,
+    );
+  });
   test(
     'batch pause cancels transport before a native persistence error',
     () async {

@@ -36,6 +36,7 @@ impl DownloadEngine {
         video_request.file_name = Some("video.mp4".into());
         video_request.hls_keep_transport_stream = Some(true);
         video_request.task_id = request.task_id.clone();
+        inherit_track_owner(&request, &mut video_request, "video").await?;
         let _video_guards = claim_paths(
             &video_request,
             output_file_candidates_for_protocol(&video_request, Protocol::M3u8),
@@ -63,6 +64,7 @@ impl DownloadEngine {
         audio_request.file_name = Some("audio.mp4".into());
         audio_request.hls_keep_transport_stream = Some(true);
         audio_request.task_id = request.task_id.clone();
+        inherit_track_owner(&request, &mut audio_request, "audio").await?;
         let _audio_guards = claim_paths(
             &audio_request,
             output_file_candidates_for_protocol(&audio_request, Protocol::M3u8),
@@ -145,4 +147,43 @@ impl DownloadEngine {
             sha256: None,
         })
     }
+}
+
+async fn inherit_track_owner(
+    parent: &DownloadRequest,
+    track: &mut DownloadRequest,
+    role: &str,
+) -> Result<(), DownloadError> {
+    // 作者: long。调用处已持父任务 tracks 目录锁；只在其私有目录内沿用旧轨道归属，外层 claim_paths 仍拒绝未知目录。
+    // 旧版本由子 URL 生成摘要，换源后不能推算；保留已标记轨道的摘要，再由普通 claim_paths 核对全部产物。
+    let mut owner = None;
+    for path in output_file_candidates_for_protocol(track, Protocol::M3u8) {
+        if fs::symlink_metadata(&path).await.is_err() {
+            continue;
+        }
+        let marker = path.with_file_name(format!(
+            ".{}.fluxdown-owner",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let marker = crate::safe_output::open_async(&marker, false, false).await?;
+        let mut value = String::new();
+        marker.take(65).read_to_string(&mut value).await?;
+        if value.len() != 64
+            || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || owner.as_ref().is_some_and(|previous| previous != &value)
+        {
+            return Err(DownloadError::OutputConflict(path.display().to_string()));
+        }
+        owner = Some(value);
+    }
+    track.output_owner = Some(owner.unwrap_or_else(|| {
+        sha256_bytes(
+            format!(
+                "{}\n{role}",
+                parent.output_owner.as_deref().unwrap_or_default()
+            )
+            .as_bytes(),
+        )
+    }));
+    Ok(())
 }

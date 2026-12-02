@@ -162,6 +162,10 @@ Rust canonical 队列文件为 `{"schema_version":2,"tasks":[...],"deleted_task_
 
 Flutter 的通用设置写到单个 `fluxdown.settingsSnapshot`，成功后才生效；队列与设置不是跨文件原子事务，部分失败需显示各自结果。native 维护调用及活动队列增量读取运行于后台 isolate，应用增量前通过读取代次拒绝旧结果。
 
+混合队列备份使用现有 ABI 1 maintenance 的 `importMixed`，同时接收 Rust backup、可迁移 mobile payload 和已验证的移动例外投影。`store/restore.rs` 持 Rust 与 Flutter 旁路锁，先保存 `<native-queue>.restore-pending.json`，两侧成功后删除 marker 才提交；中断或写失败保留恢复能力。所有 native 写入在锁内先恢复未提交事务；带 pending marker 的读取明确拒绝。移动启动通过 `recoverRestore` 收尾后才读取队列，原生库不可用时不执行半套恢复。Flutter 队列写入使用与 Rust 一致的 flock/OFD，不能使用不互斥的 fcntl 锁。
+
+CLI 新任务的输出及本地种子路径固定为绝对路径；旧相对记录可显式绑定原工作目录，不移动文件或重置进度。共享运行器拒绝未绑定路径。桌面列表不再把无法确认来源的旧目录映射到默认下载目录。
+
 ## 后续演进约束
 
 1. 新增持久化字段应提供默认值，并用旧队列样例做向后兼容测试。当前 Torrent metadata 字段均为可选，旧队列读取后为空，不影响 HTTP 等普通任务。

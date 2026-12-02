@@ -719,7 +719,14 @@ async fn load_task(id: &str) -> Result<DownloadTask, String> {
     migrate_download_paths(&store)
         .await
         .map_err(|error| error.to_string())?;
-    store.get(id).await.map_err(|error| error.to_string())
+    let task = store.get(id).await.map_err(|error| error.to_string())?;
+    if task.output_dir.is_relative() {
+        return Err(format!(
+            "旧任务目录未绑定，请先执行 fluxdown bind-paths {} --base-dir <原工作目录>",
+            task.id
+        ));
+    }
+    Ok(task)
 }
 
 fn existing_task_output_path(task: &DownloadTask) -> PathBuf {
@@ -862,18 +869,8 @@ async fn migrate_download_paths(
     store
         .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
         .await?;
-    let tasks = store.list().await?;
-    let mut migrated = Vec::with_capacity(tasks.len());
-    for mut task in tasks {
-        let output_dir = resolve_stored_output_dir(&task.output_dir);
-        if output_dir != task.output_dir {
-            task = store
-                .migrate_output_dir(&task.id, &task.output_dir, output_dir)
-                .await?;
-        }
-        migrated.push(task);
-    }
-    Ok(migrated)
+    // 作者: long。桌面与 CLI 共用队列，旧记录无法区分创建者；显示原路径并等待显式绑定，不能猜测旧文件位置。
+    store.list().await
 }
 
 fn resolve_stored_output_dir(path: &Path) -> PathBuf {
@@ -1532,6 +1529,7 @@ fn main() {
             remove_download,
             operate_downloads,
             incoming::take_incoming_downloads,
+            incoming::incoming_download_status,
             incoming::peek_incoming_downloads,
             incoming::acknowledge_incoming_downloads,
             maintenance::queue_maintenance,
@@ -3768,7 +3766,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn desktop_delta_preserves_recovery_migration_and_deletions() {
+    async fn desktop_delta_preserves_recovery_unbound_path_and_deletions() {
         let _guard = DESKTOP_COMMAND_ENV_LOCK.lock().await;
         let temp = tempfile::tempdir().unwrap();
         let _xdg = EnvVarGuard::set("XDG_DATA_HOME", temp.path().join("xdg"));
@@ -3786,7 +3784,7 @@ mod tests {
         let first = list_downloads_delta(None).await.unwrap();
         assert!(first.reset);
         assert_eq!(first.changed[0].state, DownloadState::Paused);
-        assert_eq!(first.changed[0].output_dir, default_output_dir_path());
+        assert_eq!(first.changed[0].output_dir, PathBuf::from("./downloads"));
         let unchanged = list_downloads_delta(Some(first.cursor)).await.unwrap();
         assert!(unchanged.changed.is_empty());
         store.remove(&stale.id).await.unwrap();

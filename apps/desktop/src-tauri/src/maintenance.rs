@@ -27,7 +27,6 @@ pub(crate) fn set_total_download_limit(bytes_per_second: Option<u64>) {
 
 #[tauri::command]
 pub(crate) fn save_maintenance_export(path: String, content: String) -> Result<(), String> {
-    use std::io::Write;
     if content.len() > 32 * 1024 * 1024
         || !std::path::Path::new(&path).is_absolute()
         || std::path::Path::new(&path)
@@ -37,15 +36,54 @@ pub(crate) fn save_maintenance_export(path: String, content: String) -> Result<(
     {
         return Err("导出必须为不超过 32 MiB 的 JSON 文件".into());
     }
-    // 作者: long。只创建新文件，不覆盖已有下载、符号链接或用户备份；用户可在系统保存框选择另一个名称。
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    file.write_all(content.as_bytes())
-        .and_then(|_| file.sync_all())
-        .map_err(|error| error.to_string())
+    publish_export(std::path::Path::new(&path), |file| {
+        use std::io::Write;
+        file.write_all(content.as_bytes())
+    })
+    .map_err(|error| error.to_string())
+}
+
+fn publish_export(
+    path: &std::path::Path,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    // 作者: long。磁盘满或写入失败时只丢弃临时文件；完整同步后无覆盖发布，保护旧备份及同名链接。
+    let mut temporary = tempfile::NamedTempFile::new_in(
+        path.parent()
+            .ok_or_else(|| std::io::Error::other("导出路径缺少父目录"))?,
+    )?;
+    write(temporary.as_file_mut())?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn export_failure_does_not_publish_partial_file_or_replace_existing_backup() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("backup.json");
+        assert!(
+            publish_export(&path, |file| {
+                file.write_all(b"partial")?;
+                Err(std::io::Error::other("injected disk failure"))
+            })
+            .is_err()
+        );
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+        save_maintenance_export(path.to_string_lossy().into_owned(), "{}".into()).unwrap();
+        assert!(
+            save_maintenance_export(path.to_string_lossy().into_owned(), "new".into()).is_err()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+    }
 }
 
 #[tauri::command]

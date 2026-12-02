@@ -15,6 +15,7 @@ use tokio::sync::Mutex;
 mod batch;
 mod editing;
 mod maintenance;
+mod restore;
 pub(crate) use batch::ProgressUpdate;
 pub use editing::TaskEdit;
 pub use maintenance::QueueBackup;
@@ -654,6 +655,7 @@ impl TaskStore {
         // 原子替换只避免半截 JSON，不能防止多个 CLI 用旧快照覆盖彼此的增删改。
         // 锁定长期保留的旁路文件，避免 queue.json 被替换后锁仍落在旧文件上；退出进程自动释放锁。
         // 获取系统锁可能等待其他进程，放到阻塞线程池，避免阻塞下载和取消处理的异步执行器。
+        let store_path = self.path.clone();
         let guard = tokio::task::spawn_blocking(move || -> std::io::Result<std::fs::File> {
             if let Some(parent) = lock_path
                 .parent()
@@ -668,6 +670,7 @@ impl TaskStore {
                 .truncate(false)
                 .open(lock_path)?;
             lock_store_file(&file)?;
+            restore::recover_locked(&store_path)?;
             Ok(file)
         })
         .await
@@ -681,6 +684,9 @@ impl TaskStore {
 
     async fn read_snapshot(&self) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
         reject_store_symlink(&self.path)?;
+        if restore::journal_path(&self.path).exists() {
+            return Err(std::io::Error::other("备份恢复事务尚未收尾，请重试恢复后读取队列").into());
+        }
         if !self.path.exists() {
             if let Some(legacy_path) = legacy_default_store_path_for(&self.path)
                 && legacy_path.exists()

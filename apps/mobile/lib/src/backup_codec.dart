@@ -3,10 +3,41 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:path/path.dart' as p;
+
 import 'backup_settings.dart';
+import 'download_task.dart';
+import 'protocol.dart';
 
 const maxBackupBytes = 32 * 1024 * 1024;
 const maxBackupTasks = 10000;
+
+Future<List<DownloadTask>> prepareRestoreTasks(Object? raw) => Isolate.run(() {
+  if (raw is! List || raw.length > maxBackupTasks) {
+    throw const FormatException('备份任务列表不支持');
+  }
+  final ids = <String>{};
+  final tasks = <DownloadTask>[];
+  // 作者: long。最多一万项的模型构造与校验均在后台完成，确认恢复时不阻塞弹框动画。
+  for (final value in raw) {
+    final task = DownloadTask.fromJson((value as Map).cast<String, Object?>());
+    if (task.id.isEmpty ||
+        task.id.length > 256 ||
+        !ids.add(task.id) ||
+        task.source.length > 8192 ||
+        detectProtocol(task.source) == 'unknown' ||
+        !p.isAbsolute(task.outputFolder) ||
+        task.fileName.isEmpty ||
+        p.isAbsolute(task.fileName) ||
+        p.split(task.fileName).length != 1 ||
+        ['.', '..'].contains(task.fileName) ||
+        task.torrentFiles.length > 100000) {
+      throw const FormatException('备份包含重复 ID 或无效任务');
+    }
+    tasks.add(task);
+  }
+  return List.unmodifiable(tasks);
+});
 
 List<int> encodeBackup(Map<String, Object?> backup) {
   _validateShape(backup);

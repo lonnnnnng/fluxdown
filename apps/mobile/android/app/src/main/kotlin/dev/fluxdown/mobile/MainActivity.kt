@@ -29,11 +29,14 @@ class MainActivity : FlutterActivity() {
     private val remuxOperations = ConcurrentHashMap<String, AtomicBoolean>()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        incoming.resetDelivery()
         incoming.accept(intent)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/incoming")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "take" -> result.success(incoming.take())
+                    "take" -> try { result.success(incoming.take()) } catch(error: Exception) { result.error("incoming_read", error.message, null) }
+                    "acknowledge" -> try { incoming.acknowledge(call.argument<List<String>>("ids") ?: emptyList()); result.success(null) } catch(error: Exception) { result.error("incoming_ack", error.message, null) }
+                    "release" -> { incoming.release(call.argument<List<String>>("ids") ?: emptyList()); result.success(null) }
                     "cleanup" -> incoming.cleanup(call.argument<List<String>>("keep") ?: emptyList(), call.argument<List<String>>("released") ?: emptyList()) { error ->
                         runOnUiThread { if (error == null) result.success(null) else result.error("incoming_cleanup", error, null) }
                     }

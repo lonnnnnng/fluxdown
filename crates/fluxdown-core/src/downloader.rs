@@ -838,6 +838,18 @@ impl DownloadEngine {
         let validation_cancel = cancel.clone();
         // 作者: long
         // 凭据引用只在本次运行期间解析并注入 URL，队列和任务对象仍只保留引用名，避免把密码写入磁盘。
+        let mut request = request;
+        if request.protocol() == Protocol::M3u8 && request.output_owner.is_none() {
+            // 作者: long。子轨道归属固定在注入临时凭据之前，刷新密码或链接不应变成另一位输出所有者。
+            request.output_owner = Some(sha256_bytes(
+                format!(
+                    "{}\n{}",
+                    request.task_id.as_deref().unwrap_or("direct"),
+                    request.source
+                )
+                .as_bytes(),
+            ));
+        }
         let request = request_with_credentials(request, options.runtime_credential.as_ref())?;
         let defer_hls = options.hls_native_finalize
             && request.protocol() == Protocol::M3u8

@@ -37,6 +37,7 @@ import 'src/queue_selection.dart';
 import 'src/queue_order.dart';
 import 'src/incoming_downloads.dart';
 import 'src/maintenance_dialog.dart';
+import 'src/scheduled_wakeup.dart';
 export 'src/torrent_progress.dart' show TorrentFileProgressLoader;
 
 part 'src/settings_ui.dart';
@@ -813,7 +814,7 @@ class _DownloadHomeState extends State<DownloadHome>
   var _exitDialogShowing = false;
   var _backgroundExpired = false;
   Future<void>? _backgroundExpirationWork;
-  Timer? _scheduleTimer;
+  late final _scheduledWakeup = ScheduledWakeup(_startDueScheduledTasks);
   final _scheduledStarts = <String>{};
   final backgroundService = MobileBackgroundService();
   final incomingDownloads = IncomingDownloads();
@@ -826,10 +827,6 @@ class _DownloadHomeState extends State<DownloadHome>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     backgroundService.setExpirationHandler(_expireBackground);
-    // 作者: long。只在应用进程可运行时检查预约，不冒充系统闹钟；手动暂停任务永不自动恢复。
-    _scheduleTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!loading && !_backgroundExpired) _startDueScheduledTasks();
-    });
     _load();
   }
 
@@ -859,17 +856,19 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   void _startDueScheduledTasks() {
+    if (loading || _backgroundExpired || !mounted) return;
     // 作者: long。预约独立领取空闲槽位，不能等已有长批次全部完成；核心仍原子核对时间、暂停和总并发。
+    final tasks = controller.tasks;
     final available =
         queueConcurrency -
         {
           ..._scheduledStarts,
-          ...controller.tasks
+          ...tasks
               .where((task) => task.state == DownloadState.running)
               .map((task) => task.id),
         }.length;
     for (final task
-        in controller.tasks
+        in tasks
             .where(
               (task) =>
                   task.state == DownloadState.queued &&
@@ -895,9 +894,23 @@ class _DownloadHomeState extends State<DownloadHome>
             .catchError((Object error) {
               if (mounted) _showSnack('预约任务启动失败，请重试');
             })
-            .whenComplete(() => _scheduledStarts.remove(task.id)),
+            .whenComplete(() {
+              _scheduledStarts.remove(task.id);
+              if (mounted) _refreshScheduledWakeup();
+            }),
       );
     }
+    _refreshScheduledWakeup();
+  }
+
+  void _refreshScheduledWakeup() {
+    if (!mounted) return;
+    _scheduledWakeup.update(
+      controller.tasks,
+      queueConcurrency,
+      _scheduledStarts,
+      enabled: !loading && !_backgroundExpired,
+    );
   }
 
   Future<void> _resumeForeground() async {
@@ -917,7 +930,7 @@ class _DownloadHomeState extends State<DownloadHome>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _scheduleTimer?.cancel();
+    _scheduledWakeup.dispose();
     incomingDownloads.stop();
     backgroundService.setExpirationHandler(null);
     unawaited(backgroundService.stop());
@@ -1031,41 +1044,60 @@ class _DownloadHomeState extends State<DownloadHome>
         _backgroundExpired = false;
       }
     }
-    incomingDownloads.start((item) async {
-      if (!mounted) return;
-      final action = item['action'];
-      if (action != null) {
-        await operateTasks(
-          controller.tasks.map((task) => task.id).toList(),
-          action,
-        );
-        return;
-      }
-      if (item['error'] != null) {
-        await showDialog<void>(
-          context: context,
-          builder: (context) => AlertDialog(
-            title: const Text('导入失败'),
-            content: Text(item['error']!),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.pop(context),
-                child: const Text('确定'),
-              ),
-            ],
-          ),
-        );
-        return;
-      }
-      final source = item['source'];
-      if (source != null) {
-        if (source.trim().contains('\n')) {
-          await showBatchImport(initialText: source);
-        } else {
-          await showNewTaskDialog(initialSource: source);
+    incomingDownloads.start(
+      (item) async {
+        if (!mounted) {
+          incomingDownloads.deferCurrent();
+          return;
         }
-      }
-    }, taskSources: () => controller.tasks.map((task) => task.source));
+        final action = item['action'];
+        if (action != null) {
+          await operateTasks(
+            controller.tasks.map((task) => task.id).toList(),
+            action,
+          );
+          return;
+        }
+        if (item['error'] != null) {
+          await showDialog<void>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('导入失败'),
+              content: Text(item['error']!),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('确定'),
+                ),
+              ],
+            ),
+          );
+          return;
+        }
+        final source = item['source'];
+        if (source != null) {
+          if (controller.tasks.any((task) => task.source == source)) return;
+          if (source.trim().contains('\n')) {
+            await showBatchImport(initialText: source);
+            final existing = controller.tasks
+                .map((task) => task.source)
+                .toSet();
+            if (source
+                .split('\n')
+                .where((line) => line.trim().isNotEmpty)
+                .any((line) => !existing.contains(line.trim()))) {
+              incomingDownloads.deferCurrent();
+            }
+          } else {
+            if (await showNewTaskDialog(initialSource: source) != true) {
+              incomingDownloads.deferCurrent();
+            }
+          }
+        }
+      },
+      taskSources: () => controller.tasks.map((task) => task.source),
+      onChanged: _refresh,
+    );
     _scheduleQueue();
   }
 
@@ -1075,6 +1107,7 @@ class _DownloadHomeState extends State<DownloadHome>
     }
     unawaited(_updateBackgroundNotification());
     if (!loading) unawaited(incomingDownloads.cleanup());
+    if (!loading) _refreshScheduledWakeup();
   }
 
   Future<bool> createTask({
@@ -1145,6 +1178,7 @@ class _DownloadHomeState extends State<DownloadHome>
   }
 
   void _scheduleQueue() {
+    if (!loading) _refreshScheduledWakeup();
     if (loading || _backgroundExpired) return;
     if (!controller.tasks.any(
       (task) => task.state == DownloadState.queued && task.readyToStart,
@@ -1239,6 +1273,56 @@ class _DownloadHomeState extends State<DownloadHome>
         onCreateWithCredential: createTask,
       ),
     );
+  }
+
+  Future<void> showIncomingDownloads() async {
+    final selected = await showDialog<Map<String, String>>(
+      context: context,
+      builder: (context) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('待处理导入'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                if (incomingDownloads.deferred.isEmpty) const Text('没有待处理的导入'),
+                for (final item in incomingDownloads.deferred)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(
+                      item['source'] ?? item['error'] ?? '',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                    onTap: () => Navigator.pop(context, item),
+                    trailing: IconButton(
+                      tooltip: '舍弃导入',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () async {
+                        try {
+                          await incomingDownloads.discardDeferred(item);
+                          if (context.mounted) setDialogState(() {});
+                        } catch (_) {
+                          if (context.mounted) _showSnack('未能移除导入，请稍后重试');
+                        }
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('稍后处理'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected != null && mounted) {
+      await incomingDownloads.processDeferred(selected);
+    }
   }
 
   Future<void> showBatchImport({String initialText = ''}) async {
@@ -2114,6 +2198,8 @@ class _DownloadHomeState extends State<DownloadHome>
                   index: currentTab.index,
                   children: [
                     QueueView(
+                      incomingCount: incomingDownloads.deferred.length,
+                      onIncoming: showIncomingDownloads,
                       strings: strings,
                       tasks: tasks,
                       filter: queueFilter,

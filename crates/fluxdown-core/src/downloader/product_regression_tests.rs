@@ -125,6 +125,38 @@ async fn completed_hls_track_reuses_output_but_rejects_changed_entity_and_corrup
 }
 
 #[tokio::test]
+async fn completed_hls_byteranges_share_one_remote_identity_check() {
+    use super::regression_tests::{response, serve};
+    let heads = Arc::new(AtomicU64::new(0));
+    let requests = heads.clone();
+    let (base, server) = serve(move |request| {
+        let path = request.split_whitespace().nth(1).unwrap_or("");
+        if path == "/track.m3u8" {
+            return response("200 OK", "", "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n#EXT-X-BYTERANGE:2@0\nshared.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:2@2\nshared.ts\n#EXTINF:1,\n#EXT-X-BYTERANGE:2@4\nshared.ts\n#EXT-X-ENDLIST\n");
+        }
+        if request.starts_with("HEAD ") { requests.fetch_add(1, Ordering::SeqCst); }
+        response("200 OK", "ETag: \"shared-v1\"\r\n", "abcdef")
+    }).await;
+    let root = tempfile::tempdir().unwrap();
+    let request = DownloadRequest::new(format!("{base}/track.m3u8"), root.path());
+    let engine = DownloadEngine::new();
+    let options = DownloadOptions::default().with_hls_options(None, true);
+    engine
+        .download_with_options(request.clone(), options.clone())
+        .await
+        .unwrap();
+    heads.store(0, Ordering::SeqCst);
+    let restored = engine
+        .download_with_options(request, options)
+        .await
+        .unwrap();
+    assert_eq!(restored.resumed_from, 6);
+    assert_eq!(fs::read(restored.output_path).await.unwrap(), b"abcdef");
+    assert_eq!(heads.load(Ordering::SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
 async fn external_audio_retry_keeps_verified_completed_video_track() {
     use super::regression_tests::{response, serve};
     let fail_audio = Arc::new(AtomicBool::new(true));
@@ -167,6 +199,109 @@ async fn external_audio_retry_keeps_verified_completed_video_track() {
     assert_eq!(
         std::fs::metadata(video).unwrap().modified().unwrap(),
         old_time
+    );
+    server.abort();
+}
+
+#[tokio::test]
+async fn external_audio_changed_source_keeps_legacy_ownership_and_replaces_old_bytes() {
+    use super::regression_tests::{response, serve};
+    let (base, server) = serve(|request| {
+        let path = request.split_whitespace().nth(1).unwrap_or("");
+        let body = if path.ends_with("master.m3u8") {
+            "#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a\",NAME=\"English\",DEFAULT=YES,URI=\"audio\"\n#EXT-X-STREAM-INF:BANDWIDTH=1000,AUDIO=\"a\"\nvideo\n"
+        } else if path.ends_with("video") {
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\nv.ts\n#EXT-X-ENDLIST\n"
+        } else if path == "/new/audio" {
+            "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na.ts\n#EXT-X-ENDLIST\n"
+        } else if path == "/old/v.ts" { "old-video" }
+        else if path == "/new/v.ts" { "new-video" }
+        else if path == "/new/a.ts" { "new-audio" }
+        else { return response("404 Not Found", "", "missing"); };
+        response("200 OK", "ETag: \"stable\"\r\n", body)
+    }).await;
+    let root = tempfile::tempdir().unwrap();
+    let store = crate::TaskStore::new(root.path().join("queue.json"));
+    let task = store
+        .enqueue(DownloadRequest::new(
+            format!("{base}/old/master.m3u8"),
+            root.path(),
+        ))
+        .await
+        .unwrap();
+    let mut request = DownloadRequest::new(task.source.clone(), root.path());
+    request.task_id = Some(task.id.clone());
+    let engine = DownloadEngine::new();
+    let options = DownloadOptions::default().with_hls_native_finalize(true);
+    assert!(
+        engine
+            .download_with_options(request.clone(), options.clone())
+            .await
+            .is_err()
+    );
+    let tracks = root.path().join(".master.hls-tracks");
+    // 作者: long。模拟旧发行版由子 URL 生成的合法标记，升级与换源不能要求用户删掉可恢复数据。
+    let legacy_owner = sha256_bytes(format!("{}\n{base}/old/video", task.id).as_bytes());
+    let mut child = DownloadRequest::new(format!("{base}/old/video"), &tracks);
+    child.file_name = Some("video.mp4".into());
+    for path in output_file_candidates_for_protocol(&child, Protocol::M3u8) {
+        let marker = path.with_file_name(format!(
+            ".{}.fluxdown-owner",
+            path.file_name().unwrap().to_string_lossy()
+        ));
+        fs::write(marker, &legacy_owner).await.unwrap();
+    }
+    store
+        .set_state(&task.id, crate::DownloadState::Running)
+        .await
+        .unwrap();
+    let paused = store
+        .set_state(&task.id, crate::DownloadState::Paused)
+        .await
+        .unwrap();
+    let edited = store
+        .edit_task(crate::TaskEdit {
+            id: task.id.clone(),
+            revision: paused.revision,
+            source: format!("{base}/new/master.m3u8"),
+            file_name: paused.file_name.unwrap(),
+            output_dir: root.path().to_path_buf(),
+            scheduled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    request.source = edited.source;
+    request.output_owner = edited.output_owner;
+    engine
+        .download_with_options(request.clone(), options.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        fs::read(tracks.join("video.ts")).await.unwrap(),
+        b"new-video"
+    );
+    assert_eq!(
+        fs::read(tracks.join("audio.ts")).await.unwrap(),
+        b"new-audio"
+    );
+    assert_eq!(
+        fs::read_to_string(tracks.join(".video.ts.fluxdown-owner"))
+            .await
+            .unwrap(),
+        legacy_owner
+    );
+    fs::write(tracks.join(".video.ts.fluxdown-owner"), "unowned")
+        .await
+        .unwrap();
+    assert!(
+        engine
+            .download_with_options(request, options)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        fs::read(tracks.join("video.ts")).await.unwrap(),
+        b"new-video"
     );
     server.abort();
 }

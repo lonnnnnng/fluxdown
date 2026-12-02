@@ -13,6 +13,49 @@ const base = String.fromEnvironment('FLUXDOWN_PRODUCT_MEDIA');
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   testWidgets(
+    'mixed native and mobile restore persists both sides on Android',
+    (tester) async {
+      final directory = await Directory.systemTemp.createTemp(
+        'mixed-native-restore-',
+      );
+      final core = FluxDownCoreFfi.open();
+      final store = TaskStore(baseDirectory: directory);
+      final backend = RustQueueBackend(
+        core: core,
+        storePath: '${directory.path}/native.json',
+      );
+      final controller = DownloadController(store: store, rustBackend: backend);
+      try {
+        await controller.load();
+        final native = DownloadTask.create(
+          source: 'https://example.test/native.bin',
+          outputFolder: directory.path,
+        );
+        final mobile = DownloadTask.create(
+          source:
+              'ed2k://|file|sample.bin|4|01234567890123456789012345678901|/',
+          outputFolder: directory.path,
+        );
+        final backup = {
+          'format': 'fluxdown-mobile',
+          'version': 1,
+          'mobileTasks': [native.toJson(), mobile.toJson()],
+        };
+        expect(await controller.restoreBackup(backup, null), 2);
+        expect(core.queueList(backend.storePath).single.id, native.id);
+        expect((await store.load()).single.id, mobile.id);
+        expect(controller.tasks.map((task) => task.id).toSet(), {
+          native.id,
+          mobile.id,
+        });
+        expect(await controller.restoreBackup(backup, null), 0);
+      } finally {
+        backend.closeWorker();
+        await directory.delete(recursive: true);
+      }
+    },
+  );
+  testWidgets(
     'native imported torrent cleanup respects references and never follows links',
     (tester) async {
       final support = await getApplicationSupportDirectory();

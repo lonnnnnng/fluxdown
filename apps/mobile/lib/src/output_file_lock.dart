@@ -23,7 +23,11 @@ class OutputFileLock {
       .lookupFunction<Int32 Function(Int32), int Function(int)>('close');
   static final _errno = _libc
       .lookupFunction<Pointer<Int32> Function(), Pointer<Int32> Function()>(
-        '__errno',
+        Platform.isAndroid
+            ? '__errno'
+            : (Platform.isMacOS || Platform.isIOS)
+            ? '__error'
+            : '__errno_location',
       );
   static final _fcntl = _libc
       .lookupFunction<
@@ -31,7 +35,7 @@ class OutputFileLock {
         int Function(int, int, Pointer<_AndroidFlock>)
       >('fcntl');
 
-  static Future<OutputFileLock> acquire(File owner) async {
+  static Future<OutputFileLock> acquire(File owner, {bool wait = false}) async {
     if (Platform.isWindows) {
       final file = await owner.open(mode: FileMode.append);
       try {
@@ -56,6 +60,11 @@ class OutputFileLock {
     }
     if (fd < 0) throw FileSystemException('无法安全打开下载归属标记', owner.path);
     var locked = _flock(fd, 2 | 4) == 0;
+    // 作者: long。队列事务需要串行等待，但不能阻塞 UI 线程；仍沿用跨 Rust/Dart 互斥的 flock。
+    while (!locked && wait && [11, 35].contains(_errno().value)) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+      locked = _flock(fd, 2 | 4) == 0;
+    }
     if (!locked && Platform.isAndroid) {
       final error = _errno().value;
       if (error == 38 || error == 95) {
@@ -64,6 +73,10 @@ class OutputFileLock {
         try {
           spec.ref.type = 1; // F_WRLCK，零长度覆盖整个文件。
           locked = _fcntl(fd, 37, spec) == 0; // F_OFD_SETLK，句柄关闭即释放。
+          while (!locked && wait && _errno().value == 11) {
+            await Future<void>.delayed(const Duration(milliseconds: 25));
+            locked = _fcntl(fd, 37, spec) == 0;
+          }
         } finally {
           calloc.free(spec);
         }

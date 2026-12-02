@@ -6,6 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'download_task.dart';
 import 'ffi/fluxdown_ffi.dart';
+import 'output_file_lock.dart';
 
 /// 移动端队列文件格式版本；旧版直接保存 JSON 数组，读取时继续兼容。
 const int mobileQueueSchemaVersion = 1;
@@ -370,7 +371,14 @@ Future<void> _writeJsonAtomically(File file, Object value) async {
 Future<void> _writeBytesAtomically(File file, List<int> bytes) async {
   await file.parent.create(recursive: true);
   final lockFile = File('${file.path}.lock');
-  final lock = await lockFile.open(mode: FileMode.append);
+  if (!await lockFile.exists()) {
+    try {
+      await lockFile.create(exclusive: true);
+    } on FileSystemException {
+      if (!await lockFile.exists()) rethrow;
+    }
+  }
+  final lock = await OutputFileLock.acquire(lockFile, wait: true);
   final tempFile = File(
     p.join(
       file.parent.path,
@@ -381,16 +389,11 @@ Future<void> _writeBytesAtomically(File file, List<int> bytes) async {
     // 作者: long
     // 原子替换只能防止半截 JSON；持久化旁路锁还要串行化多个 Flutter/原生进程的读改写，
     // 让后续统一队列文件时不会出现两个进程同时 rename 导致的最后写入覆盖竞态。
-    await lock.lock(FileLock.exclusive);
     await tempFile.writeAsBytes(bytes, flush: true);
     await tempFile.rename(file.path);
   } finally {
     await _deleteIfExists(tempFile);
-    try {
-      await lock.unlock();
-    } finally {
-      await lock.close();
-    }
+    await lock.close();
   }
 }
 

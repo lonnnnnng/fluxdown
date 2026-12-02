@@ -2343,6 +2343,10 @@ textarea:focus-visible,
 }
 .torrentSelectionDialogList, .torrentFileList { border: 0; border-radius: 18px; background: var(--panel-soft); }
 .torrentSelectionRow { font-size: 13px; }
+.incomingDialog .dialogBody { padding: 0 24px; }
+.incomingRow { display: flex; align-items: center; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--border); font-size: 14px; line-height: 1.5; }
+.incomingRow button { flex: 0 0 36px; width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
+.incomingDialog .dialogHeader > button { width: 36px; height: 36px; padding: 0; display: grid; place-items: center; }
 .torrentSelectionFileInfo strong { font-size: 14px; }
 .torrentSelectionFileInfo small, .torrentFileSubpath, .torrentSelectionFileType { font-size: 12px; }
 .torrentSelectionDialogList .torrentSelectionRow { padding: 14px; }

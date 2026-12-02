@@ -2,10 +2,10 @@ use anyhow::{Result, bail};
 use clap::{Parser, Subcommand};
 use fluxdown_core::{
     DEFAULT_DOWNLOAD_THREAD_COUNT, DEFAULT_QUEUE_CONCURRENCY, DEFAULT_RETRY_ATTEMPTS,
-    DownloadEngine, DownloadOptions, DownloadRequest, DownloadState, QueueRunner,
-    QueueRunnerOptions, SftpJumpOptions, TaskStore, default_store_path, delete_credential,
-    detect_protocol, doctor_report, redact_url_credentials_in_text, runtime_support_status,
-    set_credential, validate_credential_ref, validate_sha256_text,
+    DownloadEngine, DownloadOptions, DownloadState, QueueRunner, QueueRunnerOptions,
+    SftpJumpOptions, TaskStore, default_store_path, delete_credential, detect_protocol,
+    doctor_report, redact_url_credentials_in_text, runtime_support_status, set_credential,
+    validate_credential_ref, validate_sha256_text,
 };
 use std::time::Duration;
 use std::{
@@ -13,6 +13,9 @@ use std::{
     path::PathBuf,
 };
 use url::Url;
+
+mod paths;
+mod watch;
 
 const MIN_CONCURRENCY: usize = 1;
 const MAX_CONCURRENCY: usize = 30;
@@ -129,6 +132,19 @@ enum Command {
         credential_ref: Option<String>,
     },
     List,
+    /// 持续观察队列，向 stdout 输出脱敏 NDJSON 事件；Ctrl-C 停止观察，不暂停下载。
+    Watch {
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        #[arg(long, help = "Stop after this many polls; omit to keep watching")]
+        count: Option<u64>,
+    },
+    /// 为旧队列的相对路径显式指定原工作目录，不移动文件。
+    BindPaths {
+        id: String,
+        #[arg(long)]
+        base_dir: PathBuf,
+    },
     /// 编辑未运行任务；不删除或移动旧文件。省略预约参数保持原预约，clear-schedule 清除。
     Edit {
         id: String,
@@ -316,7 +332,7 @@ async fn run_cli() -> Result<()> {
             restart,
         } => {
             let sftp_jump = parse_sftp_jump(sftp_jump_url, sftp_jump_known_hosts)?;
-            let mut request = DownloadRequest::new(source, output);
+            let mut request = paths::request(source, output)?;
             request.file_name = name;
             request.credential_ref = credential_ref;
             request.expected_sha256 = validated_expected_sha256(expected_sha256)?;
@@ -353,7 +369,7 @@ async fn run_cli() -> Result<()> {
             hls_keep_ts,
             credential_ref,
         } => {
-            let mut request = DownloadRequest::new(source, output);
+            let mut request = paths::request(source, output)?;
             request.scheduled_at_ms = scheduled_at_ms;
             request.file_name = name;
             request.credential_ref = credential_ref;
@@ -368,6 +384,7 @@ async fn run_cli() -> Result<()> {
                 serde_json::to_string_pretty(&task.redacted_for_display())?
             );
         }
+        Command::Watch { interval_ms, count } => watch::run(store, interval_ms, count).await?,
         Command::List => {
             store
                 .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
@@ -380,6 +397,16 @@ async fn run_cli() -> Result<()> {
                 .collect::<Vec<_>>();
             println!("{}", serde_json::to_string_pretty(&tasks)?);
         }
+        Command::BindPaths { id, base_dir } => {
+            let task = store.get(&id).await?;
+            let bound = store
+                .bind_legacy_paths(&id, task.revision, paths::absolute(&base_dir)?)
+                .await?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&bound.redacted_for_display())?
+            );
+        }
         Command::Edit {
             id,
             source,
@@ -389,18 +416,18 @@ async fn run_cli() -> Result<()> {
             clear_schedule,
         } => {
             let task = store.get(&id).await?;
-            let cwd = std::env::current_dir()?;
-            let output = output.unwrap_or(task.output_dir);
-            let output = if output.is_absolute() {
-                output
-            } else {
-                cwd.join(output)
-            };
+            let output = output
+                .map(|path| paths::absolute(&path))
+                .transpose()?
+                .unwrap_or(task.output_dir);
             let edited = store
                 .edit_task(fluxdown_core::TaskEdit {
                     id,
                     revision: task.revision,
-                    source: source.unwrap_or(task.source),
+                    source: source
+                        .map(paths::source)
+                        .transpose()?
+                        .unwrap_or(task.source),
                     file_name: name
                         .or(task.file_name)
                         .unwrap_or_else(|| "download.bin".into()),
@@ -430,6 +457,7 @@ async fn run_cli() -> Result<()> {
             sftp_jump_known_hosts,
         } => {
             let sftp_jump = parse_sftp_jump(sftp_jump_url, sftp_jump_known_hosts)?;
+            paths::require_bound(&store.get(&id).await?)?;
             let report = QueueRunner::new(store)
                 .run_task_with_options(
                     &id,
@@ -467,6 +495,14 @@ async fn run_cli() -> Result<()> {
             sftp_jump_known_hosts,
         } => {
             let sftp_jump = parse_sftp_jump(sftp_jump_url, sftp_jump_known_hosts)?;
+            for task in store
+                .list()
+                .await?
+                .iter()
+                .filter(|task| task.state == DownloadState::Queued)
+            {
+                paths::require_bound(task)?;
+            }
             let report = QueueRunner::new(store)
                 .run_queued_with_options(
                     clamp_concurrency(concurrency),

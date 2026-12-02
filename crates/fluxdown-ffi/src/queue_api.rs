@@ -75,6 +75,18 @@ pub extern "C" fn fluxdown_queue_maintenance(
                 let backup=fluxdown_core::QueueBackup{format:"fluxdown-queue".into(),version:1,tasks};
                 Ok(json!({"imported":store.import_backup(backup,value["outputDir"].as_str().filter(|value|!value.is_empty()).map(Into::into)).await.map_err(|error|error.to_string())?}))
             },
+            "importMixed" => {
+                let backup: fluxdown_core::QueueBackup = serde_json::from_value(value["backup"].clone()).map_err(|error|error.to_string())?;
+                let native = value["nativeTasks"].as_array().ok_or("缺少原生任务")?.iter().map(task_from_import_payload).collect::<Result<Vec<_>,_>>()?;
+                let mobile = value["mobileTasks"].as_array().ok_or("缺少移动投影任务")?.clone();
+                let mobile_path = value["mobileQueuePath"].as_str().ok_or("缺少移动队列路径")?;
+                let imported = store.import_mixed_backup(backup, native, value["outputDir"].as_str().filter(|v|!v.is_empty()).map(Into::into), mobile_path.into(), mobile).await.map_err(|error|error.to_string())?;
+                Ok(json!({"imported":imported}))
+            },
+            "recoverRestore" => {
+                store.recover_backup_restore().await.map_err(|error|error.to_string())?;
+                Ok(json!({"recovered":true}))
+            },
             _=>Err("不支持的维护操作".into()),
         }
     });

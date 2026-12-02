@@ -128,6 +128,13 @@ impl QueueRunner {
         options: QueueRunnerOptions,
     ) -> Result<QueueRunReport, QueueRunnerError> {
         let concurrency = concurrency.max(1);
+        // 作者: long。先整体检查可领取任务的路径，旧相对路径不能让部分任务已启动后再中断整个批次。
+        let allowed = options.task_ids.as_ref();
+        for task in self.store.list().await?.into_iter().filter(|task| {
+            task.state == DownloadState::Queued && allowed.is_none_or(|ids| ids.contains(&task.id))
+        }) {
+            ensure_bound_paths(&task)?;
+        }
         self.store
             .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
             .await?;
@@ -278,10 +285,12 @@ impl QueueRunner {
         self.store
             .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
             .await?;
+        let original = self.store.get(id).await?;
+        ensure_bound_paths(&original)?;
         let task = if options.restart_existing {
             self.store.request_restart(id).await?
         } else {
-            let task = self.store.get(id).await?;
+            let task = original;
             if options.respect_schedule && task.state != DownloadState::Queued {
                 return Ok(TaskRunReport {
                     task,
@@ -339,6 +348,8 @@ async fn run_one_with_retry(
     concurrency: Option<usize>,
     shutdown: CancelToken,
 ) -> Result<(bool, TaskRunReport), QueueRunnerError> {
+    // 作者: long。所有宿主都必须拒绝旧相对路径，不能只在 CLI 首次扫描校验后又领取外部新写入的未绑定任务。
+    ensure_bound_paths(&task)?;
     let Some(_execution_guard) = store.try_lock_task(&task.id).await? else {
         return Ok((
             false,
@@ -423,6 +434,20 @@ async fn run_one_with_retry(
     }
 
     unreachable!("retry loop always returns after the final attempt")
+}
+
+fn ensure_bound_paths(task: &DownloadTask) -> Result<(), TaskStoreError> {
+    if task.output_dir.is_relative()
+        || (task.protocol == Protocol::Torrent
+            && url::Url::parse(&task.source).is_err()
+            && Path::new(&task.source).is_relative())
+    {
+        return Err(TaskStoreError::Io(std::io::Error::other(format!(
+            "旧任务未记录创建目录，请先执行 fluxdown bind-paths {} --base-dir <原工作目录>",
+            task.id
+        ))));
+    }
+    Ok(())
 }
 
 async fn claim_attempt(

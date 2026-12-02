@@ -207,6 +207,45 @@ class RustQueueBackend {
 
   void closeWorker() => _worker.close();
 
+  Future<List<FluxDownCoreTask>> listOffThread() async {
+    await _refreshAsync();
+    return _snapshot.cursor == null ? _changedTasks : _snapshot.tasks;
+  }
+
+  Future<int> restoreMixedBackup({
+    required Map<String, Object?> backup,
+    required Iterable<DownloadTask> nativeTasks,
+    required Iterable<DownloadTask> mobileTasks,
+    required String mobileQueuePath,
+    String? outputDir,
+  }) async {
+    _readGeneration++;
+    try {
+      return ((await nativeMaintenance(core.libraryPath, storePath, {
+                'action': 'importMixed',
+                'backup': backup,
+                'nativeTasks': nativeTasks.map(_requestFor).toList(),
+                'mobileTasks': mobileTasks
+                    .map((task) => task.toJson())
+                    .toList(),
+                'mobileQueuePath': mobileQueuePath,
+                'outputDir': outputDir,
+              }))['imported']
+              as num)
+          .toInt();
+    } finally {
+      // 作者: long。恢复前发出的 delta 不能遮住刚导入任务；在途读取会发现代次改变并重查。
+      _readGeneration++;
+    }
+  }
+
+  Future<void> recoverMixedBackup() async {
+    if (!await File('$storePath.restore-pending.json').exists()) return;
+    await nativeMaintenance(core.libraryPath, storePath, {
+      'action': 'recoverRestore',
+    });
+  }
+
   void _applyRefresh(
     Map<String, Object?>? delta,
     List<FluxDownCoreTask>? full,

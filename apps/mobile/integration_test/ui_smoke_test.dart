@@ -119,12 +119,22 @@ void main() {
       find.byKey(const ValueKey('compact-home-navigation-item-设置')),
     );
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('settings-concurrency')), findsOneWidget);
-    expect(find.byKey(const ValueKey('settings-thread-count')), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('settings-retry-attempts')),
-      findsOneWidget,
-    );
-    expect(find.byKey(const ValueKey('settings-speed-limit')), findsOneWidget);
+    final settingsScroll = find
+        .descendant(
+          of: find.byKey(const ValueKey('settings-content-scroll')),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    // 作者: long。横屏时设置项按需构建，逐项滚动验证，不能要求屏幕外的组件已经挂载。
+    for (final key in [
+      'settings-concurrency',
+      'settings-thread-count',
+      'settings-retry-attempts',
+      'settings-speed-limit',
+    ]) {
+      final item = find.byKey(ValueKey(key));
+      await tester.scrollUntilVisible(item, 100, scrollable: settingsScroll);
+      expect(item, findsOneWidget);
+    }
   });
 }

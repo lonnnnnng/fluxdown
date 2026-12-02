@@ -66,6 +66,8 @@ impl DownloadEngine {
         }
         let generations = hls_integrity::key_generations(playlist_text);
         let mut keys = HashMap::<usize, HlsKeyCache>::new();
+        let mut identities = std::collections::HashSet::<(String, String, String)>::new();
+        let mut entities = Vec::<(Url, HlsCacheSegmentMetadata)>::new();
         // 作者: long。整轨复用仍逐片验证远端强身份及密钥；MAP 已重新下载解密并比摘要，不能仅凭轨道存在跳过资源变化。
         for segment in segments {
             let Some(saved) = manifest.segments.get(segment.index) else {
@@ -90,10 +92,33 @@ impl DownloadEngine {
             if saved.cached_length.is_none()
                 || saved.cached_sha256.is_none()
                 || saved.key_identity != key_identity
-                || !self
-                    .hls_cached_entity_is_current(&segment.url, Some(saved), cancel)
-                    .await?
             {
+                return Ok(None);
+            }
+            // 作者: long。BYTERANGE 多片可引用同一实体；按 URL、强 ETag 和最终地址去重，不能按文件大小或 URL 单独复用。
+            if identities.insert((
+                segment.url.as_str().to_owned(),
+                saved.remote_etag.clone().unwrap_or_default(),
+                saved.final_url_sha256.clone().unwrap_or_default(),
+            )) {
+                entities.push((segment.url.clone(), saved.clone()));
+            }
+        }
+        let engine = self.clone();
+        let checks_cancel = cancel.clone();
+        let mut checks = stream::iter(entities)
+            .map(move |(url, saved)| {
+                let engine = engine.clone();
+                let cancel = checks_cancel.clone();
+                async move {
+                    engine
+                        .hls_cached_entity_is_current(&url, Some(&saved), &cancel)
+                        .await
+                }
+            })
+            .buffer_unordered(4);
+        while let Some(current) = checks.next().await {
+            if !current? {
                 return Ok(None);
             }
         }

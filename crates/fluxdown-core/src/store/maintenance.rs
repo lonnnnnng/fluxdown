@@ -31,12 +31,12 @@ impl TaskStore {
         Ok(result)
     }
     pub async fn export_backup(&self) -> Result<QueueBackup, TaskStoreError> {
-        let mut tasks = self.list().await?;
-        let cwd = std::env::current_dir()?;
-        for task in &mut tasks {
-            if task.output_dir.is_relative() {
-                task.output_dir = cwd.join(&task.output_dir);
-            }
+        let tasks = self.list().await?;
+        if tasks.iter().any(|task| task.output_dir.is_relative()) {
+            return Err(std::io::Error::other(
+                "旧任务保存路径未绑定；请先通过 CLI bind-paths 指定原工作目录再导出",
+            )
+            .into());
         }
         let backup = QueueBackup {
             format: "fluxdown-queue".into(),
@@ -115,7 +115,7 @@ impl TaskStore {
     }
 }
 
-fn validate_backup(backup: &QueueBackup) -> Result<(), TaskStoreError> {
+pub(super) fn validate_backup(backup: &QueueBackup) -> Result<(), TaskStoreError> {
     if backup.format != "fluxdown-queue"
         || backup.version != 1
         || backup.tasks.len() > MAX_BACKUP_TASKS

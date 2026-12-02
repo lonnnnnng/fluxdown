@@ -50,6 +50,53 @@ fn list_task(store_path: &std::path::Path, task_id: &str) -> Value {
         .unwrap_or_else(|| panic!("task {task_id} not found in list output"))
 }
 
+#[test]
+fn watch_emits_ndjson_snapshot_and_changed_task_without_url_password() {
+    use std::io::BufRead;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queue.json");
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            path.to_str().unwrap(),
+            "watch",
+            "--interval-ms",
+            "100",
+            "--count",
+            "12",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = std::io::BufReader::new(watch.stdout.take().unwrap());
+    let mut first = String::new();
+    lines.read_line(&mut first).unwrap();
+    let snapshot: Value = serde_json::from_str(&first).unwrap();
+    assert_eq!(snapshot["event"], "snapshot");
+    let add = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            path.to_str().unwrap(),
+            "add",
+            "https://user:password@example.test/file",
+        ])
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let mut changed = String::new();
+    lines.read_line(&mut changed).unwrap();
+    let delta: Value = serde_json::from_str(&changed).unwrap();
+    assert_eq!(delta["event"], "delta");
+    assert_eq!(delta["tasks"].as_array().unwrap().len(), 1);
+    assert!(!changed.contains("password"));
+    assert!(
+        wait_for_cli_output(watch, Duration::from_secs(10))
+            .status
+            .success()
+    );
+}
+
 fn list_tasks(store_path: &std::path::Path) -> Value {
     let output = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
         .args(["--store", store_path.to_str().unwrap(), "list"])
@@ -61,6 +108,144 @@ fn list_tasks(store_path: &std::path::Path) -> Value {
         String::from_utf8_lossy(&output.stderr)
     );
     serde_json::from_slice(&output.stdout).unwrap()
+}
+
+#[test]
+fn add_pins_local_paths_and_start_from_another_directory_keeps_destination() {
+    let root = tempfile::tempdir().unwrap();
+    let a = root.path().canonicalize().unwrap().join("a");
+    let b = root.path().canonicalize().unwrap().join("b");
+    std::fs::create_dir(&a).unwrap();
+    std::fs::create_dir(&b).unwrap();
+    let store = root.path().join("queue.json");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/file.bin", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 4096];
+        stream.read(&mut request).unwrap();
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nDATA")
+            .unwrap();
+    });
+    let add = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .current_dir(&a)
+        .args(["--store", store.to_str().unwrap(), "add", &url])
+        .output()
+        .unwrap();
+    assert!(
+        add.status.success(),
+        "{}",
+        String::from_utf8_lossy(&add.stderr)
+    );
+    let task: Value = serde_json::from_slice(&add.stdout).unwrap();
+    assert_eq!(
+        std::path::Path::new(task["output_dir"].as_str().unwrap()),
+        a
+    );
+    let run = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .current_dir(&b)
+        .args([
+            "--store",
+            store.to_str().unwrap(),
+            "start",
+            task["id"].as_str().unwrap(),
+            "--threads",
+            "1",
+            "--retry-attempts",
+            "0",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    server.join().unwrap();
+    assert_eq!(std::fs::read(a.join("file.bin")).unwrap(), b"DATA");
+    assert!(!b.join("file.bin").exists());
+    let add = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .current_dir(&a)
+        .args([
+            "--store",
+            store.to_str().unwrap(),
+            "add",
+            "local.torrent",
+            "--output",
+            "not-created",
+        ])
+        .output()
+        .unwrap();
+    assert!(add.status.success());
+    let task: Value = serde_json::from_slice(&add.stdout).unwrap();
+    assert_eq!(
+        std::path::Path::new(task["source"].as_str().unwrap()),
+        a.join("local.torrent")
+    );
+    assert_eq!(
+        std::path::Path::new(task["output_dir"].as_str().unwrap()),
+        a.join("not-created")
+    );
+}
+
+#[tokio::test]
+async fn legacy_relative_task_can_edit_schedule_and_explicitly_bind_without_losing_progress() {
+    let root = tempfile::tempdir().unwrap();
+    let store_path = root.path().join("queue.json");
+    let store = TaskStore::new(&store_path);
+    let task = store
+        .enqueue(DownloadRequest::new("https://example.test/file.bin", "."))
+        .await
+        .unwrap();
+    let mut task = store
+        .set_state(&task.id, DownloadState::Running)
+        .await
+        .unwrap();
+    task.downloaded_bytes = 12;
+    task.state = DownloadState::Failed;
+    store.update(task.clone()).await.unwrap();
+    let edit = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "edit",
+            &task.id,
+            "--clear-schedule",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        edit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&edit.stderr)
+    );
+    assert_eq!(store.get(&task.id).await.unwrap().downloaded_bytes, 12);
+    let start = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args(["--store", store_path.to_str().unwrap(), "start", &task.id])
+        .output()
+        .unwrap();
+    assert!(!start.status.success());
+    assert!(String::from_utf8_lossy(&start.stderr).contains("bind-paths"));
+    let bind = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args([
+            "--store",
+            store_path.to_str().unwrap(),
+            "bind-paths",
+            &task.id,
+            "--base-dir",
+            root.path().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        bind.status.success(),
+        "{}",
+        String::from_utf8_lossy(&bind.stderr)
+    );
+    let bound = store.get(&task.id).await.unwrap();
+    assert_eq!(bound.output_dir, root.path());
+    assert_eq!(bound.downloaded_bytes, 12);
 }
 
 #[test]
