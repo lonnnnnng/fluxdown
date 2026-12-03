@@ -73,6 +73,24 @@ pub struct QueueDelta {
 }
 
 impl QueueSnapshotCache {
+    pub(crate) fn unchanged(&self, base: Option<&str>, source: Option<&str>) -> Option<QueueDelta> {
+        if base.is_none()
+            || base != self.cursor.as_deref()
+            || source.is_none()
+            || source != self.source_cursor.as_deref()
+        {
+            return None;
+        }
+        Some(QueueDelta {
+            base_cursor: self.cursor.clone(),
+            cursor: self.cursor.clone()?,
+            reset: false,
+            changed: Vec::new(),
+            removed: Vec::new(),
+            order: None,
+        })
+    }
+
     pub fn diff(
         &mut self,
         base: Option<&str>,
@@ -89,15 +107,8 @@ impl QueueSnapshotCache {
     ) -> Result<QueueDelta, serde_json::Error> {
         let reset = base.is_none() || base != self.cursor.as_deref();
         // 作者: long。store 已逐字核对磁盘内容；同快照无需再次序列化所有 Torrent 清单，但过期游标仍要全量恢复。
-        if !reset && source_cursor.is_some() && source_cursor == self.source_cursor.as_deref() {
-            return Ok(QueueDelta {
-                base_cursor: base.map(str::to_owned),
-                cursor: self.cursor.clone().unwrap(),
-                reset: false,
-                changed: Vec::new(),
-                removed: Vec::new(),
-                order: None,
-            });
+        if let Some(delta) = self.unchanged(base, source_cursor) {
+            return Ok(delta);
         }
         let mut fingerprints = HashMap::with_capacity(tasks.len());
         let mut order = Vec::with_capacity(tasks.len());

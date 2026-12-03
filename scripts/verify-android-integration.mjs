@@ -31,15 +31,19 @@ function officialIdentity() {
 }
 
 const before = officialIdentity();
+const profile = process.env.FLUXDOWN_ANDROID_TEST_MODE === 'profile';
+const mode = profile ? 'profile' : 'debug';
 // 作者: long。Flutter 3.41 的集成测试会在构建前缓存旧 APK 包名，并用它卸载收尾。
 // 必须先把同一路径构建成验证包，不能只给 flutter test 设置 applicationIdSuffix。
-run(flutter, ['build', 'apk', '--debug', '--target-platform', 'android-arm64', '--no-pub', '--target', entrypoint, ...defines]);
-const apk = resolve(mobile, 'build/app/outputs/flutter-apk/app-debug.apk');
+run(flutter, ['build', 'apk', '--'+mode, '--target-platform', 'android-arm64', '--no-pub', '--target', entrypoint, ...defines]);
+const apk = resolve(mobile, 'build/app/outputs/flutter-apk/app-'+mode+'.apk');
 const actual = run(analyzer, ['manifest', 'application-id', apk], true);
 if (actual !== 'dev.fluxdown.mobile.validation') throw new Error(`拒绝测试：APK 包名不是独立验证包 (${actual})`);
 console.log(`已核对验证包 ${actual}，目标设备 ${serial}`);
 try {
-  run(flutter, ['test', '--no-pub', entrypoint, '-d', serial, ...defines]);
+  // 作者: long。flutter test 强制 Debug；Profile 使用 drive 安装刚才已核名的准确 APK。
+  if (profile) run(flutter, ['drive', '--no-pub', '--profile', '--driver=test_driver/acceptance.dart', '--target', entrypoint, '--use-application-binary', apk, '-d', serial, ...defines]);
+  else run(flutter, ['test', '--no-pub', entrypoint, '-d', serial, ...defines]);
 } finally {
   if (officialIdentity() !== before) throw new Error('正式包身份或安装时间发生变化，停止后续测试');
   console.log(before === 'not-installed' ? '正式包前后均未安装，隔离检查通过' : '正式包版本与首次安装时间保持不变，隔离检查通过');

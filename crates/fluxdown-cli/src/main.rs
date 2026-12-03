@@ -48,6 +48,11 @@ enum Command {
     },
     Download {
         source: String,
+        #[arg(
+            long,
+            help = "Save only the currently visible HLS window, not a complete programme or a continuous recording"
+        )]
+        hls_current_window: bool,
         #[arg(short, long, default_value = ".")]
         output: PathBuf,
         #[arg(short = 'n', long)]
@@ -316,6 +321,7 @@ async fn run_cli() -> Result<()> {
         },
         Command::Download {
             source,
+            hls_current_window,
             output,
             name,
             threads,
@@ -333,29 +339,47 @@ async fn run_cli() -> Result<()> {
         } => {
             let sftp_jump = parse_sftp_jump(sftp_jump_url, sftp_jump_known_hosts)?;
             let mut request = paths::request(source, output)?;
-            request.file_name = name;
+            if hls_current_window && request.protocol() != fluxdown_core::Protocol::M3u8 {
+                bail!("--hls-current-window 只适用于 HLS 下载");
+            }
+            if hls_current_window {
+                // 作者: long。显式使用相同另存名时，快照不能覆盖完整任务的已有文件或分片缓存。
+                request.task_id = Some("hls-current-window".into());
+            }
+            request.file_name = name.or_else(|| {
+                hls_current_window.then(|| {
+                    let timestamp = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis();
+                    format!("hls-window-{timestamp}.mp4")
+                })
+            });
             request.credential_ref = credential_ref;
             request.expected_sha256 = validated_expected_sha256(expected_sha256)?;
             request.torrent_file_indices = torrent_file_indices;
             request.hls_variant_index = hls_variant_index;
             request.hls_audio_language = hls_audio_language;
             request.hls_keep_transport_stream = Some(hls_keep_ts);
+            let mut options = download_options(
+                threads,
+                speed_limit_mbps,
+                hls_variant_index,
+                hls_keep_ts,
+                sftp_known_hosts,
+                sftp_jump,
+            )
+            .with_restart_existing(restart);
+            options.hls_current_window = hls_current_window;
             let summary = DownloadEngine::new()
-                .download_with_options(
-                    request,
-                    download_options(
-                        threads,
-                        speed_limit_mbps,
-                        hls_variant_index,
-                        hls_keep_ts,
-                        sftp_known_hosts,
-                        sftp_jump,
-                    )
-                    .with_restart_existing(restart),
-                )
+                .download_with_options(request, options)
                 .await
                 .map_err(|error| anyhow::anyhow!(error.user_message()))?;
-            println!("{}", serde_json::to_string_pretty(&summary)?);
+            let mut result = serde_json::to_value(summary)?;
+            if hls_current_window {
+                result["scope"] = "current-window".into();
+            }
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::Add {
             source,
@@ -495,14 +519,6 @@ async fn run_cli() -> Result<()> {
             sftp_jump_known_hosts,
         } => {
             let sftp_jump = parse_sftp_jump(sftp_jump_url, sftp_jump_known_hosts)?;
-            for task in store
-                .list()
-                .await?
-                .iter()
-                .filter(|task| task.state == DownloadState::Queued)
-            {
-                paths::require_bound(task)?;
-            }
             let report = QueueRunner::new(store)
                 .run_queued_with_options(
                     clamp_concurrency(concurrency),

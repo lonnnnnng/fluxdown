@@ -1168,7 +1168,8 @@ class MobileDownloadRunner {
     int? variantIndex,
   }) async {
     final lines = _playlistLines(playlistText);
-    final variants = <Uri>[];
+    final variants = <int, Uri>{};
+    var trackIndex = 0;
     for (var index = 0; index < lines.length; index += 1) {
       if (lines[index].startsWith('#EXT-X-MEDIA:')) {
         final attrs = _parseHlsAttributes(
@@ -1178,29 +1179,33 @@ class MobileDownloadRunner {
           throw const FormatException('当前回退引擎不支持外置 HLS 音轨');
         }
       }
-      if (lines[index].startsWith('#EXT-X-STREAM-INF')) {
+      if (lines[index].startsWith('#EXT-X-I-FRAME-STREAM-INF:')) {
+        // 作者: long。保留与 Rust 预览相同的清单下标，关键帧轨占位但不能下载。
+        trackIndex++;
+      } else if (lines[index].startsWith('#EXT-X-STREAM-INF:')) {
+        final originalIndex = trackIndex++;
         for (var next = index + 1; next < lines.length; next += 1) {
           if (!lines[next].startsWith('#')) {
-            variants.add(playlistUri.resolve(lines[next]));
+            variants[originalIndex] = playlistUri.resolve(lines[next]);
             break;
           }
         }
       }
     }
-    if (variants.isNotEmpty) {
-      final selectedIndex = variantIndex ?? 0;
-      if (selectedIndex < 0 || selectedIndex >= variants.length) {
-        throw FormatException(
-          'HLS variant index $selectedIndex is out of range (available: ${variants.length}).',
-        );
-      }
-      return variants[selectedIndex];
+    if (trackIndex != 0) {
+      if (variants.isEmpty) throw const FormatException('没有可下载的 HLS 正片轨道');
+      final uri = variants[variantIndex ?? variants.keys.first];
+      if (uri == null) throw const FormatException('所选 HLS 清晰度不可用于完整下载');
+      return uri;
     }
     return playlistUri;
   }
 
   HlsPlaylistParts _hlsSegments(Uri playlistUri, String playlistText) {
     final lines = _playlistLines(playlistText);
+    if (!lines.contains('#EXT-X-ENDLIST')) {
+      throw const FormatException('HLS 播放列表尚未结束，不能作为完整文件下载。');
+    }
     final segments = <HlsSegment>[];
     HlsKey? currentKey;
     HlsMap? initSegment;

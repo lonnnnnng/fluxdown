@@ -79,6 +79,7 @@ impl DownloadEngine {
         ))
         .await?;
         let size = video_result.bytes_written + audio_result.bytes_written;
+        disk_space::check(&request.output_dir, size)?;
         if options.hls_native_finalize {
             let manifest = serde_json::json!({"version":1,"video":video_result.output_path.strip_prefix(&request.output_dir).unwrap(),"audio":audio_result.output_path.strip_prefix(&request.output_dir).unwrap()});
             crate::store::persist_atomically(

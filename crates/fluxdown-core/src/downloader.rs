@@ -46,6 +46,7 @@ use tokio::sync::Mutex;
 use url::Url;
 
 mod cleanup;
+mod disk_space;
 mod hls_audio;
 mod hls_stage;
 #[cfg(test)]
@@ -118,6 +119,14 @@ pub enum DownloadError {
     Io(#[from] std::io::Error),
     #[error("invalid m3u8 playlist")]
     InvalidM3u8,
+    #[error("HLS 播放列表尚未结束，不能作为完整文件下载。请在直播或活动结束后重试。")]
+    UnfinishedHls,
+    #[error("当前窗口快照不支持分离音轨的 HLS，音视频窗口可能不同步。")]
+    WindowExternalAudio,
+    #[error(
+        "下载磁盘空间不足：预计还需 {required} 字节，当前可用 {available} 字节。请释放空间后重试。"
+    )]
+    InsufficientSpace { required: u64, available: u64 },
     #[error("unsupported HLS key method: {0}")]
     UnsupportedHlsKeyMethod(String),
     #[error("invalid HLS key: {0}")]
@@ -213,6 +222,9 @@ impl DownloadError {
             | Self::HttpRange(_)
             | Self::OutputConflict(_)
             | Self::InvalidM3u8
+            | Self::UnfinishedHls
+            | Self::WindowExternalAudio
+            | Self::InsufficientSpace { .. }
             | Self::UnsupportedHlsKeyMethod(_)
             | Self::InvalidHlsKey(_)
             | Self::InvalidHlsByteRange(_)
@@ -306,10 +318,13 @@ impl DownloadError {
             Self::HttpRange(_) => {
                 "服务器的分段下载响应无效，请降低下载线程数或更换下载源。".to_string()
             }
-            Self::OutputConflict(_) | Self::UnsupportedHlsMap | Self::UnsupportedHlsAudio => {
-                self.to_string()
-            }
+            Self::OutputConflict(_)
+            | Self::UnfinishedHls
+            | Self::UnsupportedHlsMap
+            | Self::UnsupportedHlsAudio => self.to_string(),
             Self::InvalidM3u8 => "HLS 播放列表无效或没有可下载分片。".to_string(),
+            Self::InsufficientSpace { .. } => self.to_string(),
+            Self::WindowExternalAudio => self.to_string(),
             Self::UnsupportedHlsKeyMethod(_) => {
                 "HLS 使用了暂不支持的加密方式，无法下载该资源。".to_string()
             }
@@ -628,6 +643,9 @@ pub struct DownloadOptions {
     pub hls_variant_index: Option<usize>,
     #[serde(default)]
     pub hls_keep_transport_stream: bool,
+    /// 作者: long。仅显式片段快照可接受未结束清单；不能经旧队列配置意外开启。
+    #[serde(skip)]
+    pub hls_current_window: bool,
     /// 作者: long。移动端负责最终封装和哈希校验；只在本次执行中生效，不改变用户的 TS 设置。
     #[serde(default)]
     pub hls_native_finalize: bool,
@@ -654,6 +672,7 @@ impl Default for DownloadOptions {
             restart_existing: false,
             hls_variant_index: None,
             hls_keep_transport_stream: false,
+            hls_current_window: false,
             hls_native_finalize: false,
             sftp_known_hosts: None,
             sftp_jump: None,
@@ -672,6 +691,7 @@ impl DownloadOptions {
             restart_existing: false,
             hls_variant_index: None,
             hls_keep_transport_stream: false,
+            hls_current_window: false,
             hls_native_finalize: false,
             sftp_known_hosts: None,
             sftp_jump: None,
@@ -856,14 +876,13 @@ impl DownloadEngine {
             && !request
                 .hls_keep_transport_stream
                 .unwrap_or(options.hls_keep_transport_stream);
-        let options = DownloadOptions::new(options.thread_count, options.speed_limit_bps)
-            .with_total_budget(options.total_budget.clone())
-            .with_hls_native_finalize(defer_hls)
-            .with_restart_existing(options.restart_existing)
-            .with_hls_options(options.hls_variant_index, options.hls_keep_transport_stream)
-            .with_sftp_known_hosts(options.sftp_known_hosts.clone())
-            .with_sftp_jump(options.sftp_jump.clone())
-            .with_runtime_credential(options.runtime_credential.clone());
+        // 作者: long。只规范化需校准的执行参数；重建整个选项会丢失用户显式选择的 HLS 窗口模式。
+        let options = DownloadOptions {
+            thread_count: options.thread_count.clamp(1, 32),
+            speed_limit_bps: options.speed_limit_bps.filter(|limit| *limit > 0),
+            hls_native_finalize: defer_hls,
+            ..options
+        };
         let expected_sha256 = request
             .expected_sha256
             .as_deref()
@@ -1070,6 +1089,9 @@ impl DownloadEngine {
         } else {
             infer_total_bytes(response.headers().get(CONTENT_LENGTH), 0)
         };
+        if let Some(total) = total_bytes {
+            disk_space::check(&request.output_dir, total.saturating_sub(resumed_from))?;
+        }
         if !append {
             hasher = Sha256::new();
         }
@@ -1207,6 +1229,7 @@ impl DownloadEngine {
         }
 
         let temp_output_path = range_temp_output_path(&output_path);
+        disk_space::check(output_path.parent().unwrap_or(Path::new(".")), total_bytes)?;
         let _ = fs::remove_file(&temp_output_path).await;
         let output = crate::safe_output::open_async(&temp_output_path, true, true).await?;
         output.set_len(total_bytes).await?;
@@ -1447,6 +1470,9 @@ impl DownloadEngine {
                 .await?;
         if existing_bytes > 0 {
             network_step(ftp.resume_transfer(existing_bytes as usize), &cancel).await?;
+        }
+        if let Some(total) = total_bytes {
+            disk_space::check(&output_dir, total.saturating_sub(existing_bytes))?;
         }
 
         let mut stream = network_step(ftp.retr_as_stream(&spec.remote_path), &cancel)
@@ -1920,18 +1946,10 @@ impl DownloadEngine {
                 (media, playlist_url.clone(), playlist_text.clone())
             }
             m3u8_rs::Playlist::MasterPlaylist(master) => {
-                // 作者: long
-                // 支持按清晰度 variant 选择：未指定时保持旧行为取第一个，
-                // 指定下标越界时报错而不是悄悄回退，避免用户选错清晰度。
-                let variant = match request.hls_variant_index.or(options.hls_variant_index) {
-                    Some(index) => master.variants.get(index).ok_or_else(|| {
-                        DownloadError::HlsVariantOutOfRange {
-                            index,
-                            available: master.variants.len(),
-                        }
-                    })?,
-                    None => master.variants.first().ok_or(DownloadError::InvalidM3u8)?,
-                };
+                let variant = select_hls_variant(
+                    &master,
+                    request.hls_variant_index.or(options.hls_variant_index),
+                )?;
                 if let Some(group) = &variant.audio {
                     let audio = master
                         .alternatives
@@ -1943,6 +1961,9 @@ impl DownloadEngine {
                         })
                         .collect::<Vec<_>>();
                     if !audio.is_empty() {
+                        if options.hls_current_window {
+                            return Err(DownloadError::WindowExternalAudio);
+                        }
                         if options.hls_keep_transport_stream {
                             return Err(DownloadError::HlsRemux(
                                 "外置音轨需要独立媒体播放列表并输出 MP4".into(),
@@ -2003,7 +2024,7 @@ impl DownloadEngine {
                 }
             }
         };
-        ensure_hls_media_has_segments(&media_playlist)?;
+        ensure_hls_media_has_segments(&media_playlist, options.hls_current_window)?;
 
         let requested_output_path = request.output_dir.join(output_name);
         let output_path = hls_mp4_output_name(&requested_output_path);
@@ -2289,6 +2310,20 @@ impl DownloadEngine {
         for (index, length) in segment_results? {
             segment_lengths[index] = length;
         }
+        let merge_bytes = segment_lengths
+            .iter()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+        let remux_bytes = if !is_fmp4
+            && !request
+                .hls_keep_transport_stream
+                .unwrap_or(options.hls_keep_transport_stream)
+        {
+            merge_bytes.saturating_add(bytes_written)
+        } else {
+            0
+        };
+        disk_space::check(&request.output_dir, merge_bytes.saturating_add(remux_bytes))?;
 
         // 作者: long
         // 并发任务只保留单个分片并写入缓存；最终文件按索引逐个读取，内存峰值与并发分片数相关，
@@ -2665,6 +2700,7 @@ impl DownloadEngine {
         let mut download =
             network_step(client.download(&share, &spec.remote_path), &cancel).await?;
         let total_bytes = Some(download.size());
+        disk_space::check(&request.output_dir, download.size())?;
         let mut file = crate::safe_output::open_async(&output_path, true, true).await?;
         let mut bytes_written = 0;
         let limiter = DownloadSpeedLimiter::for_options(&options);
@@ -2954,12 +2990,45 @@ fn hls_byte_range_for_segment(
     Ok(Some(range))
 }
 
-fn ensure_hls_media_has_segments(playlist: &m3u8_rs::MediaPlaylist) -> Result<(), DownloadError> {
+fn playable_variants(
+    master: &m3u8_rs::MasterPlaylist,
+) -> impl Iterator<Item = (usize, &m3u8_rs::VariantStream)> {
+    // 作者: long。预览和执行都保留清单的原始索引，不能把快进缩略轨当作整段影片。
+    master
+        .variants
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.is_i_frame)
+}
+
+fn select_hls_variant(
+    master: &m3u8_rs::MasterPlaylist,
+    index: Option<usize>,
+) -> Result<&m3u8_rs::VariantStream, DownloadError> {
+    playable_variants(master)
+        .find(|(i, _)| index.is_none_or(|n| n == *i))
+        .map(|(_, v)| v)
+        .ok_or_else(|| match index {
+            Some(index) => DownloadError::HlsVariantOutOfRange {
+                index,
+                available: playable_variants(master).count(),
+            },
+            None => DownloadError::InvalidM3u8,
+        })
+}
+
+fn ensure_hls_media_has_segments(
+    playlist: &m3u8_rs::MediaPlaylist,
+    current_window: bool,
+) -> Result<(), DownloadError> {
     // 作者: long
     // 空媒体播放列表或只有初始化段的 fMP4 不能生成有效下载文件；提前失败，避免把 0 字节
     // 临时文件改名成“成功”的 TS/MP4 任务，也避免 Android 后处理误判为可播放资源。
     if playlist.segments.is_empty() {
         Err(DownloadError::InvalidM3u8)
+    } else if !playlist.end_list && !current_window {
+        // 作者: long。普通下载只能发布完整媒体，滚动窗口和未结束的 EVENT 不能伪装成点播。
+        Err(DownloadError::UnfinishedHls)
     } else {
         Ok(())
     }
@@ -3941,11 +4010,7 @@ pub async fn hls_variants(source: &str) -> Result<Vec<HlsVariantInfo>, DownloadE
     let m3u8_rs::Playlist::MasterPlaylist(master) = playlist else {
         return Ok(Vec::new());
     };
-    Ok(master
-        .variants
-        .iter()
-        .enumerate()
-        .filter(|(_, variant)| !variant.is_i_frame)
+    Ok(playable_variants(&master)
         .map(|(index, variant)| HlsVariantInfo {
             index,
             uri: variant.uri.clone(),
@@ -4324,6 +4389,12 @@ fn download_sftp_blocking(
         } else {
             hasher = Sha256::new();
         }
+    }
+    if let Some(total) = total_bytes {
+        disk_space::check(
+            output_path.parent().unwrap_or(Path::new(".")),
+            total.saturating_sub(existing_bytes),
+        )?;
     }
     let mut remote = sftp.open(Path::new(&spec.remote_path))?;
     if existing_bytes > 0 {

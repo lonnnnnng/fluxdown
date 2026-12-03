@@ -1593,7 +1593,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdown-cli"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "anyhow",
  "clap",
@@ -1607,7 +1607,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdown-core"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "aes 0.8.4",
  "anyhow",
@@ -1621,6 +1621,8 @@ dependencies = [
  "open",
  "percent-encoding",
  "reqwest 0.12.28",
+ "ring",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1633,11 +1635,12 @@ dependencies = [
  "url",
  "uuid",
  "webpki-roots",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "fluxdown-desktop"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "anyhow",
  "fluxdown-core",
@@ -1662,7 +1665,7 @@ dependencies = [
 
 [[package]]
 name = "fluxdown-ffi"
-version = "1.0.32"
+version = "1.0.33"
 dependencies = [
  "fluxdown-core",
  "serde",

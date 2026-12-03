@@ -187,12 +187,15 @@ async fn list_downloads_delta(
     {
         *cached = Some((path, queue_snapshot::QueueSnapshotCache::default()));
     }
-    let tasks = list_downloads().await?;
-    cached
-        .as_mut()
-        .expect("initialized snapshot")
-        .1
-        .diff(cursor.as_deref(), tasks)
+    let (path, cache) = cached.as_mut().expect("initialized snapshot");
+    let store = TaskStore::new(&*path);
+    store
+        .recover_stale_running(STALE_RUNNING_TASK_TIMEOUT)
+        .await
+        .map_err(|error| error.to_string())?;
+    store
+        .delta(cursor.as_deref(), cache)
+        .await
         .map_err(|error| error.to_string())
 }
 
@@ -1532,6 +1535,7 @@ fn main() {
             incoming::incoming_download_status,
             incoming::peek_incoming_downloads,
             incoming::acknowledge_incoming_downloads,
+            incoming::mark_incoming_rejections_read,
             maintenance::queue_maintenance,
             maintenance::edit_download,
             maintenance::task_storage,

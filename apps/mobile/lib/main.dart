@@ -818,6 +818,8 @@ class _DownloadHomeState extends State<DownloadHome>
   final _scheduledStarts = <String>{};
   final backgroundService = MobileBackgroundService();
   final incomingDownloads = IncomingDownloads();
+  final _rowValues = <String, ValueNotifier<DownloadTask>>{};
+  Timer? _progressNotification;
   late final _runTracker = DownloadRunTracker(backgroundService);
 
   AppStrings get strings => widget.strings;
@@ -930,6 +932,11 @@ class _DownloadHomeState extends State<DownloadHome>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _progressNotification?.cancel();
+    for (final value in _rowValues.values) {
+      value.dispose();
+    }
+    _rowValues.clear();
     _scheduledWakeup.dispose();
     incomingDownloads.stop();
     backgroundService.setExpirationHandler(null);
@@ -986,6 +993,7 @@ class _DownloadHomeState extends State<DownloadHome>
     }
     controller = DownloadController(
       onChanged: _refresh,
+      onRowProgress: _updateRows,
       rustBackend: rustBackend,
       credentialVault: credentialVault,
       rustQueuePath: p.join(documents.path, 'fluxdown', 'rust-queue.json'),
@@ -1096,13 +1104,39 @@ class _DownloadHomeState extends State<DownloadHome>
         }
       },
       taskSources: () => controller.tasks.map((task) => task.source),
+      signalDriven: Platform.isAndroid,
       onChanged: _refresh,
     );
     _scheduleQueue();
   }
 
+  void _updateRows(List<DownloadTask> changed) {
+    if (!mounted) return;
+    for (final task in changed) {
+      (_rowValues[task.id] ??= ValueNotifier(task)).value = task;
+    }
+    // 作者: long。通知展示汇总进度，但每个网络回调都扫描历史任务并不会增加用户可见的信息。
+    _progressNotification ??= Timer(const Duration(seconds: 1), () {
+      _progressNotification = null;
+      if (mounted) unawaited(_updateBackgroundNotification());
+    });
+  }
+
   void _refresh() {
     if (mounted) {
+      if (!loading && _rowValues.isNotEmpty) {
+        final running = <String>{};
+        for (final task in controller.tasks) {
+          if (task.state != DownloadState.running) continue;
+          running.add(task.id);
+          _rowValues[task.id]?.value = task;
+        }
+        _rowValues.removeWhere((id, value) {
+          if (running.contains(id)) return false;
+          value.dispose();
+          return true;
+        });
+      }
       setState(() {});
     }
     unawaited(_updateBackgroundNotification());
@@ -2198,6 +2232,12 @@ class _DownloadHomeState extends State<DownloadHome>
                   index: currentTab.index,
                   children: [
                     QueueView(
+                      progressFor: (task) => task.state == DownloadState.running
+                          ? _rowValues.putIfAbsent(
+                              task.id,
+                              () => ValueNotifier(task),
+                            )
+                          : null,
                       incomingCount: incomingDownloads.deferred.length,
                       onIncoming: showIncomingDownloads,
                       strings: strings,

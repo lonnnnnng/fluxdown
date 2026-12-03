@@ -894,6 +894,34 @@ async fn plaintext_hls_keeps_download_buffer() {
 }
 
 #[test]
+fn hls_complete_download_excludes_trick_tracks_and_unfinished_event() {
+    let m3u8_rs::Playlist::MasterPlaylist(master) = m3u8_rs::parse_playlist_res(b"#EXTM3U\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=8,URI=\"trick.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=100\nmovie.m3u8\n").unwrap() else { panic!() };
+    assert_eq!(
+        playable_variants(&master)
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>(),
+        [1]
+    );
+    assert_eq!(select_hls_variant(&master, None).unwrap().uri, "movie.m3u8");
+    assert_eq!(
+        select_hls_variant(&master, Some(1)).unwrap().uri,
+        "movie.m3u8"
+    );
+    assert!(select_hls_variant(&master, Some(0)).is_err());
+    let m3u8_rs::Playlist::MediaPlaylist(media) =
+        m3u8_rs::parse_playlist_res(b"#EXTM3U\n#EXT-X-PLAYLIST-TYPE:EVENT\n#EXTINF:1,\na.ts\n")
+            .unwrap()
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        ensure_hls_media_has_segments(&media, false),
+        Err(DownloadError::UnfinishedHls)
+    ));
+    assert!(ensure_hls_media_has_segments(&media, true).is_ok());
+}
+
+#[test]
 fn rejects_empty_hls_media_playlist() {
     let playlist = m3u8_rs::parse_playlist_res(b"#EXTM3U\n#EXT-X-ENDLIST\n").unwrap();
     let m3u8_rs::Playlist::MediaPlaylist(media) = playlist else {
@@ -901,7 +929,7 @@ fn rejects_empty_hls_media_playlist() {
     };
 
     assert!(matches!(
-        ensure_hls_media_has_segments(&media),
+        ensure_hls_media_has_segments(&media, false),
         Err(DownloadError::InvalidM3u8)
     ));
 }

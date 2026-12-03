@@ -18,10 +18,12 @@ class QueueView extends StatefulWidget {
     this.onBatchAction,
     this.incomingCount = 0,
     this.onIncoming,
+    this.progressFor,
     super.key,
   });
 
   final AppStrings strings;
+  final ValueListenable<DownloadTask>? Function(DownloadTask)? progressFor;
   final int incomingCount;
   final VoidCallback? onIncoming;
   final List<DownloadTask> tasks;
@@ -246,28 +248,35 @@ class _QueueViewState extends State<QueueView> {
                       itemCount: visibleTasks.length,
                       itemBuilder: (context, index) {
                         final task = visibleTasks[index];
+                        Widget card(DownloadTask task) => DownloadTaskCard(
+                          strings: strings,
+                          task: task,
+                          onToggle: () {
+                            if (task.canPause) {
+                              onPauseTask(task.id);
+                            } else if (task.canRun) {
+                              onStartTask(task.id);
+                            }
+                          },
+                          onStart: () => onStartTask(task.id),
+                          onPause: () => onPauseTask(task.id),
+                          onRemove: () => onRemoveTask(task.id),
+                          onCopySource: () => onCopySource(task),
+                          onShowProperties: () => onShowProperties(task),
+                          onOpenDetails: () => onOpenTaskDetails(task),
+                          onOpenFile: () => onOpenFile(task),
+                          onShareFile: () => onShareFile(task),
+                          onRedownload: () => onRedownloadTask(task.id),
+                        );
+                        final progress = widget.progressFor?.call(task);
                         return wrap(
                           task.id,
-                          DownloadTaskCard(
-                            strings: strings,
-                            task: task,
-                            onToggle: () {
-                              if (task.canPause) {
-                                onPauseTask(task.id);
-                              } else if (task.canRun) {
-                                onStartTask(task.id);
-                              }
-                            },
-                            onStart: () => onStartTask(task.id),
-                            onPause: () => onPauseTask(task.id),
-                            onRemove: () => onRemoveTask(task.id),
-                            onCopySource: () => onCopySource(task),
-                            onShowProperties: () => onShowProperties(task),
-                            onOpenDetails: () => onOpenTaskDetails(task),
-                            onOpenFile: () => onOpenFile(task),
-                            onShareFile: () => onShareFile(task),
-                            onRedownload: () => onRedownloadTask(task.id),
-                          ),
+                          progress == null
+                              ? card(task)
+                              : ValueListenableBuilder<DownloadTask>(
+                                  valueListenable: progress,
+                                  builder: (_, current, _) => card(current),
+                                ),
                         );
                       },
                     ),

@@ -26,13 +26,16 @@ import java.util.concurrent.atomic.AtomicBoolean
 class MainActivity : FlutterActivity() {
     private val incoming by lazy { IncomingDownloads(this) }
     private var storagePermissionResult: MethodChannel.Result? = null
+    private var notificationPermissionRequested = false
     private val remuxOperations = ConcurrentHashMap<String, AtomicBoolean>()
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         incoming.resetDelivery()
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        val inboxChannel = MethodChannel(messenger, "dev.fluxdown.mobile/incoming", io.flutter.plugin.common.StandardMethodCodec.INSTANCE, messenger.makeBackgroundTaskQueue())
+        IncomingDownloads.onChanged = { runOnUiThread { if (this.flutterEngine === flutterEngine) inboxChannel.invokeMethod("changed", null) } }
         incoming.accept(intent)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.fluxdown.mobile/incoming")
-            .setMethodCallHandler { call, result ->
+        inboxChannel.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "take" -> try { result.success(incoming.take()) } catch(error: Exception) { result.error("incoming_read", error.message, null) }
                     "acknowledge" -> try { incoming.acknowledge(call.argument<List<String>>("ids") ?: emptyList()); result.success(null) } catch(error: Exception) { result.error("incoming_ack", error.message, null) }
@@ -199,8 +202,8 @@ class MainActivity : FlutterActivity() {
                         result.success(null)
                         return@setMethodCallHandler
                     }
-                    requestNotificationPermissionIfNeeded()
                     val action = if (call.method == "startForegroundDownload") {
+                        requestNotificationPermissionIfNeeded()
                         DownloadForegroundService.ACTION_START
                     } else {
                         DownloadForegroundService.ACTION_UPDATE
@@ -263,14 +266,17 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        IncomingDownloads.onChanged = null
         DownloadBackgroundState.channel = null
         super.cleanUpFlutterEngine(flutterEngine)
     }
 
     private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        // 作者: long。只在当前 Activity 首次启动下载服务时询问，进度通知和并发任务不能反复拉起授权框。
+        if (!notificationPermissionRequested && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
+            notificationPermissionRequested = true
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 4103)
         }
     }

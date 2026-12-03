@@ -172,6 +172,13 @@ pub struct DownloadTask {
 }
 
 impl DownloadTask {
+    pub(crate) fn ready_to_queue_run(&self) -> bool {
+        self.state == DownloadState::Queued
+            && self
+                .scheduled_at_ms
+                .is_none_or(|at| u128::from(at) <= now_ms())
+    }
+
     pub fn from_request(request: DownloadRequest) -> Self {
         let millis = now_ms();
         let protocol = request.protocol();

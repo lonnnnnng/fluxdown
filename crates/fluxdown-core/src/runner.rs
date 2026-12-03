@@ -131,7 +131,7 @@ impl QueueRunner {
         // 作者: long。先整体检查可领取任务的路径，旧相对路径不能让部分任务已启动后再中断整个批次。
         let allowed = options.task_ids.as_ref();
         for task in self.store.list().await?.into_iter().filter(|task| {
-            task.state == DownloadState::Queued && allowed.is_none_or(|ids| ids.contains(&task.id))
+            task.ready_to_queue_run() && allowed.is_none_or(|ids| ids.contains(&task.id))
         }) {
             ensure_bound_paths(&task)?;
         }
@@ -830,14 +830,14 @@ mod tests {
         let running = store
             .enqueue(DownloadRequest::new(
                 "http://127.0.0.1:9/running.bin",
-                "/tmp",
+                std::env::temp_dir(),
             ))
             .await
             .unwrap();
         let queued = store
             .enqueue(DownloadRequest::new(
                 "http://127.0.0.1:9/queued.bin",
-                "/tmp",
+                std::env::temp_dir(),
             ))
             .await
             .unwrap();
@@ -860,11 +860,17 @@ mod tests {
             std::env::temp_dir().join(format!("fluxdown-runner-{}.json", uuid::Uuid::new_v4()));
         let store = TaskStore::new(&path);
         let running = store
-            .enqueue(DownloadRequest::new("http://127.0.0.1:9/stale.bin", "/tmp"))
+            .enqueue(DownloadRequest::new(
+                "http://127.0.0.1:9/stale.bin",
+                std::env::temp_dir(),
+            ))
             .await
             .unwrap();
         store
-            .enqueue(DownloadRequest::new("unknown://example", "/tmp"))
+            .enqueue(DownloadRequest::new(
+                "unknown://example",
+                std::env::temp_dir(),
+            ))
             .await
             .unwrap();
         let mut running_task = running.clone();
@@ -1401,7 +1407,10 @@ mod tests {
             std::env::temp_dir().join(format!("fluxdown-runner-{}.json", uuid::Uuid::new_v4()));
         let store = TaskStore::new(&path);
         store
-            .enqueue(DownloadRequest::new("unknown://example", "/tmp"))
+            .enqueue(DownloadRequest::new(
+                "unknown://example",
+                std::env::temp_dir(),
+            ))
             .await
             .unwrap();
 

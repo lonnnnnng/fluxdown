@@ -4,8 +4,12 @@
 
 ## 文档目录
 
-- [2026-12-01 可靠性与产品优化](improvements-20261201.md)：七项优先修复、异步队列/metadata 取消、搜索与多文件分享，以及 POCO 定向验证和剩余清单；尚未发布。
-- [2026-12-02 可靠性、恢复性能与导入收件箱](improvements-20261202.md)：CLI 路径绑定、混合备份事务、预约唤醒、持久导入收件箱和 watch NDJSON 的实现及验证边界；尚未发布。
+- [1.0.33 发行说明](releases/1.0.33.md)：任务编辑与预约、持久收件箱、HLS 完整下载与窗口快照、磁盘预检和队列性能优化。
+
+- [2026-12-03 HLS、队列与导入回归](reliability-20261203.md)：开发版五项修复、移动与大队列性能、磁盘预检、CLI 窗口快照与红米验收边界。
+
+- [2026-12-01 可靠性与产品优化](improvements-20261201.md)：七项优先修复、异步队列/metadata 取消、搜索与多文件分享，以及 POCO 定向验证和剩余清单。
+- [2026-12-02 可靠性、恢复性能与导入收件箱](improvements-20261202.md)：CLI 路径绑定、混合备份事务、预约唤醒、持久导入收件箱和 watch NDJSON 的实现及验证边界。
 - [1.0.32 发行说明](releases/1.0.32.md)：大队列性能、批量操作、总限速、多音轨 HLS、备份及存储管理。
 - [1.0.32 发布与产物回验](runtime-release-1.0.32.md)：Windows 测试路径修复、跨平台构建、10 个公开附件与 Android/DMG/CLI 核验。
 
@@ -65,7 +69,7 @@ FluxDown 是一个跨平台下载器工作区：
 - 共享核心：Rust core crate 提供协议检测、任务模型、任务存储、队列运行器和桌面下载执行能力。
 - 移动 FFI：协议识别和 Torrent/Magnet metadata 预览统一复用 Rust；native metadata 不可用或失败时直接阻止新建 Torrent/Magnet 任务。native 库可用时 HTTP/HTTPS/WebDAV(S)/HLS 和完成 metadata 选择的 Torrent/Magnet 优先由 Rust 队列执行，SFTP 私钥和 ed2k 仍由 Dart/移动原生适配器执行。
 
-当前源码版本为 `1.0.32`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
+当前源码版本为 `1.0.33`，覆盖桌面 GUI、三平台 CLI 与 Flutter Android arm64-v8a；iOS 继续保留构建验证，Kotlin 重写版由独立 KDown 仓库维护。标准公开 Assets 为 10 个附件，加 GitHub 源码包共 12 项；内部调试、商店和 iOS 验证产物保留在 Actions Artifacts。发布流水线支持手动选择 `run_mode=package`、`run_mode=release` 或 `run_mode=mobile-release`，普通代码推送和 `v*` 标签推送都不会自动执行。各次构建与运行证据见 [下载验证状态](download-verification.md)。
 
 ## 当前版本重点
 

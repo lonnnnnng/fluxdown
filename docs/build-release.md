@@ -10,7 +10,7 @@
 - Rust workspace `Cargo.toml`
 - Flutter `apps/mobile/pubspec.yaml`
 
-当前版本号为 `1.0.32`，Flutter 源版本为 `1.0.32+34`，见 [发行说明](releases/1.0.32.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
+当前版本号为 `1.0.33`，Flutter 源版本为 `1.0.33+35`，见 [发行说明](releases/1.0.33.md)。版本更新时同步 `package-lock.json` 和 `Cargo.lock` 中的工作区版本；Android split APK 的实际 versionCode 含 ABI 偏移。发布标签使用 `v<version>`，GitHub Release 作业会校验标签版本和 `package.json` 版本一致。`v1.0.15` 因 Linux CLI 回归失败未发布，保留原标签；后续发版使用新版本号，不覆盖已有标签。
 
 README 只维护产品介绍、当前能力、安装使用和文档入口，不追加版本变更记录。每次发版在 `docs/releases/<version>.md` 编写中文说明，流水线据此生成 Release Notes；内部校验清单不展示到公开页面。Kotlin 重写版属于独立 KDown 仓库，不混入 FluxDown 的发布流程。
 

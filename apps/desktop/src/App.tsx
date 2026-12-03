@@ -901,6 +901,8 @@ function App() {
   const [incomingSources, setIncomingSources] = useState<string[]>([]);
   const [incomingOpen, setIncomingOpen] = useState(false);
   const [incomingRejected, setIncomingRejected] = useState(0);
+  const [incomingRejectionTotal, setIncomingRejectionTotal] = useState(0);
+  const rejectionRead = useRef(0);
   const [incomingError, setIncomingError] = useState("");
   const [selecting, setSelecting] = useState(false);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -1734,7 +1736,10 @@ function App() {
     setTasks((current) => [task, ...current.filter((item) => item.id !== task.id)]);
     const handledIncoming = activeIncomingSource.current;
     activeIncomingSource.current = null;
-    if (handledIncoming) {
+    if (handledIncoming && handledIncoming !== normalizedSource) {
+      // 作者: long。改链接创建的是另一个任务；原分享留在收件箱，稍后仍可处理。
+      deferredIncoming.current.add(handledIncoming);
+    } else if (handledIncoming) {
       // 作者: long。任务已经成功创建；确认持久化失败时保留收件记录，但本次会话不再弹出同一草稿。
       deferredIncoming.current.add(handledIncoming);
       void invoke("acknowledge_incoming_downloads", { sources: [handledIncoming] })
@@ -2021,8 +2026,13 @@ function App() {
       try {
         let sources:string[];
         try {
-          const status=await invoke<{sources:string[],rejected:number}>("incoming_download_status");
-          sources=status.sources; if(active) setIncomingRejected(status.rejected);
+          const status=await invoke<{sources:string[],rejected:number,rejected_read?:number}>("incoming_download_status");
+          sources=status.sources;
+          if(active) {
+            rejectionRead.current=Math.max(rejectionRead.current,status.rejected_read ?? 0);
+            setIncomingRejectionTotal(status.rejected);
+            setIncomingRejected(Math.max(0,status.rejected-rejectionRead.current));
+          }
         } catch {
           sources=await invoke<string[]>("peek_incoming_downloads");
         }
@@ -2294,7 +2304,13 @@ function App() {
           />
       )}
 
-      {incomingOpen && <IncomingDialog sources={incomingSources} rejected={incomingRejected} error={incomingError} onClose={()=>{
+      {incomingOpen && <IncomingDialog sources={incomingSources} rejected={incomingRejected} error={incomingError} onRead={async ()=>{
+        const through=incomingRejectionTotal;
+        const read=await invoke<number>("mark_incoming_rejections_read",{through});
+        const newlyRead=Math.max(0,read-rejectionRead.current);
+        rejectionRead.current=Math.max(rejectionRead.current,read);
+        setIncomingRejected(current=>Math.max(0,current-newlyRead));
+      }} onClose={()=>{
         incomingSources.forEach(source=>deferredIncoming.current.add(source));
         setIncomingOpen(false);
       }} onOpen={source=>{
@@ -2303,7 +2319,7 @@ function App() {
       }} onDiscard={async source=>{
         await invoke("acknowledge_incoming_downloads",{sources:[source]});
         setIncomingSources(current=>current.filter(item=>item!==source));
-        deferredIncoming.current.delete(source); setIncomingRejected(0);
+        deferredIncoming.current.delete(source);
       }}/ >}
       {batchImportOpen && <BatchImportDialog existing={tasks.map((task) => task.source)} onClose={() => setBatchImportOpen(false)} onConfirm={(sources) => {
         batchSources.current = sources.slice(1);

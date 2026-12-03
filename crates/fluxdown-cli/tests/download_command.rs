@@ -139,10 +139,9 @@ fn add_pins_local_paths_and_start_from_another_directory_keeps_destination() {
         String::from_utf8_lossy(&add.stderr)
     );
     let task: Value = serde_json::from_slice(&add.stdout).unwrap();
-    assert_eq!(
-        std::path::Path::new(task["output_dir"].as_str().unwrap()),
-        a
-    );
+    let stored_dir = std::path::Path::new(task["output_dir"].as_str().unwrap());
+    assert!(stored_dir.is_absolute());
+    assert_eq!(stored_dir.canonicalize().unwrap(), a);
     let run = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
         .current_dir(&b)
         .args([
@@ -179,14 +178,77 @@ fn add_pins_local_paths_and_start_from_another_directory_keeps_destination() {
         .unwrap();
     assert!(add.status.success());
     let task: Value = serde_json::from_slice(&add.stdout).unwrap();
-    assert_eq!(
-        std::path::Path::new(task["source"].as_str().unwrap()),
-        a.join("local.torrent")
+    // 作者: long。Windows 的普通路径与扩展长度路径可指向相同目录；未创建的末级只比较名称。
+    for (key, name) in [("source", "local.torrent"), ("output_dir", "not-created")] {
+        let stored = std::path::Path::new(task[key].as_str().unwrap());
+        assert!(stored.is_absolute());
+        assert_eq!(stored.file_name().unwrap(), name);
+        assert_eq!(stored.parent().unwrap().canonicalize().unwrap(), a);
+    }
+}
+
+#[tokio::test]
+async fn run_defers_unbound_future_task_but_still_checks_due_paths() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("queue.json");
+    let store = TaskStore::new(&path);
+    let mut later = DownloadRequest::new("https://example.invalid/later.bin", ".");
+    later.scheduled_at_ms = Some(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + 86_400_000,
+    );
+    let later = store.enqueue(later).await.unwrap();
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = server.local_addr().unwrap();
+    server.set_nonblocking(true).unwrap();
+    let active = store
+        .enqueue(DownloadRequest::new(
+            format!("http://{addr}/now.bin"),
+            root.path(),
+        ))
+        .await
+        .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_fluxdown"))
+        .args(["--store", path.to_str().unwrap(), "run", "--threads", "1"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let done = stop.clone();
+    let worker = thread::spawn(move || {
+        while !done.load(Ordering::Relaxed) {
+            if let Ok((mut socket, _)) = server.accept() {
+                let mut req = [0; 2048];
+                let _ = socket.read(&mut req);
+                let _ = socket.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nnow",
+                );
+            } else {
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+    });
+    let out = wait_for_cli_output(child, Duration::from_secs(10));
+    stop.store(true, Ordering::Relaxed);
+    worker.join().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        std::path::Path::new(task["output_dir"].as_str().unwrap()),
-        a.join("not-created")
+        store.get(&active.id).await.unwrap().state,
+        DownloadState::Finished
     );
+    assert_eq!(
+        store.get(&later.id).await.unwrap().state,
+        DownloadState::Queued
+    );
+    assert_eq!(std::fs::read(root.path().join("now.bin")).unwrap(), b"now");
 }
 
 #[tokio::test]

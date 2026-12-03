@@ -109,7 +109,21 @@ impl TaskStore {
         cache: &mut crate::QueueSnapshotCache,
     ) -> Result<crate::QueueDelta, TaskStoreError> {
         let _guard = TASK_STORE_WRITE_LOCK.lock().await;
-        let snapshot = self.read_snapshot().await?;
+        let snapshot = if let Some(path) = self.readable_path()? {
+            let bytes = fs::read(&path).await?;
+            let mut digest = None;
+            if bytes.len() > MAX_CACHED_JSON_BYTES {
+                // 作者: long。大队列不常驻内存；校验本轮实际字节与上次已解析内容一致后，才跳过解析。
+                let identity = store_bytes_cursor(&bytes);
+                if let Some(delta) = cache.unchanged(base, Some(&identity)) {
+                    return Ok(delta);
+                }
+                digest = Some(identity);
+            }
+            parse_store_bytes(&path, bytes, digest).await?
+        } else {
+            Arc::new(StoreSnapshot::empty())
+        };
         Ok(cache.diff_snapshot(base, &snapshot.file.tasks, Some(&snapshot.cursor))?)
     }
 
@@ -123,12 +137,7 @@ impl TaskStore {
             .file
             .tasks
             .iter()
-            .filter(|task| {
-                task.state == DownloadState::Queued
-                    && task
-                        .scheduled_at_ms
-                        .is_none_or(|at| u128::from(at) <= now_ms())
-            })
+            .filter(|task| task.ready_to_queue_run())
             .collect::<Vec<_>>();
         // 作者: long。默认先进先出，等待每半小时提升一级（最高高优先级），避免持续新增饿死旧任务。
         let now = now_ms();
@@ -683,6 +692,13 @@ impl TaskStore {
     }
 
     async fn read_snapshot(&self) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
+        match self.readable_path()? {
+            Some(path) => parse_store_bytes(&path, fs::read(&path).await?, None).await,
+            None => Ok(Arc::new(StoreSnapshot::empty())),
+        }
+    }
+
+    fn readable_path(&self) -> Result<Option<PathBuf>, TaskStoreError> {
         reject_store_symlink(&self.path)?;
         if restore::journal_path(&self.path).exists() {
             return Err(std::io::Error::other("备份恢复事务尚未收尾，请重试恢复后读取队列").into());
@@ -691,17 +707,12 @@ impl TaskStore {
             if let Some(legacy_path) = legacy_default_store_path_for(&self.path)
                 && legacy_path.exists()
             {
-                return read_store_file(&legacy_path).await;
+                return Ok(Some(legacy_path));
             }
-            return Ok(Arc::new(StoreSnapshot {
-                bytes: Vec::new(),
-                cursor: "empty".into(),
-                file: TaskStoreFile::default(),
-                indices: HashMap::new(),
-            }));
+            return Ok(None);
         }
 
-        read_store_file(&self.path).await
+        Ok(Some(self.path.clone()))
     }
 
     async fn write_file(&self, file: &TaskStoreFile) -> Result<(), TaskStoreError> {
@@ -840,8 +851,33 @@ pub fn default_store_path() -> PathBuf {
     )
 }
 
-async fn read_store_file(path: &Path) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
-    let bytes = fs::read(path).await?;
+impl StoreSnapshot {
+    fn empty() -> Self {
+        Self {
+            bytes: Vec::new(),
+            cursor: "empty".into(),
+            file: TaskStoreFile::default(),
+            indices: HashMap::new(),
+        }
+    }
+}
+
+fn store_bytes_cursor(bytes: &[u8]) -> String {
+    // 作者: long。保持 SHA-256 游标契约不变，大队列轮询使用现有 TLS 依赖的优化摘要实现。
+    use std::fmt::Write as _;
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut cursor = String::with_capacity(64);
+    for b in digest.as_ref() {
+        write!(cursor, "{b:02x}").expect("writing to String");
+    }
+    cursor
+}
+
+async fn parse_store_bytes(
+    path: &Path,
+    bytes: Vec<u8>,
+    digest: Option<String>,
+) -> Result<Arc<StoreSnapshot>, TaskStoreError> {
     // 作者: long。mtime 和长度相同也可能是外部覆盖；每次核对实际字节，损坏/读取失败不能回退旧快照。
     // 缓存跨 TaskStore 实例复用，但限制队列数量和原始 JSON 总量，避免长期保留临时队列。
     let mut cache = STORE_READ_CACHE.lock().await;
@@ -872,9 +908,8 @@ async fn read_store_file(path: &Path) -> Result<Arc<StoreSnapshot>, TaskStoreErr
     if file.schema_version == 0 {
         file.schema_version = TASK_STORE_SCHEMA_VERSION;
     }
-    use sha2::{Digest, Sha256};
     let snapshot = Arc::new(StoreSnapshot {
-        cursor: format!("{:x}", Sha256::digest(&bytes)),
+        cursor: digest.unwrap_or_else(|| store_bytes_cursor(&bytes)),
         bytes,
         file,
         indices,

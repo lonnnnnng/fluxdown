@@ -12,6 +12,8 @@ pub(crate) struct Inbox {
     sources: Vec<String>,
     #[serde(default)]
     rejected: usize,
+    #[serde(default)]
+    rejected_read: usize,
 }
 
 fn queue_path() -> PathBuf {
@@ -148,7 +150,7 @@ pub(crate) fn incoming_download_status() -> Result<Inbox, String> {
     flush_pending()?;
     with_inbox(&queue_path(), |inbox| Inbox {
         sources: inbox.sources.clone(),
-        rejected: inbox.rejected,
+        ..*inbox
     })
 }
 
@@ -169,13 +171,36 @@ pub(crate) fn acknowledge_incoming_downloads(sources: Vec<String>) -> Result<(),
     let confirmed: std::collections::HashSet<_> = sources.into_iter().collect();
     with_inbox(&queue_path(), |inbox| {
         inbox.sources.retain(|source| !confirmed.contains(source));
-        inbox.rejected = 0;
     })
+}
+
+#[tauri::command]
+pub(crate) fn mark_incoming_rejections_read(through: usize) -> Result<usize, String> {
+    flush_pending()?;
+    with_inbox(&queue_path(), |inbox| inbox.mark_read(through))
+}
+
+impl Inbox {
+    fn mark_read(&mut self, through: usize) -> usize {
+        // 作者: long。只确认用户实际看到的累计序号；重复确认不会吞掉随后到达的新提示。
+        self.rejected_read = self.rejected_read.max(through.min(self.rejected));
+        self.rejected_read
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reading_rejections_is_idempotent_and_preserves_new_arrivals() {
+        let mut inbox = Inbox::default();
+        append(&mut inbox, &["invalid".into(), "invalid2".into()]);
+        let displayed = inbox.rejected;
+        append(&mut inbox, &["invalid3".into()]);
+        assert_eq!(inbox.mark_read(displayed), 2);
+        assert_eq!(inbox.mark_read(displayed), 2);
+        assert_eq!(inbox.rejected - inbox.rejected_read, 1);
+    }
     #[test]
     fn persistent_inbox_survives_restart_keeps_unconfirmed_and_bounds_capacity() {
         let root = tempfile::tempdir().unwrap();

@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { X, Trash2, ArrowUpRight } from "lucide-react";
 
-export function IncomingDialog({sources, rejected, error, onOpen, onDiscard, onClose}: {
+export function IncomingDialog({sources, rejected, error, onOpen, onDiscard, onClose, onRead}: {
   sources: string[]; rejected: number; error: string;
   onOpen: (source: string) => void;
   onDiscard: (source: string) => Promise<void>;
   onClose: () => void;
+  onRead: () => Promise<void>;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [failure, setFailure] = useState("");
@@ -21,7 +22,7 @@ export function IncomingDialog({sources, rejected, error, onOpen, onDiscard, onC
       <header className="dialogHeader"><h2>待处理导入 · {sources.length}</h2><button autoFocus aria-label="关闭" title="关闭" onClick={onClose}><X size={18}/></button></header>
       <div className="dialogBody" style={{overflowY:"auto",maxHeight:"60vh"}}>
         {(failure || error) && <p role="alert">{failure || error}</p>}
-        {rejected>0 && <p role="status">{rejected} 项未接收：格式不支持或收件箱已满</p>}
+        {rejected>0 && <p role="status">{rejected} 项未接收：格式不支持或收件箱已满 <button onClick={()=>{void onRead().catch(()=>setFailure("未能标记已读，请重试"));}}>标为已读</button></p>}
         {!sources.length && <p>没有待处理的导入</p>}
         {sources.map(source=><div key={source} className="incomingRow">
           <span style={{flex:1, minWidth:0, overflowWrap:"anywhere"}}>{source}</span>

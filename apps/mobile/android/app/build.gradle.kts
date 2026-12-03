@@ -18,10 +18,10 @@ val hasReleaseKeystore =
         keystoreProperties["keyAlias"] != null &&
         keystoreProperties["keyPassword"] != null
 
-// 作者: long。真机集成测试使用独立 Debug 包，不能因测试证书不同卸载用户正在使用的正式应用。
+// 作者: long。Debug 与 Profile 真机验收都必须隔离应用身份，不能覆盖用户正式安装。
 val runtimeValidation = System.getenv("FLUXDOWN_ANDROID_VALIDATION") == "1"
 check(!runtimeValidation || gradle.startParameter.taskNames.none { it.contains("release", ignoreCase = true) }) {
-    "独立验证包仅允许 Debug 构建，禁止作为正式发行包。"
+    "独立验证包仅允许 Debug 或 Profile 构建，禁止作为正式发行包。"
 }
 
 android {
@@ -70,6 +70,9 @@ android {
 
     buildTypes {
         debug {
+            if (runtimeValidation) applicationIdSuffix = ".validation"
+        }
+        named("profile") {
             if (runtimeValidation) applicationIdSuffix = ".validation"
         }
         release {

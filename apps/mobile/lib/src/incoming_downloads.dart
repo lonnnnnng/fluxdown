@@ -7,6 +7,9 @@ class IncomingDownloads {
   Timer? _timer;
   bool _busy = false;
   bool _polling = false;
+  bool _dirty = false;
+  bool _active = false;
+  Timer? _retry;
   final _pending = <Map<String, String>>[];
   final _released = <String>{};
   Map<String, String>? _current;
@@ -60,16 +63,23 @@ class IncomingDownloads {
     Future<void> Function(Map<String, String>) receive, {
     Iterable<String> Function()? taskSources,
     void Function()? onChanged,
+    bool signalDriven = false,
   }) {
     _receive = receive;
     _onChanged = onChanged;
     _taskSources = taskSources ?? () => const [];
     unawaited(cleanup());
-    _timer = Timer.periodic(const Duration(seconds: 1), (_) async {
-      if (_polling) return;
+    _active = true;
+    Future<void> poll() async {
+      if (!_active) return;
+      if (_polling) {
+        _dirty = true;
+        return;
+      }
       _polling = true;
       try {
         final pending = await channel.invokeListMethod<Object?>('take') ?? [];
+        if (!_active) return;
         for (final item in pending) {
           final value = (item as Map).cast<String, String>();
           if (value['action'] != null) {
@@ -89,11 +99,35 @@ class IncomingDownloads {
       } on MissingPluginException {
         stop();
       } on PlatformException {
-        // 作者: long。通道暂不可用时保留下一次轮询，不把后台回调异常传播到 UI 事件循环。
+        _retry ??= Timer(const Duration(seconds: 1), () {
+          _retry = null;
+          unawaited(poll());
+        });
       } finally {
         _polling = false;
+        if (_dirty && _active) {
+          _dirty = false;
+          unawaited(poll());
+        }
       }
-    });
+    }
+
+    if (signalDriven) {
+      // 作者: long。先订阅再领取冷启动草稿；take 期间再来分享时补领一次，避免丢失唤醒。
+      channel.setMethodCallHandler((call) async {
+        if (call.method == 'changed') await poll();
+      });
+      _timer = Timer.periodic(
+        const Duration(minutes: 1),
+        (_) => unawaited(poll()),
+      );
+      unawaited(poll());
+    } else {
+      _timer = Timer.periodic(
+        const Duration(seconds: 1),
+        (_) => unawaited(poll()),
+      );
+    }
   }
 
   Future<void> _drain(
@@ -128,6 +162,9 @@ class IncomingDownloads {
   }
 
   void stop() {
+    _active = false;
+    _retry?.cancel();
+    channel.setMethodCallHandler(null);
     _timer?.cancel();
     _timer = null;
     final held = <Map<String, String>>[..._pending, ..._deferred];
@@ -174,6 +211,12 @@ class IncomingDownloads {
       _lastCleanup = identity;
     } on PlatformException {
       // 作者: long。导入忙或存储暂不可用时保留释放清单，下轮重试，不能误删仍有任务引用的种子。
+      if (_active) {
+        _retry ??= Timer(const Duration(seconds: 1), () {
+          _retry = null;
+          unawaited(cleanup());
+        });
+      }
     } finally {
       _cleaning = false;
     }

@@ -46,6 +46,7 @@ class DownloadController {
     MobileHlsFinalizer? hlsFinalizer,
     Future<String?> Function(DownloadTask)? checksumVerifier,
     void Function()? onChanged,
+    this.onRowProgress,
   }) : _store = store ?? TaskStore(),
        _runner = runner ?? MobileDownloadRunner(),
        _rustBackend = rustBackend,
@@ -70,6 +71,7 @@ class DownloadController {
   String? _sftpKnownHosts;
   final String? _rustQueuePath;
   final void Function()? _onChanged;
+  final void Function(List<DownloadTask>)? onRowProgress;
   final List<DownloadTask> _tasks = [];
   final Map<String, int> _deletedTaskIds = {};
   final Set<String> _activeTaskIds = {};
@@ -962,6 +964,7 @@ class DownloadController {
           onTorrentMetadata: onTorrentMetadata,
           onProgress: (progress) async {
             if (!stillActive()) return;
+            final before = _maybeTaskById(progress.id);
             _replace(progress.id, (current) {
               // 作者: long
               // 暂停已先写入队列，旧下载 Future 可能仍送达最后一次进度；保留用户的暂停状态，避免它被迟到回调改回 downloading。
@@ -975,8 +978,16 @@ class DownloadController {
                 updatedAt: current.copyWith().updatedAt,
               );
             });
-            await _save();
-            _emit();
+            final updated = _maybeTaskById(progress.id);
+            final saving = _save();
+            if (before != null &&
+                updated != null &&
+                _rowOnly(before, updated)) {
+              _emitProgress([updated]);
+            } else {
+              _emit();
+            }
+            await saving;
           },
         );
         final latestAfterDownload = _maybeTaskById(id);
@@ -1196,10 +1207,10 @@ class DownloadController {
               },
         onProgress: (nativeTasks) async {
           if (!stillActive()) return;
-          _applyRustTasks(nativeTasks);
+          final rows = _applyRustTasks(nativeTasks);
+          _emitProgress(rows);
           await _finalizePendingHls(nativeTasks, waitForCompletion: false);
           // 作者: long。原生进度已经持久化，轮询只读；重复回写会阻塞界面并覆盖并发状态。
-          _emit();
         },
       );
       if (!stillActive()) return;
@@ -1400,9 +1411,9 @@ class DownloadController {
         speedLimitKbps: speedLimitKbps,
         runtimeCredentials: runtimeCredentials,
         onProgress: (nativeTasks) async {
-          _applyRustTasks(nativeTasks);
+          final rows = _applyRustTasks(nativeTasks);
+          _emitProgress(rows);
           await _finalizePendingHls(nativeTasks, waitForCompletion: false);
-          _emit();
         },
       );
     } on Object catch (error) {
@@ -1598,8 +1609,32 @@ class DownloadController {
     }
   }
 
-  void _applyRustTasks(List<FluxDownCoreTask> nativeTasks) {
+  // 作者: long。名称、协议和排队字段会影响整页筛选/调度；只有运行中不改变列表结构的更新可以只通知任务行。
+  bool _rowOnly(DownloadTask a, DownloadTask b) =>
+      a.state == DownloadState.running &&
+      b.state == a.state &&
+      a.protocol == b.protocol &&
+      a.fileName == b.fileName &&
+      a.source == b.source &&
+      a.torrentName == b.torrentName &&
+      a.queuePriority == b.queuePriority &&
+      a.queueOrder == b.queueOrder &&
+      a.createdAt == b.createdAt &&
+      a.scheduledAt == b.scheduledAt &&
+      a.hlsPendingFinalize == b.hlsPendingFinalize;
+
+  void _emitProgress(List<DownloadTask>? rows) {
+    if (rows == null || onRowProgress == null) {
+      _emit();
+    } else if (rows.isNotEmpty) {
+      onRowProgress!(rows);
+    }
+  }
+
+  List<DownloadTask>? _applyRustTasks(List<FluxDownCoreTask> nativeTasks) {
     final removed = _rustBackend?.takeRemovedTaskIds() ?? const <String>{};
+    var structural = removed.isNotEmpty;
+    final changed = <DownloadTask>[];
     if (removed.isNotEmpty) {
       // 作者: long。外部 CLI/执行器删除必须显式消费，增量中缺席的未变化任务不能被当作删除。
       for (final id in removed) {
@@ -1623,6 +1658,8 @@ class DownloadController {
         continue;
       }
       _tasks[index] = candidate;
+      if (!_rowOnly(current, candidate)) structural = true;
+      changed.add(candidate);
     }
     final knownIds = _tasks.map((task) => task.id).toSet();
     for (final native in nativeTasks) {
@@ -1631,8 +1668,12 @@ class DownloadController {
         continue;
       }
       final candidate = native.toDownloadTask();
-      if (candidate != null) _tasks.add(candidate);
+      if (candidate != null) {
+        _tasks.add(candidate);
+        structural = true;
+      }
     }
+    return structural ? null : changed;
   }
 
   List<DownloadTask> _mergeRustTasks(

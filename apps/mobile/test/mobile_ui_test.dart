@@ -839,6 +839,53 @@ void main() {
     );
   });
 
+  testWidgets('progress updates only the observed running row', (tester) async {
+    final task = DownloadTask.create(
+      source: 'https://example.test/movie',
+      outputFolder: '/downloads',
+    ).copyWith(state: DownloadState.running);
+    final progress = ValueNotifier(task);
+    var lookups = 0;
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: QueueView(
+            strings: AppStrings.zh,
+            tasks: [task],
+            filter: QueueFilter.all,
+            progressFor: (_) {
+              lookups++;
+              return progress;
+            },
+            onFilterChanged: (_) {},
+            onStartTask: (_) {},
+            onPauseTask: (_) {},
+            onRemoveTask: (_) {},
+            onCopySource: (_) {},
+            onShowProperties: (_) {},
+            onOpenTaskDetails: (_) {},
+            onOpenFile: (_) {},
+            onShareFile: (_) {},
+            onRedownloadTask: (_) {},
+          ),
+        ),
+      ),
+    );
+    final before = lookups;
+    progress.value = task.copyWith(downloadedBytes: 2048, totalBytes: 4096);
+    await tester.pump();
+    expect(
+      tester
+          .widget<DownloadTaskCard>(find.byType(DownloadTaskCard))
+          .task
+          .downloadedBytes,
+      2048,
+    );
+    expect(lookups, before);
+    await tester.pumpWidget(const SizedBox.shrink());
+    progress.dispose();
+  });
+
   testWidgets('task card toggles on tap and opens actions on long press', (
     tester,
   ) async {
